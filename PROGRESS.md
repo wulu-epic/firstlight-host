@@ -36,26 +36,41 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 kickoff — import decoding DONE (night session 5).** The real
-Orbis import surface is decoded and verified: SELF unwrap (segment table
-= physical layout, `id` = PHDR index, logical p_offsets), DYNAMIC tags,
-the SCE_DYNLIBDATA layout chain, and 950 import records from the real
-eboot (33 modules, 34 import libs). `flinspect <eboot.bin> --imports`
-reproduces it. NID name-derivation is a documented UNKNOWN (negative
-result; community resolves names via curated databases). 136 tests.
+**Phase 2 kickoff COMPLETE.** The master HLE task list exists:
+`docs/worklists/CUSA00575-v1.04.json` — 510 unique imports (472 named),
+sized per library (libc 99, libSceGnmDriver 85, libkernel 58,
+libSceFios2 41, …). NID derivation is VERIFIED (OpenOrbis algorithm),
+imports are decoded, named, and attributed (library/module IDs from the
+DT tag packing). 147 tests, both toolchains green.
 
 ## Next Actions (in order)
 
-1. Import a public NID database (openOrbis/ps4libdoc) under a compatible
-   license (GPL-compatible attribution + ADR review) and name the 950
-   extracted NID strings.
-2. Generate `docs/worklists/CUSA00575-v1.04.json` (master HLE task list)
-   from the decoded + named imports (schema: static dump vs runtime
-   worklist — decide alongside the database).
-3. Write Phase 2 HLE plan from that worklist (libkernel, FS/PFS, saves,
-   video out, pad; clang-cl toolchain).
+1. Write the Phase 2 HLE plan from the worklist (libkernel, FS/PFS,
+   saves, video out, pad; clang-cl toolchain) — the worklist is sized.
+2. Optional: `gen_nid_names.py` extra-names input (user-supplied
+   ps4libdoc `known_names.txt`, ADR-004 pattern) to name the 38
+   remaining unnamed NIDs.
+3. Runtime import plumbing (Loader → ImportRegistry → Worklist) once
+   Phase 2 stubs start landing.
 
 ## Recent Log
+
+- **2026-11-29 (session 6, night continued):** NID derivation CRACKED
+  (supersedes session 5's UNKNOWN): `base64(swap64(SHA1(name ||
+  518D64A635DED8C1E6B039B1C3E55230)[0:8]))`, from OpenOrbis create-fself
+  `pkg/oelf/OELFGenDynlibData.go` (GPL-3.0) + the OpenOrbis wiki; 7/7
+  worked-pair KATs VERIFIED. Library/module IDs decode from the DT tag
+  packing `(id << 48) | (attr << 32) | nameOff` (libs 0-based, modules
+  1-based) — fixed the lib attribution (memcpy → (libc, libc); libkernel
+  module carries libkernel + libScePosix). NID name DB generated from
+  OpenOrbis toolchain headers (GPL-3.0, provenance in file header;
+  `tools/dev/gen_nid_names.py`); `nids/nid_db` names 472/510 unique NIDs
+  (92.5%) on the target. ps4libdoc deliberately NOT vendored (ships
+  without a license). Master worklist generated:
+  `docs/worklists/CUSA00575-v1.04.json` (510 unique imports; libc 99,
+  libSceGnmDriver 85, libkernel 58, libSceFios2 41, libSceNet 30,
+  libSceHttp 18, libSceJson2 15, libScePosix 15). 147 tests, both
+  toolchains green. Commits fe61d19, 93944ec, be54abc, 701b825.
 
 - **2026-11-29 (session 5, night):** Pre-approved overnight queue.
   (1) SELF unwrap `src/elf/self_image.{h,cpp}`: FSELF layout pinned from
