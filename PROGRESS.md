@@ -65,6 +65,26 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 16):** P2.7 FIOS2 LIVE — THE BOOT REACHES GNM.
+  Evidence-first ABI pinning (skill method): `flinspect --find` + thunk
+  scan decoded the game's own call sites (attr-first calls; the fh handle
+  loaded with a DWORD read = 32-bit SceFiosFH; the 24-byte OpAttr
+  {deadline, callback, userPtr} built at the call site), cross-confirmed
+  by VitaShell/anyps5 public prototypes. Implemented (TDD):
+  fios2_mount (layered update-over-base roots, /app0/ convention observed
+  at the first real open: /app0/art/cache/all_shaders.xpps),
+  fios2_handles (FH family + sync-completed op records), libfios2 stubs
+  incl. IOFilter ids. Then the ctype family (_Getptolower et al) — the
+  boot's per-character string-parse loop hit our trap and produced an
+  empty-path open (messenger chain #3); table+1 layout fixed the parse.
+  flboot --game-root mounts the extracted trees (base tree extracted
+  645 files / 12.7 GB; disk-full mid-extract traced to scratch bytes,
+  freed). Smoke now: 9 traps/run (was 334), reaches
+  sceVideoOutConfigureOutputMode + sceGnmMapComputeQueue +
+  sceGnmDispatchInitDefaultHardwareState before the GNM traps stall it.
+  NEXT: Phase 3 GNM — the exact wall the roadmap forecast. Commits
+  `d9d448d` + this docs commit. 258 tests green both toolchains.
+
 - **2026-11-29 (session 15):** base-game asset inventory — THE BOOT SPLASH
   IS A VIDEO. New tooling (TDD): PfsVolume FileSize/ReadPrefix +
   OpenFileSource (BlobSource view of volume files — the PFSC stream reads
