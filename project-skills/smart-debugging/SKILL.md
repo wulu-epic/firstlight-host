@@ -5,7 +5,7 @@ description: Evidence-first software debugging and root-cause investigation. Use
 
 # Smart Debugging
 
-> **Project-local methodology of record** (adopted 2026-11-29). `AGENTS.md`
+> **Project-local methodology of record** (adopted 2026-11-29). `AGENTS.md` 
 > requires consulting this file before non-trivial debugging. It improves only
 > through the verified-improvement protocol in "Revision log" at the bottom —
 > the bar is *really good and verifiable*, nothing else.
@@ -316,7 +316,7 @@ At meaningful checkpoints, summarise:
 5. What investigation actions have already been performed.
 6. The single most informative next action.
 
-For long-running investigations, preserve this state across context changes or session handoffs where possible.
+For long-running investigations, preserve this state across context changes or session handoffs where possible. In this repo, put the checkpoint in the `PROGRESS.md` "Recent log" entry or the investigation's commit message — an agent waking up after compaction must be able to resume the investigation from repo state alone.
 
 # 6. Root-Cause Confirmation
 
@@ -450,8 +450,11 @@ Procedure: when one of the above is met during debugging, edit this file in
 the SAME commit as the work that produced the finding, add a dated log entry
 below, and mention it in `PROGRESS.md`. If you are unsure whether something
 clears the bar, it does not. Rejected ideas may be noted in the session log,
-never in this file.
+never in this file. Evidence citations must obey AGENTS.md Hard Rule 1:
+never paste game data, dump contents, or key material into this file —
+commit hashes and test names are the right currency.
 
 | Date | Change | Evidence | Author |
 |---|---|---|---|
 | 2026-11-29 | Initial adoption (user-supplied skill). | Session 3 of CUSA00575 extraction: a misplaced PKCS#1 shape gate (checked on the RSA ciphertext instead of the plaintext) caused a long rabbit hole — precisely the failure §1.1/§6 of this skill prevents. | initial |
+| 2026-11-29 | Project integration: Hard Rule 1 guard on Revision-log evidence citations (§Revision log); Tier-2 checkpoint state pinned to PROGRESS.md/commit message (§5). | Repo facts: AGENTS.md Hard Rule 1 (no game data/keys in-tree, legal red line) and the compaction-recovery protocol (PROGRESS.md is the post-compaction ground truth) — both pre-existing and verified. | integration |
