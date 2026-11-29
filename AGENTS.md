@@ -1,0 +1,89 @@
+# AGENTS.md — Working Agreement for This Repository
+
+**Project:** First Light Host — a native PC port of *inFamous First Light* (PS4).
+The game's own x86-64 code runs natively; this repo is the host runtime that
+replaces the Orbis OS libraries and translates GNM/GCN graphics to Vulkan.
+GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
+
+## Context-Compaction Catch-Up Protocol (READ THIS FIRST if you are new/compacted)
+
+Work in this order before touching anything:
+
+1. This file (standards, layout, commands).
+2. `PROGRESS.md` — what is done, what is in flight, what is next.
+3. `docs/decisions.md` — every architectural decision and WHY (do not re-litigate).
+4. `docs/roadmap.md` — phase map and what each phase needs.
+5. `docs/plans/` — the current phase's task-level plan, if one is active.
+6. `git log --oneline -20` — the ground truth of what actually happened.
+
+At the end of every work session you MUST update `PROGRESS.md` (status table +
+"Recent log") and commit it alongside your work. An agent that wakes up after
+compaction must be able to reconstruct state from `PROGRESS.md` alone.
+
+## Hard Rules (never break, no exceptions)
+
+1. **Never commit game data.** No dumps, no decrypted binaries, no assets, no
+   keys, no firmware — ever. `dump/` is gitignored. Tests use synthetic
+   fixtures only. This is a legal red line, not a style preference.
+2. **No god files.** Target ≤ 250 lines per source file; hard ceiling 400 with
+   a written justification in the file header. One responsibility per file.
+   When a file grows, split it by responsibility in the same commit.
+3. **TDD is mandatory.** Red → green → refactor. Every behavior change lands
+   with a test that fails without it. No exceptions "just this once".
+4. **Small, frequent commits.** One logical change per commit. Prefer five
+   20-line commits over one 100-line commit. Conventional prefixes:
+   `feat:`, `fix:`, `test:`, `docs:`, `chore:`, `refactor:`.
+5. **Clean, maintainable, testable, well-organized code.** Functions do one
+   thing; interfaces are minimal; names are honest; no cleverness without a
+   comment saying why.
+6. **Docs travel with code.** Any behavioral or interface change updates the
+   relevant `docs/` file in the same commit.
+
+## Standards
+
+- **Language:** C++20. No exceptions across module boundaries; error returns
+  are `bool` + `std::string* err` or result structs (see existing code).
+- **ABI note:** game code calls us with the Orbis/SysV x86-64 convention. All
+  stubs use `FL_SYSV_ABI` (`src/base/sysv.h`). On Windows this REQUIRES
+  clang-cl; MSVC builds work for Phase 1 only (zero-arg stubs) and warn.
+- **Naming:** files `snake_case`, types `PascalCase`, functions/vars
+  `camelCase`, macros `UPPER_SNAKE`, namespaces `fl::<area>`.
+- **Tests:** one test file per source file (`tests/<name>_test.cpp`). Tests
+  must pass with ZERO game data present. Deterministic — no network, no
+  timing dependence, no shared state between tests.
+- **Logging:** `FL_LOG`/`FL_FATAL` only. No silent stubs: an unimplemented
+  import must hit the worklist, never return fake success (see
+  `docs/decisions.md` ADR-006).
+
+## Layout
+
+```
+src/base/      logging, ABI macros            src/nids/    import registry + worklist
+src/elf/       SELF/ELF container parsing     src/loader/  process bring-up
+src/mem/       process address space          src/hle/     Orbis library stubs (phase 2+)
+src/gnm/       GNM→Vulkan (phase 3)            src/shaders/ GCN→SPIR-V (phase 3)
+src/game/      engine quirks (phase 4-5)      tools/       flinspect and friends
+tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
+docs/          architecture, decisions, roadmap, formats, testing, plans, specs
+dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
+```
+
+## Build & Test
+
+```bash
+./build.bat            # Windows: configures (Ninja+MSVC), builds, runs ctest
+# or manually:
+#   scripts are at repo root; build.bat finds VS via vswhere, sets up env,
+#   cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
+python tests/fixtures/make_fixture_elf.py   # regenerate synthetic fixtures
+```
+
+Everything must be green before any commit: `ctest --test-dir build
+--output-on-failure` passes 100%.
+
+## Project Posture (why the rules above exist)
+
+The port ships as tooling only: the user supplies their own legally obtained,
+decrypted dump (see `dump/README.md`), and builds verify it by hash before
+proceeding. Sibling projects (bbport, ReCasted, Driveclub port) survive on
+exactly this posture. The GPL applies to our runtime code (decision ADR-001).

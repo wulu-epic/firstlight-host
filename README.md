@@ -1,0 +1,48 @@
+# First Light Host
+
+A native PC port of **inFamous First Light** (PS4, 2014, Sucker Punch) — the
+game's own x86-64 executable running directly on Windows/Linux, with a
+purpose-built host runtime replacing Sony's Orbis OS libraries and translating
+the GNM/GCN graphics stack to Vulkan.
+
+**Not an emulator.** No CPU emulation, no virtualization — a Wine/DXVK-style
+translation layer for exactly one game. The model is proven by sibling ports:
+bbport (Bloodborne), ReCasted (Ratchet & Clank), Driveclub (macOS/Windows),
+UFC 4.
+
+## Status
+
+Early development. See **[PROGRESS.md](PROGRESS.md)** for the live status
+table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
+
+| Area | Status |
+|---|---|
+| Loader / stub runtime scaffold | 🚧 In progress |
+| Orbis system libraries (HLE) | 📋 Planned (needs dump) |
+| GNM → Vulkan renderer | 📋 Planned (phase 3) |
+| GCN → SPIR-V shaders | 📋 Planned (phase 3) |
+| Audio / input / engine / polish | 📋 Planned |
+
+## Building
+
+```bash
+./build.bat          # Windows: configure + build + test (finds VS via vswhere)
+```
+
+Requirements: Windows 10/11 x86-64, CMake ≥ 3.24, Ninja, MSVC (Phase 1) /
+clang-cl (required from Phase 2 — SysV ABI stubs), Python 3 (fixtures only).
+Linux x86-64 supported in principle (clang), CI pending.
+
+The repo builds and tests green with **zero game data present**. All tests run
+on synthetic ELF fixtures.
+
+## Game data (read `dump/README.md`)
+
+This repository ships **no game data, no keys, no firmware** — and never will.
+You provide your own legally obtained, decrypted dump of the game; the build
+fingerprint-checks it against a pinned version before doing anything with it.
+
+## License
+
+GPL-3.0 (see `LICENSE`). The graphics stack may derive from shadPS4's
+GPL-licensed translators — decision [ADR-001](docs/decisions.md).

@@ -1,0 +1,49 @@
+# testing.md — Test Conventions
+
+## The rules
+
+1. **TDD, always.** Write the failing test first (red), implement minimally
+   (green), refactor. Commits show the test landing with the behavior.
+2. **Zero game data.** All tests run on synthetic fixtures from
+   `tests/fixtures/`. A fresh clone must build and pass with no `dump/` present.
+3. **Deterministic.** No network, no clocks, no randomness, no shared state
+   between tests. A test that passes "usually" is a broken test.
+4. **One test file per source file:** `src/foo/bar.cpp` → `tests/bar_test.cpp`.
+5. **Every task in a plan** ends with `ctest --test-dir build --output-on-failure`
+   fully green, then a commit.
+
+## Harness
+
+`tests/test_harness.h` — a ~30-line registry: `TEST(name) { CHECK(expr);
+CHECK_EQ(a,b); }`, auto-registered, run by `tests/main.cpp`. No external
+frameworks (deliberate: zero deps, instant builds).
+
+## Fixtures
+
+`tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates
+deterministic synthetic ELFs and their expected metadata:
+
+- `fixture_min.h` — byte array + constants (entry, import NIDs, GOT vaddrs)
+  for in-process tests; **checked in** so clones build immediately.
+- `fixture_min.bin` — same bytes on disk, for CLI tests (flinspect).
+
+Regenerate after changing the generator:
+```bash
+python tests/fixtures/make_fixture_elf.py
+```
+The generator is the single source of truth; if `fixture_min.h` and the
+generator disagree, regenerate and commit both.
+
+## The integration bar
+
+`tests/loader_integration_test.cpp` executes generated x86-64 code in-process
+through the full load → resolve → run path (fixture code calls resolved stubs
+via rip-relative calls into patched GOT slots). This is the template for all
+future "real behavior" tests: generate the input, run the real pipeline,
+assert observable effects.
+
+## Oracle comparisons (phase 3+)
+
+Frame/state diffs against shadPS4 output and real PS4 captures live in
+`tests/oracle/` (planned) and are driven by `tools/framediff` (planned).
+They need user-supplied captures but never game code.

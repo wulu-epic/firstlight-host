@@ -1,0 +1,27 @@
+# Build artifacts
+build/
+build-*/
+out/
+*.obj
+*.o
+*.exe
+*.pdb
+*.ilk
+*.lib
+*.a
+*.dll
+
+# Game data — NEVER commit (legal red line)
+dump/*
+!dump/README.md
+
+# Runtime output
+worklist_test_out.json
+*.log
+
+# Editor/OS noise
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
