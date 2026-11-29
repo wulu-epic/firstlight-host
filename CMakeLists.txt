@@ -21,6 +21,8 @@ add_library(fl_host STATIC
   src/base/version.cpp
   src/elf/elf_image.cpp
   src/mem/address_space.cpp
+  src/nids/import_registry.cpp
+  src/nids/worklist.cpp
 )
 target_include_directories(fl_host PUBLIC src)
 
@@ -31,6 +33,8 @@ add_executable(fl_tests
   tests/smoke_test.cpp
   tests/elf_image_test.cpp
   tests/address_space_test.cpp
+  tests/import_registry_test.cpp
+  tests/worklist_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
