@@ -36,22 +36,41 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 (HLE core) IN PROGRESS.** Plan:
-`docs/plans/2026-11-29-first-light-phase2-hle.md` (worklist-driven,
-P2.1–P2.9). P2.1 done: typed FL_SYSV_ABI registration + the libkernel
-time tranche (usleep/gettimeofday/TscFrequency/IsNeoMode) with
-worklist-cross-checked NID keys. Worklist now 483/510 named (POSIX
-supplement). 155 tests, both toolchains green.
+**Phase 2 (HLE core) IN PROGRESS.** P2.1 done (libkernel time tranche,
+typed registration). **P2.2 core DONE**: kernel-style entry transfer
+(verified end-to-end under clang-cl — rdi/rsi/[rsp]/[rsp+8] contract,
+hardware FS-base thread pointer roundtrip), Variant II TLS blocks,
+EntryParams/Tcb layouts pinned from shadPS4 GPL (ADR-001). 160 tests,
+both toolchains green (MSVC = capability-limited branch, ADR-003).
+Remaining P2.2: real-Self BringUp (fixed-address mapping + SCE reloc
+patching) + the dev-only eboot smoke.
 
 ## Next Actions (in order)
 
-1. P2.2 process bootstrap: stack/TLS/procparam → entry invocation of the
-   real eboot (first real-code milestone; synthetic fixture first).
+1. P2.2 completion: AddressSpace fixed-address commit (Windows 64KB
+   floor issue for vaddr 0-based guests — decide the policy),
+   BringUpSelf (SELF segment-chain physical mapping + dynlibdata reloc
+   patching), then the dev-only real-eboot smoke (record observations).
 2. P2.3 libkernel sync + equeue (semas, event flags, user events).
 3. P2.4 threads (scePthread* + libScePosix pthreads, `__error` errno
    slot).
 
 ## Recent Log
+
+- **2026-11-29 (session 8):** P2.2 process-bootstrap core. Research-first
+  (shadPS4 GPL): the kernel-style entry contract (EntryParams {argc, pad,
+  argv[33], entry_addr}; pushes its first two qwords; rdi=params,
+  rsi=exit fn; deliberate 8-byte stack misalignment), the FreeBSD TCB
+  shape (fs:[0] self-pointer — corroborated by `mov rax, fs:[0x0]`
+  self-reads in the target's own code), and the Windows FS-base reality
+  (WRFSBASE on Win11+FSGSBASE CPUs). Implemented loader/bootstrap
+  (BuildTlsBlock Variant II + InvokeEntry trampoline), host/tp
+  (capability-guarded FS base). Fixture extended to capture the full
+  entry contract into a typed stub; verified end-to-end under clang-cl
+  incl. hardware thread-pointer roundtrip. MSVC = honest
+  capability-limited branch (SupportsEntryInvocation, ADR-003). TLS
+  Variant II recorded EXPECTED pending the real-eboot smoke. 160 tests.
+  Commits 7d5ea79.
 
 - **2026-11-29 (session 7):** POSIX name supplement (11 names verified
   by derivation — pthread_mutex_*, clock_gettime, gettimeofday, __error):
