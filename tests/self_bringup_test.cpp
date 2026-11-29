@@ -204,4 +204,33 @@ TEST(patch_sce_imports_records_unresolved_without_stubbing) {
     CHECK_EQ(slot, 0u);  // ADR-006: never silently stubbed
 }
 
+TEST(find_segment_for_resolves_shared_chain_ids) {
+    // VERIFIED on the real eboot: several chain pieces can share one id
+    // (signed metadata blobs); the data piece is the exact-size match.
+    fl::elf::SelfImage self;
+    fl::elf::SelfSegment meta;  // id 1, but only a 28 KiB metadata blob
+    meta.flags = (1u << 20);
+    meta.fileSize = 0x6de0;
+    fl::elf::SelfSegment data;  // id 1, the real data piece
+    data.flags = (1u << 20);
+    data.fileSize = 0xdc268;
+    self.segments = {meta, data};
+    fl::elf::Phdr phdr;
+    phdr.index = 1;
+    phdr.fileSize = 0xdc268;
+    const fl::elf::SelfSegment* got = fl::loader::FindSegmentFor(self, phdr);
+    CHECK(got != nullptr);
+    CHECK_EQ(static_cast<unsigned long long>(got->fileSize), 0xdc268ull);
+
+    // No exact match: the largest fitting piece wins.
+    phdr.fileSize = 0x6de0 + 0x100;
+    got = fl::loader::FindSegmentFor(self, phdr);
+    CHECK(got != nullptr);
+    CHECK_EQ(static_cast<unsigned long long>(got->fileSize), 0x6de0ull);
+
+    // Nothing fits: honest nullptr.
+    phdr.fileSize = 0x1000;
+    CHECK(fl::loader::FindSegmentFor(self, phdr) == nullptr);
+}
+
 }  // namespace

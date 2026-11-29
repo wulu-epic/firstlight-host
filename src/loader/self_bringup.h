@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "elf/dynlib_import.h"
+#include "elf/elf_image.h"
 #include "elf/self_image.h"
 #include "mem/address_space.h"
 #include "nids/import_registry.h"
@@ -34,6 +35,12 @@ struct SelfBringUpResult {
 bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
                  const fl::nids::Registry& reg, fl::nids::Worklist& wl,
                  SelfBringUpResult* out);
+
+// Returns the SELF chain piece carrying this PHDR's data (verified:
+// shared chain ids resolve by exact fileSize match, else the largest
+// fitting piece). nullptr when no piece fits.
+const fl::elf::SelfSegment* FindSegmentFor(const fl::elf::SelfImage& self,
+                                           const fl::elf::Phdr& phdr);
 
 // Patches import slots from decoded SCE import records (unit-testable
 // without a SELF). `blob` is the SCE_DYNLIBDATA segment bytes; slot

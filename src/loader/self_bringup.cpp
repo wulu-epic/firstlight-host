@@ -10,6 +10,7 @@ namespace {
 
 constexpr uint64_t kMinMappable = 0x10000;  // platform minimum user address
 constexpr uint32_t kPtLoad = 1;
+constexpr uint32_t kPtSceReloc = 0x61000010;  // SCE reloc/GOT segment (VERIFIED)
 constexpr uint32_t kPtDynamic = 2;
 constexpr uint32_t kPtSceDynlibdata = 0x61000000;
 
@@ -30,14 +31,25 @@ std::string NameById(std::span<const uint8_t> blob, const fl::elf::DynamicInfo& 
     return "?";
 }
 
-const fl::elf::SelfSegment* FindSegment(const fl::elf::SelfImage& self, uint32_t phdrIndex) {
-    for (const auto& s : self.segments) {
-        if (s.id() == phdrIndex) return &s;
-    }
-    return nullptr;
-}
-
 }  // namespace
+
+const fl::elf::SelfSegment* FindSegmentFor(const fl::elf::SelfImage& self,
+                                           const fl::elf::Phdr& phdr) {
+    // VERIFIED on the real eboot: a PHDR's chain id can match several
+    // pieces (signed metadata blobs share ids). The DATA piece is the one
+    // whose fileSize equals the PHDR's p_filesz; fall back to the largest
+    // piece that fits.
+    const fl::elf::SelfSegment* best = nullptr;
+    for (const auto& s : self.segments) {
+        if (s.id() != phdr.index) continue;
+        if (s.fileSize == phdr.fileSize) return &s;
+        if (s.fileSize <= phdr.fileSize &&
+            (best == nullptr || s.fileSize > best->fileSize)) {
+            best = &s;
+        }
+    }
+    return best;
+}
 
 bool PatchSceImports(const fl::elf::DynamicInfo& info, std::span<const uint8_t> blob,
                      uint64_t moduleBase, fl::mem::AddressSpace& as,
@@ -68,8 +80,16 @@ bool PatchSceImports(const fl::elf::DynamicInfo& info, std::span<const uint8_t> 
             continue;  // slot stays zero = loud crash if called (ADR-006)
         }
         const uint64_t addr = reinterpret_cast<uint64_t>(fn);
-        if (!as.WriteBytes(moduleBase + rec.relOffset, {reinterpret_cast<const uint8_t*>(&addr), 8})) {
-            *err = "import slot write failed";
+        const uint64_t slot = moduleBase + rec.relOffset;
+        if (!as.WriteBytes(slot, {reinterpret_cast<const uint8_t*>(&addr), 8})) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf,
+                          "import slot write failed: slot=0x%llx base=0x%llx rel=0x%llx translate=%p",
+                          static_cast<unsigned long long>(slot),
+                          static_cast<unsigned long long>(moduleBase),
+                          static_cast<unsigned long long>(rec.relOffset),
+                          static_cast<const void*>(as.Translate(slot)));
+            *err = buf;
             return false;
         }
     }
@@ -85,12 +105,15 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
     fl::elf::Image img;
     if (!fl::elf::ParseElf64(selfBytes.subspan(self.elfOffset), &img, &out->error)) return false;
 
-    // 1. LOAD segments at exact guest vaddrs, data via the segment chain.
+    // 1. Memory-carrying PHDRs at exact guest vaddrs, data via the
+    // segment chain. VERIFIED on the real eboot: besides PT_LOAD (1),
+    // the SCE reloc/GOT PHDR (type 0x61000030) carries guest memory the
+    // import slots live in — it must be mapped too.
     for (const auto& phdr : img.phdrs) {
-        if (phdr.type != kPtLoad) continue;
-        const fl::elf::SelfSegment* entry = FindSegment(self, phdr.index);
+        if (phdr.type != kPtLoad && phdr.type != kPtSceReloc) continue;
+        const fl::elf::SelfSegment* entry = FindSegmentFor(self, phdr);
         if (entry == nullptr) {
-            out->error = "no SELF segment for LOAD PHDR " + std::to_string(phdr.index);
+            out->error = "no SELF segment for PHDR " + std::to_string(phdr.index);
             return false;
         }
         if (entry->fileOffset + entry->fileSize > selfBytes.size() ||
@@ -104,12 +127,14 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
             const auto prot = (phdr.index == 0)
                                   ? fl::mem::Prot::ReadWriteExecute
                                   : fl::mem::Prot::ReadWrite;
-            if (!as.Commit(mapStart, mapEnd - mapStart, prot)) {
-                char buf[96];
+            std::string mapErr;
+            if (!as.Commit(mapStart, mapEnd - mapStart, prot, &mapErr)) {
+                char buf[160];
                 std::snprintf(buf, sizeof buf,
-                              "cannot map LOAD segment [0x%llx, 0x%llx) at guest vaddr",
+                              "cannot map LOAD segment [0x%llx, 0x%llx) at guest vaddr: %s",
                               static_cast<unsigned long long>(mapStart),
-                              static_cast<unsigned long long>(mapEnd));
+                              static_cast<unsigned long long>(mapEnd),
+                              mapErr.c_str());
                 out->error = buf;
                 return false;
             }
@@ -136,7 +161,7 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
         if (p.type == kPtSceDynlibdata) pDl = &p;
     }
     if (pDyn != nullptr && pDl != nullptr) {
-        const fl::elf::SelfSegment* entry = FindSegment(self, pDl->index);
+        const fl::elf::SelfSegment* entry = FindSegmentFor(self, *pDl);
         const bool nested = pDyn->offset >= pDl->offset &&
                             pDyn->offset + pDyn->fileSize <= pDl->offset + pDl->fileSize;
         if (entry == nullptr || !nested || entry->fileOffset + entry->fileSize > selfBytes.size()) {
