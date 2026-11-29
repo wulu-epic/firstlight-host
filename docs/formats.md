@@ -421,3 +421,35 @@ Rules derived (each crash-coupled to a flboot failure, then fixed):
 
 One release + one region + base + latest update. The pin (file hashes of
 eboot.bin + key data files) is recorded here once the dump is fingerprinted.
+
+## Base-game asset inventory (VERIFIED, session 15)
+
+Decrypted base-pkg outer PFS (same EKPFS chain as the update; probe MATCH
+newCrypt=0) -> inner PFS walked with `flpkg pfs ls` (645 files, 14 dirs).
+Structural facts only (Hard Rule 1: names beyond the boot-relevant ones are
+not recorded here).
+
+| Kind | Count | Magic | Meaning |
+|---|---|---|---|
+| `*.xpps` | 534 | `4b434150` "KCAP" | Sucker Punch engine asset packages (art/cache) |
+| `*.bsf` | 55 | `00000001` | **H.264 Annex-B elementary stream** (x264-encoded) |
+| `*.psarc` | 10 | `50534152` "PSAR" | standard PSARC archives (music, localization) |
+| `*.prx`/`*.sprx` | 4 | `4f153d1d` | SELF modules (see below) |
+| `*.png`, misc | rest | `89504e47` etc. | icons (sce_sys/keymap_rp), playgo.pgm ("DMGP"), sce_discmap.plt ("PLT "), sce_sys/keystone ("keys"), load_menu_catalog.log |
+
+Tree roots: `art/cache` (KCAP packages + psarc), `art/movies/{cutscene,tv,ui}`
+(all video), `art/ui/vshell`, `sce_module`, `sce_sys`.
+
+**The boot splash is VIDEO, not engine-rendered:**
+`art/movies/cutscene/splash_america.bsf` (22.6 MB). The .bsf "container" is a
+raw H.264 Annex-B stream with no wrapper: the file begins `00 00 00 01 06`
+(Annex-B start code + SEI NAL) and the SEI carries the x264 encoder string.
+ffmpeg/libavcodec decodes these directly. Combined with the linked
+libSceVideodec import surface, the first-pixels path is:
+Fios2 file read -> libSceVideodec (H.264 decode) -> VideoOut present ->
+Vulkan blit. NO GCN shader translation is needed to reach the flash screen.
+
+**`sce_module/libSceFios2.prx` (375 KB, SELF) ships in the game tree** — the
+vendor's own Fios2 implementation is available as P2.7 evidence (strings/
+layouts may pin ABI details the trap call sites leave ambiguous; inspect
+only, never commit). `sce_module/libc.prx` likewise.

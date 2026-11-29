@@ -65,6 +65,18 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 15):** base-game asset inventory — THE BOOT SPLASH
+  IS A VIDEO. New tooling (TDD): PfsVolume FileSize/ReadPrefix +
+  OpenFileSource (BlobSource view of volume files — the PFSC stream reads
+  without a multi-GB intermediate), pfs_walk::WalkTree, and
+  `flpkg pfs ls` (tree listing + 4-byte magic sniff). Base pkg inventory
+  (645 files/14 dirs): `splash_america.bsf` is the boot splash and .bsf is
+  a raw H.264 Annex-B stream (x264 SEI visible at the head) — first
+  pixels need Fios2 + Videodec(ffmpeg) + VideoOut blit, NOT GNM/GCN.
+  Also found: `sce_module/libSceFios2.prx` ships in the tree (vendor's own
+  Fios2 implementation = P2.7 evidence source). Full inventory in
+  docs/formats.md. Commits `a07638a`, `92e6b46`, `7f35728`.
+
 - **2026-11-29 (session 14):** THE WORK-DISPATCH CRASH RESOLVED and the
   game REACHED FIOS2. Root cause: the real scePthreadAttr_t is 8 bytes
   (compiler cookie placement proves it); our 32-byte attr overlay zeroed
