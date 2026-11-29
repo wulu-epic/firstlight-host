@@ -38,6 +38,11 @@ add_library(fl_host STATIC
   src/hle/guest_sync.cpp
   src/hle/libkernel_pthread.cpp
   src/hle/libkernel_memory.cpp
+  src/hle/libc_string.cpp
+  src/hle/libc_stdio.cpp
+  src/hle/libc_stdlib.cpp
+  src/hle/libc_time_math.cpp
+  src/hle/printf_engine.cpp
   src/hle/libposix.cpp
   src/mem/direct_memory.cpp
   src/hle/sync_objects.cpp
@@ -66,6 +71,7 @@ add_library(fl_host STATIC
 )
 target_include_directories(fl_host PUBLIC src)
 target_include_directories(fl_host PRIVATE third_party/puff)
+target_include_directories(fl_host PUBLIC third_party/shad_printf)
 
 if(WIN32)
   target_link_libraries(fl_host PUBLIC bcrypt)
@@ -87,6 +93,7 @@ add_executable(fl_tests
   tests/libkernel_equeue_test.cpp
   tests/libkernel_pthread_test.cpp
   tests/libkernel_memory_test.cpp
+  tests/libc_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
   tests/worklist_test.cpp

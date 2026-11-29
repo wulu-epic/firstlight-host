@@ -66,3 +66,26 @@ are absent).
 
 **Consequences:** The files carry generated-from headers naming the
 source and purpose. Regeneration is scripted; git history records it.
+
+## ADR-008: shadPS4 printf engine + SysV variadic capture (vendored, GPL-2.0-or-later)
+
+The guest is SysV-ABI; clang-cl rejects `va_start` in `sysv_abi` functions,
+so the HLE cannot use host `va_list` forwarding for the libc printf family.
+`third_party/shad_printf/` vendors shadPS4's `common/va_ctx.h` +
+`libc_internal/printf.h` (GPL-2.0-or-later → GPL-3.0 compatible, "or later"):
+variadic stubs capture the SysV register args as named parameters (VA_ARGS)
+and the engine walks a reconstructed SysV va_list; the v* family receives
+the guest's own va_list pointer directly. Provenance headers in both files;
+adapted only for includes/typedefs (recorded there).
+
+Cross-validation: shadPS4's NID registration strings match our DeriveNid
+output for independent symbols (memcpy/strlen/sinf + the wiki pairs), a
+second-source verification of the NID derivation.
+
+Triage (ADR-006): libc functions with unverifiable signatures (sceLibcMspace*
+family, _Dbl/_Flt/_Sin CRT internals, _Stod family, _Getpctype family,
+_init_env, catchReturnFromMain, sscanf) and all of sce::Json2 stay
+UNREGISTERED until the trap-stub smoke pins their signatures with call-site
+evidence — never guessed. MSVC note (ADR-003): register-capture variadic stubs
+are exercised on clang-cl only; MSVC tests cover the same engine via the v*
+family.
