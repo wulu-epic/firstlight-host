@@ -75,6 +75,7 @@ add_library(fl_host STATIC
   src/pfs/inflate_raw.cpp
   src/pfs/pfsc_reader.cpp
   src/pfs/pfs_volume.cpp
+  src/pfs/pfs_walk.cpp
   src/pfs/pfs_extract.cpp
   third_party/puff/puff.c
   src/crypto/sha256.cpp
@@ -143,6 +144,7 @@ add_executable(fl_tests
   tests/inflate_raw_test.cpp
   tests/pfsc_reader_test.cpp
   tests/pfs_volume_test.cpp
+  tests/pfs_walk_test.cpp
   tests/pfs_extract_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
@@ -156,6 +158,7 @@ add_executable(flpkg
   tools/flpkg/main.cpp
   tools/flpkg/cmd_pfs.cpp
   tools/flpkg/cmd_extract.cpp
+  tools/flpkg/cmd_ls.cpp
 )
 target_link_libraries(flpkg PRIVATE fl_host)
 

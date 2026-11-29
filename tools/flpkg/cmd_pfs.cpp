@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "cmd_extract.h"
+#include "cmd_ls.h"
 #include "pkg/blob_source.h"
 #include "pkg/ekpfs.h"
 #include "pkg/pkg_file.h"
@@ -164,13 +165,18 @@ int CmdPfs(int argc, char** argv) {
     if (argc < 3) {
         std::printf("usage: flpkg pfs probe <pkg>\n"
                     "       flpkg pfs decrypt <pkg> <out> [--new-crypt]\n"
-                    "       flpkg pfs extract <image.dec> <outDir> [--file <path>]\n");
+                    "       flpkg pfs extract <image.dec> <outDir> [--file <path>]\n"
+                    "       flpkg pfs ls <image.dec> [path]\n");
         return 2;
     }
     const std::string mode = argv[1];
     if (mode == "extract" && argc >= 4) {
         // Takes a decrypted image, not a pkg — dispatch before PKG Load.
         return CmdExtract(argc - 1, argv + 1);
+    }
+    if (mode == "ls" && argc >= 3) {
+        // Same contract as extract: decrypted image, not a pkg.
+        return CmdLs(argc - 1, argv + 1);
     }
     PfsCtx ctx;
     const char* err = "";
