@@ -100,7 +100,7 @@ a signature-transparent JIT shim wrapped around every HLE stub that restores the
 the call, and (2) flboot's self-healing vectored handler that restores the TP and retries
 when an FS-prefixed access faults with a live TCB. Both layers are covered by tests/smoke.
 
-## ADR-014: Fios2 host design — layered mount + synchronous op completion (2026-11-29)
+## ADR-014: Fios2 host design ï¿½ layered mount + synchronous op completion (2026-11-29)
 
 **Decision:** The libSceFios2 layer resolves the guest's paths (including
 the PS4 `/app0/...` convention) against a priority list of extracted game
@@ -118,11 +118,30 @@ attr-first calls, 24-byte SceFiosOpAttr, DWORD handle loads) and
 cross-checked against public VitaShell/anyps5 prototypes. Synchronous
 completion preserves observable semantics for a single-threaded host
 (the game's own completion paths go through OpWait/OpGetActualCount, both
-of which are satisfied). The alternative — a host I/O thread with real
-async completion — buys nothing until load-time parallelism matters and
+of which are satisfied). The alternative ï¿½ a host I/O thread with real
+async completion ï¿½ buys nothing until load-time parallelism matters and
 adds the callback-signature question (attr.callback invocation deferred
 until evidence demands it).
 
 **Consequences:** The PSARC archive layer (sceFiosArchiveMount +
 IOFilterPsarcDearchiver) stays unregistered until its call shapes are
 pinned (ADR-006); music/data-archive loads will drive that tranche.
+
+## ADR-015: Boot-advance no-op stubs (2026-11-29)
+
+**Decision:** Where an import's call-site contract is pinned but its real
+implementation belongs to a later phase (e.g. GNM), a stub may be
+registered that performs no work but returns contract-valid values
+(`sceGnmMapComputeQueue`: s32 handle >= 0; 
+`sceGnmDispatchInitDefaultHardwareState`: 0 dwords written) and writes
+nothing the caller does not own. Each such stub carries its evidence in
+its header, and its no-write guarantee is pinned by canary tests. These
+stubs are explicitly NOT the later-phase implementation and are replaced
+by it.
+
+**Rationale:** Leaving the import trapped halts the boot at the first
+call and hides the downstream surface; fabricated success data violates
+ADR-006. A no-op with a contract-valid, meaningful value ("nothing done
+yet" is a truthful return) advances the boot to reveal the next REAL
+requirement â€” this is how the job-dispatch wake path, not GNM, was
+revealed as the true frontier after the GNM init calls went quiet.

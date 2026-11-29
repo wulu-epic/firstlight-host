@@ -397,6 +397,16 @@ to test code and product code. Verified construction pitfalls in this project:
 - Encoded index pairs and field order must be read from the format
   specification, never assumed (e.g. dynstr import entries are
   `<nid>#<libChar>#<modChar>` â€” library first).
+- Disassembly is an evidence instrument: a decode at a COMPUTED address
+  is untrusted until anchored â€” a known instruction at a known address,
+  or a byte-pattern search as ground truth. Linear sweeps from guessed
+  offsets desynchronize and produce confident wrong text.
+- The same anchoring applies to thread-dump stack slots: a slot VALUE in
+  a code range is not proof of a return address. Stale spills and
+  object-initializer leftovers sit above the live frames and look
+  identical to return addresses; verify the value lands on an
+  instruction boundary (e.g. by locating the `call` that would return
+  there) before building a caller chain on it.
 
 # 8. Final Investigation Report (Tier 2 Only)
 
@@ -491,5 +501,6 @@ commit hashes and test names are the right currency.
   misaligned.) Verdict: `movaps`-to-stack fault => audit the entry/call alignment contract
   before suspecting the data. Verified by a dedicated entry-alignment regression + the
   smoke advancing past the fault.
-| 2026-11-29 | §7.4 extended: disassembly is an evidence instrument — a decode at a computed address is untrusted until anchored (known instruction at a known address, or byte-pattern search as ground truth). | Session 11-12 assert-site identification: a double-subtracted load bias produced two wrong vaddrs and confident wrong claims (e.g. "the mapped byte contradicts the file"); a byte-pattern search located the true offset in one step and the site decoded cleanly. The wrong-base decodes cost several instrumented rounds first. | session 12 |
-| 2026-11-29 | §7.4 extended: guest compiler stack layout reveals true guest-type sizes (cookie placement); never invent overlay-struct sizes for guest objects. | Session 14 work-dispatch crash: the game's cookie sat at attr+8, proving scePthreadAttr_t is 8 bytes; our invented 32-byte overlay zeroed the canary, and the failure surfaced as __stack_chk_fail plus a NULL-call crash several frames away. Regression test sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes pins the write extent. Evidence chain also used flinspect --find (NID -> slot -> thunk -> 8010 compiler-emitted call sites). | session 14 |
+| 2026-11-29 | ï¿½7.4 extended: disassembly is an evidence instrument ï¿½ a decode at a computed address is untrusted until anchored (known instruction at a known address, or byte-pattern search as ground truth). | Session 11-12 assert-site identification: a double-subtracted load bias produced two wrong vaddrs and confident wrong claims (e.g. "the mapped byte contradicts the file"); a byte-pattern search located the true offset in one step and the site decoded cleanly. The wrong-base decodes cost several instrumented rounds first. | session 12 |
+| 2026-11-29 | ï¿½7.4 extended: guest compiler stack layout reveals true guest-type sizes (cookie placement); never invent overlay-struct sizes for guest objects. | Session 14 work-dispatch crash: the game's cookie sat at attr+8, proving scePthreadAttr_t is 8 bytes; our invented 32-byte overlay zeroed the canary, and the failure surfaced as __stack_chk_fail plus a NULL-call crash several frames away. Regression test sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes pins the write extent. Evidence chain also used flinspect --find (NID -> slot -> thunk -> 8010 compiler-emitted call sites). | session 14 |
+| 2026-11-29 | Anchor rule extended to thread-dump stack slots (body Â§7.4): a slot value in a code range is not a return address until it lands on an instruction boundary. Also integrated the 2026-11-12 disassembly-anchor rule into the Â§7.4 body (it had existed only in this log). | Session 17 stuck-boot analysis: two watchdog stack slots (guest+0xe40b0, guest+0x2f0000) were read as caller returns; byte-anchored decoding proved one mid-instruction and the other an object-init leftover. Dropping the stack-archaeology thread and probing wait-stub return addresses instead found the real stall (the job-drain poll) in one run. | session 17 |

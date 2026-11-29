@@ -2,11 +2,14 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 4 — extraction chain fully ported to C++, byte-verified)
+· **Last updated:** 2026-11-29 (session 17 — boot surface cleared; frontier = job-dispatch wake path)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
-> session. Read `AGENTS.md` for standards.
+> session — and VERIFY the written result (`git diff`) before committing:
+> scripted `str.replace` silently no-ops on drifted text (this file's
+> header went stale for 13 sessions that way). Read `AGENTS.md` for
+> standards.
 
 ## Feature Status
 
@@ -25,8 +28,8 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 10a | PKG parsing (header/entries/names) + param.sfo | ✅ Done | `flpkg list/sfo/extract`; layout verified vs both pkgs |
 | 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ✅ Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
 | 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ✅ Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
-| 11 | Orbis HLE: libkernel, FS/PFS, saves | 📋 Phase 2 | Worklist from real dump drives it |
-| 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001 |
+| 11 | Orbis HLE: libkernel, FS/PFS, saves | ✅ Done (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
+| 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001; queue-setup stubs live; next after the boot wake path |
 | 13 | GCN → SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
 | 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | 📋 Phase 4 | |
 | 15 | Engine correctness (Sucker Punch quirks) | 📋 Phase 5 | The real work — Second Son engine only "boots" in shadPS4 |
@@ -36,33 +39,47 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 (HLE core) COMPLETE — real eboot executing deep into init.**
-P2.3-P2.9 all landed (see Recent Log). The dev-only smoke **tools/flboot
-runs the real game's x86-64 entry natively on Windows** and, after the
-entry-alignment + load-bias + data-relocation fixes, the game executes
-through CRT init, its main heap (the sceLibcMspace* arena over a 1.1 GiB
-region), math init, and the Havok mutexattr assert (session 13) — the
-current frontier is a call through a NULL work function in the game's
-worker dispatch (spawn-site object layout decoded; trace one level up).
-Crash forensics (unbuffered log, module offsets, guest-call-chain scan,
-RtlVirtualUnwind, self-healing TP recovery) make each smoke iteration
-actionable. 239 tests, CTest green on both toolchains.
+**Phase 2 complete; the boot surface is cleared. The game runs natively
+through CRT init, heap, threads, file I/O (Fios2 over the layered game
+roots), and the whole video/GNM init surface (0 traps per run, down from
+334) — and now parks in the game's own job-drain poll** (guest 0x388330:
+`usleep(1000)` until a job counter hits zero, kicking the dispatcher at
+0x38bec0 each round) while 3 worker threads sit parked on CondWait and
+never wake. THE CURRENT FRONTIER IS THE JOB-DISPATCH WAKE PATH: find who
+should signal those CondWaits when jobs are queued/kicked, and which
+stub accepts-and-drops the post (see Next Actions).
 
-Remaining surface: the work-dispatch null-fn trace, Fios2 (41 imports —
-ABI unverifiable from sources; the trap smoke pins it from call sites),
-the ~20 unverified-shape stubs (Rtc
-structs, SystemService status, dialog events, VideoOut SetBufferAttribute mapping), and sscanf/Json2.
+Instruments in place: crash forensics + self-healing TP recovery, the
+trap log (call-site evidence grade), and the stuck-boot watchdog
+(`flboot --watchdog-seconds N` — thread RIP/RSP + stack-slot samples
+with stub/guest matching; found this session's stall). 269 tests,
+CTest green on both toolchains (verified by running fl_tests).
+
+Remaining surface: the job wake path, the present/flip path (first
+pixels: Vulkan clear+flip or the ffmpeg splash video), GNM submit +
+cmdproc (Phase 3), the Fios2 remainder (PSARC archive layer, DH/Stat),
+and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs, the
+VideoOut color family) + sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. Iterate on flboot trap evidence: implement the trapped families the
-   logs pin (_FSin/_FLog CRT math first — 15 hits in one run), re-run
-   until the game reaches Fios2; pin the Fios2 ABI from its call sites
-   and implement P2.7 over the host FS + extracted-tree mount.
-2. Resolve the remaining unverified shapes from call-site evidence
-   (Rtc, SystemService, dialogs, SetBufferAttribute).
-3. Phase 3: GNM driver + GCN->SPIR-V (the game's next hard stop — 85
-   libSceGnmDriver imports are all traps today).
+1. JOB-DISPATCH WAKE PATH (the current stall): the drain poll (guest
+   0x388330) waits for jobs to complete while 3 workers stay parked on
+   CondWait. Trace who should wake them: the kick dispatcher (0x38bec0)
+   job-type jump table -> which sync primitive posts -> which of our
+   stubs must signal. Method: return-address probes in the wait/signal
+   stub family (session-17 proven), then pin the queue/post ABI from
+   call sites. Suspects: a cond-signal variant that never fires, or
+   jobs queued through a path our stubs accept but drop.
+2. Present path / first pixels: once jobs run, the flip-status poll
+   (0x2379c0) becomes the next gate — wire VideoOut flip completion +
+   a Vulkan clear/blit (Phase 3 minimal, shadPS4-derived ADR-001), or
+   libSceVideodec over ffmpeg (.bsf = raw H.264 Annex-B) for the
+   splash_america.bsf flash screen first.
+3. GNM command-processor submit path when the game submits (its queue
+   setup is done; submit imports would trap if called).
+4. Fios2 remainder + unverified shapes (Rtc, SystemServiceGetStatus,
+   dialogs, color family) as the game demands them.
 
 ## Recent Log
 - **2026-11-29 (session 17):** The 9-import boot surface CLEARED and the
@@ -75,19 +92,19 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
   TDD + the boot-advance GNM stubs; triage tests narrowed to the
   genuinely-unverified color family. flboot gained a stuck-boot watchdog
   (--watchdog-seconds: thread RIP/RSP + stack-slot samples with stub/
-  guest matching) � the instrument that found the stall. Smoke: 0
+  guest matching) � the instrument that found the stall. Smoke: 0
   traps/run (was 334). STALL ROOT-CAUSE (FACT): the game's own job-drain
   poll (guest 0x388330: `usleep(1000)` until job counter [rbx+0x48] hits
   zero, kicking the dispatcher at 0x38bec0 each round) runs forever; 3
   worker threads park on CondWait and never wake. The flip-status poll
   (0x2379c0, usleep(1) until numFlipPending==0) exists but is NOT the
   hot path. NEXT: trace the job-queue wake path (who should signal the
-  parked CondWaits � the kick dispatcher's job types vs our
+  parked CondWaits � the kick dispatcher's job types vs our
   sema/cond/event stubs), then the present path. Also fixed:
   tp_shim TP-survival asserts made deterministic (async-clobber rule;
   flaked 1-in-6). Commits `bc0f779`, `ad620ec`, `3971410`. 269 tests,
   both toolchains green.
-- **2026-11-29 (session 16):** P2.7 FIOS2 LIVE � THE BOOT REACHES GNM.
+- **2026-11-29 (session 16):** P2.7 FIOS2 LIVE � THE BOOT REACHES GNM.
   Evidence-first ABI pinning (skill method): `flinspect --find` + thunk
   scan decoded the game's own call sites (attr-first calls; the fh handle
   loaded with a DWORD read = 32-bit SceFiosFH; the 24-byte OpAttr
@@ -96,7 +113,7 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
   fios2_mount (layered update-over-base roots, /app0/ convention observed
   at the first real open: /app0/art/cache/all_shaders.xpps),
   fios2_handles (FH family + sync-completed op records), libfios2 stubs
-  incl. IOFilter ids. Then the ctype family (_Getptolower et al) � the
+  incl. IOFilter ids. Then the ctype family (_Getptolower et al) � the
   boot's per-character string-parse loop hit our trap and produced an
   empty-path open (messenger chain #3); table+1 layout fixed the parse.
   flboot --game-root mounts the extracted trees (base tree extracted
@@ -104,16 +121,16 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
   freed). Smoke now: 9 traps/run (was 334), reaches
   sceVideoOutConfigureOutputMode + sceGnmMapComputeQueue +
   sceGnmDispatchInitDefaultHardwareState before the GNM traps stall it.
-  NEXT: Phase 3 GNM � the exact wall the roadmap forecast. Commits
+  NEXT: Phase 3 GNM � the exact wall the roadmap forecast. Commits
   `d9d448d` + this docs commit. 258 tests green both toolchains.
 
-- **2026-11-29 (session 15):** base-game asset inventory � THE BOOT SPLASH
+- **2026-11-29 (session 15):** base-game asset inventory � THE BOOT SPLASH
   IS A VIDEO. New tooling (TDD): PfsVolume FileSize/ReadPrefix +
-  OpenFileSource (BlobSource view of volume files � the PFSC stream reads
+  OpenFileSource (BlobSource view of volume files � the PFSC stream reads
   without a multi-GB intermediate), pfs_walk::WalkTree, and
   `flpkg pfs ls` (tree listing + 4-byte magic sniff). Base pkg inventory
   (645 files/14 dirs): `splash_america.bsf` is the boot splash and .bsf is
-  a raw H.264 Annex-B stream (x264 SEI visible at the head) � first
+  a raw H.264 Annex-B stream (x264 SEI visible at the head) � first
   pixels need Fios2 + Videodec(ffmpeg) + VideoOut blit, NOT GNM/GCN.
   Also found: `sce_module/libSceFios2.prx` ships in the tree (vendor's own
   Fios2 implementation = P2.7 evidence source). Full inventory in
@@ -129,7 +146,7 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
   an 8-byte opaque handle (host config block), regression-tested at the
   byte level. flboot now runs past thread spawn, work dispatch, and into
   Fios2 file I/O: the trap log shows sceFiosFHOpen/sceFiosTime* call
-  shapes and the game HANGS there (timeout, no crash) � P2.7's exact
+  shapes and the game HANGS there (timeout, no crash) � P2.7's exact
   entry point. Tooling: flinspect --find (NID->slot). Skill +1
   (cookie-placement reveals guest type sizes). Commits `9a27361`,
   `0c957ef`, `312bd94`.
