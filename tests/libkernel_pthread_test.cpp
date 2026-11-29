@@ -1,0 +1,275 @@
+// P2.4 tests: scePthread* + libScePosix surfaces over the shared host
+// objects — lifecycle, exclusion, cond wakeups, POSIX cross-family use.
+#include <cerrno>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "hle/guest_sync.h"
+#include "hle/libkernel_pthread.h"
+#include "hle/libposix.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
+#include "test_harness.h"
+
+namespace {
+
+template <typename T>
+T As(fl::nids::StubFn f) {
+    return reinterpret_cast<T>(f);
+}
+
+struct ThreadFixture {
+    fl::nids::Registry reg;
+    ThreadFixture() {
+        fl::hle::InstallLibkernelPthread(&reg);
+        fl::hle::InstallLibposix(&reg);
+    }
+    fl::nids::StubFn Libk(const char* n) {
+        return reg.Resolve({"libkernel", "libkernel", fl::nids::NidValue(n)});
+    }
+    fl::nids::StubFn Posix(const char* n) {
+        return reg.Resolve({"libkernel", "libScePosix", fl::nids::NidValue(n)});
+    }
+};
+
+void* FL_SYSV_ABI WorkerReturnsArg(void* arg) { return arg; }
+
+struct Race {
+    void* mutex = nullptr;
+    int counter = 0;
+};
+using MutexLockFn = uint32_t(FL_SYSV_ABI*)(void*);
+MutexLockFn g_lock = nullptr;
+MutexLockFn g_unlock = nullptr;
+void* FL_SYSV_ABI RaceWorker(void* p) {
+    auto* r = static_cast<Race*>(p);
+    for (int k = 0; k < 5000; ++k) {
+        g_lock(r->mutex);
+        ++r->counter;
+        g_unlock(r->mutex);
+    }
+    return nullptr;
+}
+
+struct Handoff {
+    void* mutex = nullptr;
+    void* cond = nullptr;
+    int flag = 0;
+};
+using CondWaitFn = uint32_t(FL_SYSV_ABI*)(void*, void*);
+using NotifyFn = uint32_t(FL_SYSV_ABI*)(void*);
+MutexLockFn g_lock2 = nullptr;
+MutexLockFn g_unlock2 = nullptr;
+NotifyFn g_broadcast = nullptr;
+void* FL_SYSV_ABI WakerWorker(void* p) {
+    auto* x = static_cast<Handoff*>(p);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    g_lock2(x->mutex);
+    x->flag = 1;
+    g_unlock2(x->mutex);
+    g_broadcast(x->cond);
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(libkernel_pthread_create_join_self_equal) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using SelfFn = uint64_t(FL_SYSV_ABI*)();
+    using EqualFn = int32_t(FL_SYSV_ABI*)(uint64_t, uint64_t);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    auto self = As<SelfFn>(f.Libk("scePthreadSelf"));
+    auto equal = As<EqualFn>(f.Libk("scePthreadEqual"));
+    CHECK(create != nullptr);
+    CHECK(join != nullptr);
+
+    int marker = 7;
+    uint64_t th = 0;
+    CHECK_EQ(create(&th, nullptr, &WorkerReturnsArg, &marker, "worker"), 0u);
+    CHECK(th != 0);
+    CHECK_EQ(equal(th, th), 1);
+    CHECK_EQ(equal(th, self()), 0);  // worker != caller
+    CHECK_EQ(equal(self(), self()), 1);
+    void* result = nullptr;
+    CHECK_EQ(join(th, &result), 0u);
+    CHECK_EQ(reinterpret_cast<uint64_t>(result), reinterpret_cast<uint64_t>(&marker));
+}
+
+TEST(libkernel_pthread_mutex_excludes_racing_threads) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using MutexInitFn = uint32_t(FL_SYSV_ABI*)(void*, const int32_t*, const char*);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    auto mutexInit = As<MutexInitFn>(f.Libk("scePthreadMutexInit"));
+    g_lock = As<MutexLockFn>(f.Libk("scePthreadMutexLock"));
+    g_unlock = As<MutexLockFn>(f.Libk("scePthreadMutexUnlock"));
+
+    Race race;
+    uint8_t mutexObj[64] = {0};  // guest-owned storage (handle in first 8B)
+    race.mutex = mutexObj;
+    CHECK_EQ(mutexInit(mutexObj, nullptr, "mtx"), 0u);
+
+    constexpr int kThreads = 4;
+    uint64_t handles[kThreads];
+    for (int i = 0; i < kThreads; ++i) {
+        CHECK_EQ(create(&handles[i], nullptr, &RaceWorker, &race, "racer"), 0u);
+    }
+    for (int i = 0; i < kThreads; ++i) CHECK_EQ(join(handles[i], nullptr), 0u);
+    CHECK_EQ(race.counter, kThreads * 5000);
+}
+
+TEST(libkernel_pthread_cond_wakes_waiter) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using MutexInitFn = uint32_t(FL_SYSV_ABI*)(void*, const int32_t*, const char*);
+    using CondInitFn = uint32_t(FL_SYSV_ABI*)(void*, const void*, const char*);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    auto mutexInit = As<MutexInitFn>(f.Libk("scePthreadMutexInit"));
+    auto lock = As<MutexLockFn>(f.Libk("scePthreadMutexLock"));
+    auto unlock = As<MutexLockFn>(f.Libk("scePthreadMutexUnlock"));
+    auto condInit = As<CondInitFn>(f.Libk("scePthreadCondInit"));
+    auto condWait = As<CondWaitFn>(f.Libk("scePthreadCondWait"));
+    g_lock2 = lock;
+    g_unlock2 = unlock;
+    g_broadcast = As<NotifyFn>(f.Libk("scePthreadCondBroadcast"));
+
+    Handoff h;
+    uint8_t mutexObj[64] = {0};
+    uint8_t condObj[64] = {0};
+    h.mutex = mutexObj;
+    h.cond = condObj;
+    CHECK_EQ(mutexInit(mutexObj, nullptr, "m"), 0u);
+    CHECK_EQ(condInit(condObj, nullptr, "c"), 0u);
+
+    uint64_t th = 0;
+    CHECK_EQ(create(&th, nullptr, &WakerWorker, &h, "waker"), 0u);
+    lock(mutexObj);
+    while (h.flag == 0) condWait(condObj, mutexObj);
+    CHECK_EQ(h.flag, 1);
+    unlock(mutexObj);
+    CHECK_EQ(join(th, nullptr), 0u);
+}
+
+TEST(libkernel_pthread_recursive_mutex_type) {
+    ThreadFixture f;
+    using MutexInitFn = uint32_t(FL_SYSV_ABI*)(void*, const int32_t*, const char*);
+    using MutexLockFn = uint32_t(FL_SYSV_ABI*)(void*);
+    using AttrInitFn = uint32_t(FL_SYSV_ABI*)(int32_t*);
+    using AttrSettypeFn = uint32_t(FL_SYSV_ABI*)(int32_t*, int);
+    auto mutexInit = As<MutexInitFn>(f.Libk("scePthreadMutexInit"));
+    auto lock = As<MutexLockFn>(f.Libk("scePthreadMutexLock"));
+    auto unlock = As<MutexLockFn>(f.Libk("scePthreadMutexUnlock"));
+    auto attrInit = As<AttrInitFn>(f.Libk("scePthreadMutexattrInit"));
+    auto settype = As<AttrSettypeFn>(f.Libk("scePthreadMutexattrSettype"));
+
+    uint8_t attr[64] = {0};
+    CHECK_EQ(attrInit(reinterpret_cast<int32_t*>(attr)), 0u);
+    CHECK_EQ(settype(reinterpret_cast<int32_t*>(attr), 2), 0u);  // RECURSIVE
+    uint8_t mutexObj[64] = {0};
+    CHECK_EQ(mutexInit(mutexObj, reinterpret_cast<const int32_t*>(attr), "r"), 0u);
+    CHECK_EQ(lock(mutexObj), 0u);
+    CHECK_EQ(lock(mutexObj), 0u);  // recursive: no deadlock
+    CHECK_EQ(unlock(mutexObj), 0u);
+    CHECK_EQ(unlock(mutexObj), 0u);
+    CHECK_EQ(lock(mutexObj), 0u);
+    CHECK_EQ(lock(mutexObj), 0u);
+    CHECK_EQ(unlock(mutexObj), 0u);
+    CHECK_EQ(unlock(mutexObj), 0u);
+}
+
+TEST(libposix_mutex_shares_objects_and_trylock) {
+    ThreadFixture f;
+    using InitFn = int32_t(FL_SYSV_ABI*)(void*, const int32_t*);
+    using LockFn = int32_t(FL_SYSV_ABI*)(void*);
+    auto init = As<InitFn>(f.Posix("pthread_mutex_init"));
+    auto destroy = As<LockFn>(f.Posix("pthread_mutex_destroy"));
+    auto lock = As<LockFn>(f.Posix("pthread_mutex_lock"));
+    auto trylock = As<LockFn>(f.Posix("pthread_mutex_trylock"));
+    auto unlock = As<LockFn>(f.Posix("pthread_mutex_unlock"));
+    CHECK(init != nullptr);
+    CHECK(trylock != nullptr);
+
+    uint8_t mutexObj[64] = {0};
+    CHECK_EQ(init(mutexObj, nullptr), 0);
+    CHECK_EQ(lock(mutexObj), 0);
+    CHECK_EQ(trylock(mutexObj), EBUSY);  // held by this thread (non-recursive)
+    CHECK_EQ(unlock(mutexObj), 0);
+    CHECK_EQ(trylock(mutexObj), 0);
+    CHECK_EQ(unlock(mutexObj), 0);
+    CHECK_EQ(destroy(mutexObj), 0);
+    CHECK_EQ(lock(mutexObj), EINVAL);  // destroyed
+}
+
+TEST(libposix_self_join_interop_with_sce) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using PxJoinFn = int32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using PxSelfFn = uint64_t(FL_SYSV_ABI*)();
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto pxJoin = As<PxJoinFn>(f.Posix("pthread_join"));
+    auto pxSelf = As<PxSelfFn>(f.Posix("pthread_self"));
+    int marker = 9;
+    uint64_t th = 0;
+    CHECK_EQ(create(&th, nullptr, &WorkerReturnsArg, &marker, "t"), 0u);
+    void* result = nullptr;
+    CHECK_EQ(pxJoin(th, &result), 0);  // posix join of a sce-created thread
+    CHECK_EQ(reinterpret_cast<uint64_t>(result), reinterpret_cast<uint64_t>(&marker));
+    CHECK(pxSelf() != 0);
+    CHECK_EQ(pxSelf(), pxSelf());
+}
+
+TEST(libposix_time_calls_fill_fields) {
+    ThreadFixture f;
+    using ClockFn = int32_t(FL_SYSV_ABI*)(int32_t, void*);
+    using GtodFn = int32_t(FL_SYSV_ABI*)(void*, void*);
+    auto clockGettime = As<ClockFn>(f.Posix("clock_gettime"));
+    auto gtod = As<GtodFn>(f.Posix("gettimeofday"));
+    struct TS {
+        int64_t sec, nsec;
+    } ts{0, 0};
+    struct TV {
+        int64_t sec, usec;
+    } tv{0, 0};
+    CHECK_EQ(clockGettime(0, &ts), 0);
+    CHECK(ts.sec > 1700000000);
+    CHECK(ts.nsec >= 0 && ts.nsec < 1000000000);
+    CHECK_EQ(clockGettime(4, &ts), 0);  // MONOTONIC: monotonic since boot,
+    CHECK(ts.sec >= 0);                 // not the Unix epoch — semantics, not a bug
+    CHECK_EQ(clockGettime(2, &ts), EINVAL);  // unsupported clock
+    CHECK_EQ(gtod(&tv, nullptr), 0);
+    CHECK(tv.sec > 1700000000);
+    CHECK(tv.usec >= 0 && tv.usec < 1000000);
+}
+
+TEST(libkernel_pthread_registration_complete) {
+    ThreadFixture f;
+    const char* libk[] = {
+        "scePthreadAttrInit", "scePthreadAttrDestroy", "scePthreadAttrSetstacksize",
+        "scePthreadAttrSetdetachstate", "scePthreadAttrSetinheritsched",
+        "scePthreadAttrSetschedpolicy", "scePthreadAttrSetschedparam",
+        "scePthreadAttrGetschedparam", "scePthreadAttrSetaffinity", "scePthreadCreate",
+        "scePthreadJoin", "scePthreadEqual", "scePthreadSelf", "scePthreadYield",
+        "scePthreadGetprio", "scePthreadSetprio", "scePthreadGetaffinity",
+        "scePthreadSetaffinity", "scePthreadMutexInit", "scePthreadMutexDestroy",
+        "scePthreadMutexLock", "scePthreadMutexUnlock", "scePthreadMutexattrInit",
+        "scePthreadMutexattrDestroy", "scePthreadMutexattrSettype", "scePthreadCondInit",
+        "scePthreadCondDestroy", "scePthreadCondWait", "scePthreadCondBroadcast", "__error",
+    };
+    for (const char* n : libk) CHECK(f.Libk(n) != nullptr);
+    const char* px[] = {"pthread_attr_init", "pthread_mutex_init", "pthread_mutex_destroy",
+                        "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock",
+                        "pthread_self", "pthread_join", "clock_gettime", "gettimeofday"};
+    for (const char* n : px) CHECK(f.Posix(n) != nullptr);
+}
