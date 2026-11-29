@@ -33,6 +33,10 @@ add_library(fl_host STATIC
   src/loader/bootstrap.cpp
   src/loader/self_bringup.cpp
   src/hle/libkernel_time.cpp
+  src/hle/libkernel_sync.cpp
+  src/hle/libkernel_equeue.cpp
+  src/hle/sync_objects.cpp
+  src/hle/equeue.cpp
   src/host/tp.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
@@ -74,6 +78,8 @@ add_executable(fl_tests
   tests/address_space_test.cpp
   tests/import_registry_test.cpp
   tests/libkernel_time_test.cpp
+  tests/libkernel_sync_test.cpp
+  tests/libkernel_equeue_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
   tests/worklist_test.cpp
