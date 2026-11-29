@@ -20,8 +20,10 @@ constexpr int64_t kMaxInspectBytes = 64 * 1024 * 1024;
 #ifdef _WIN32
 using SeekFn = int (*)(std::FILE*, __int64, int);
 using TellFn = __int64 (*)(std::FILE*);
-constexpr SeekFn kSeek = _fseeki64;
-constexpr TellFn kTell = _ftelli64;
+// const (not constexpr): the Win CRT declares these with dllimport/
+// deprecation attributes, which clang-cl rejects as constant expressions.
+const SeekFn kSeek = _fseeki64;
+const TellFn kTell = _ftelli64;
 #else
 constexpr auto kSeek = fseeko;
 constexpr auto kTell = ftello;
