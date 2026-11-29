@@ -1,0 +1,116 @@
+// P2.5 tests: direct-memory allocation/mapping and protection queries.
+#include <cstring>
+
+#include "hle/libkernel_memory.h"
+#include "mem/direct_memory.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
+#include "test_harness.h"
+
+namespace {
+
+template <typename T>
+T As(fl::nids::StubFn f) {
+    return reinterpret_cast<T>(f);
+}
+
+struct MemFixture {
+    fl::nids::Registry reg;
+    MemFixture() { fl::hle::InstallLibkernelMemory(&reg); }
+    fl::nids::StubFn Fn(const char* n) {
+        return reg.Resolve({"libkernel", "libkernel", fl::nids::NidValue(n)});
+    }
+};
+
+}  // namespace
+
+TEST(direct_memory_first_fit_and_alignment) {
+    fl::mem::DirectMemory dm(0x100000);  // small pool for the test
+    uint64_t off = 0;
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0x1000, 0x1000, &off), 0u);
+    CHECK_EQ(off, 0u);
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0x2000, 0x2000, &off), 0u);
+    CHECK_EQ(off, 0x2000u);  // aligned after the first block
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0x1000, 0x1000, &off), 0u);
+    CHECK_EQ(off, 0x1000u);  // first-fit reuses the [0x1000, 0x2000) gap
+    // Window restriction: [0x8000, ...) only.
+    CHECK_EQ(dm.Allocate(0x8000, 0x100000, 0x1000, 0x1000, &off), 0u);
+    CHECK_EQ(off, 0x8000u);
+    // Out of space in the window.
+    CHECK_EQ(dm.Allocate(0x8000, 0x9000, 0x2000, 0x1000, &off), 0x8002000Cu);  // ENOMEM
+    // Bad args.
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0, 0x1000, &off), 0x80020016u);
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0x1000, 3, &off), 0x80020016u);  // non-pow2 align
+}
+
+TEST(direct_memory_release_requires_exact_block) {
+    fl::mem::DirectMemory dm(0x100000);
+    uint64_t off = 0;
+    CHECK_EQ(dm.Allocate(0, 0x100000, 0x1000, 0x1000, &off), 0u);
+    CHECK(dm.IsAllocated(0, 0x1000));
+    CHECK_FALSE(dm.IsAllocated(0, 0x2000));   // spills past the block
+    CHECK_FALSE(dm.IsAllocated(0x800, 0x1000));  // starts inside but ends past? no: 0x800+0x1000 > 0x1000
+    CHECK_EQ(dm.Release(0, 0x800), 0x80020016u);  // wrong len
+    CHECK_EQ(dm.Release(0x100, 0x1000), 0x80020016u);  // wrong offset
+    CHECK_EQ(dm.Release(0, 0x1000), 0u);
+    CHECK_FALSE(dm.IsAllocated(0, 0x1000));
+    CHECK_EQ(dm.Release(0, 0x1000), 0x80020016u);  // double release
+}
+
+TEST(libkernel_memory_surface_works) {
+    MemFixture f;
+    using AllocFn = uint32_t(FL_SYSV_ABI*)(uint64_t, uint64_t, uint64_t, uint64_t, int32_t,
+                                           uint64_t*);
+    using ReleaseFn = uint32_t(FL_SYSV_ABI*)(uint64_t, uint64_t);
+    using MapFn = uint32_t(FL_SYSV_ABI*)(void**, uint64_t, int32_t, int32_t, uint64_t,
+                                         uint64_t);
+    using SizeFn = uint64_t(FL_SYSV_ABI*)();
+    using ApertureFn = uint32_t(FL_SYSV_ABI*)(int32_t, void**, uint64_t*);
+    using MprotFn = uint32_t(FL_SYSV_ABI*)(const void*, uint64_t, int32_t);
+    using QueryFn = uint32_t(FL_SYSV_ABI*)(void*, void**, void**, int32_t*);
+    auto alloc = As<AllocFn>(f.Fn("sceKernelAllocateDirectMemory"));
+    auto release = As<ReleaseFn>(f.Fn("sceKernelReleaseDirectMemory"));
+    auto map = As<MapFn>(f.Fn("sceKernelMapDirectMemory"));
+    auto size = As<SizeFn>(f.Fn("sceKernelGetDirectMemorySize"));
+    auto aperture = As<ApertureFn>(f.Fn("sceKernelGetPrtAperture"));
+    auto mprotect = As<MprotFn>(f.Fn("sceKernelMprotect"));
+    auto query = As<QueryFn>(f.Fn("sceKernelQueryMemoryProtection"));
+    CHECK(alloc != nullptr);
+    CHECK(map != nullptr);
+
+    CHECK_EQ(size(), 4ull << 30);
+    uint64_t off = 0;
+    CHECK_EQ(alloc(0, 4ull << 30, 0x2000, 0x1000, 0, &off), 0u);
+    void* addr = nullptr;
+    CHECK_EQ(map(&addr, 0x2000, 3, 0, off, 0x1000), 0u);
+    CHECK(addr != nullptr);
+    // Fixed-address guest mapping: memory is usable at that vaddr.
+    std::memset(addr, 0xAB, 0x2000);
+    CHECK_EQ(static_cast<uint8_t*>(addr)[0x1FFF], 0xABu);
+
+    void* base = nullptr;
+    void* end = nullptr;
+    int32_t prot = 0;
+    CHECK_EQ(query(addr, &base, &end, &prot), 0u);
+    CHECK_EQ(reinterpret_cast<uint64_t>(base) & 0xFFF, 0u);
+    CHECK(reinterpret_cast<uint64_t>(end) > reinterpret_cast<uint64_t>(addr));
+    CHECK_EQ(prot, 3);  // R|W
+    CHECK_EQ(mprotect(addr, 0x1000, 5), 0u);  // R|X
+    // Query reports the containing mapping's protection (whole-mapping
+    // granularity): the partial mprotect above doesn't split the record.
+    CHECK_EQ(query(static_cast<uint8_t*>(addr) + 0x800, nullptr, nullptr, &prot), 0u);
+    CHECK_EQ(prot, 3);
+    CHECK_EQ(mprotect(addr, 0x2000, 5), 0u);  // whole mapping
+    CHECK_EQ(query(addr, nullptr, nullptr, &prot), 0u);
+    CHECK_EQ(prot, 5);
+
+    void* apBase = nullptr;
+    uint64_t apSize = 0;
+    CHECK_EQ(aperture(0, &apBase, &apSize), 0u);
+    CHECK(apBase != nullptr);
+    CHECK_EQ(apSize, 1ull << 30);
+    CHECK_EQ(aperture(2, &apBase, &apSize), 0x80020016u);
+
+    CHECK_EQ(map(&addr, 0x2000, 3, 0, off + 0x1800, 0x1000), 0x80020016u);  // not allocated
+    CHECK_EQ(release(off, 0x2000), 0u);
+}

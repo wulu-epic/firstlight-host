@@ -120,7 +120,7 @@ bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot) {
 
     uint8_t* host = AllocHostAt(vaddr, rounded, prot);
     if (host == nullptr) return false;
-    mappings_[vaddr] = Mapping{vaddr, rounded, host};
+    mappings_[vaddr] = Mapping{vaddr, rounded, host, prot};
     total_ += rounded;
     return true;
 }
@@ -149,5 +149,47 @@ bool AddressSpace::WriteBytes(uint64_t vaddr, std::span<const uint8_t> src) {
 }
 
 uint64_t AddressSpace::Size() const { return total_; }
+
+bool AddressSpace::Protect(uint64_t vaddr, uint64_t size, Prot prot) {
+    if (size == 0) return false;
+    auto it = mappings_.upper_bound(vaddr);
+    if (it == mappings_.begin()) return false;
+    --it;
+    const Mapping& m = it->second;
+    const uint64_t off = vaddr - m.vaddr;
+    if (vaddr < m.vaddr || off >= m.size || size > m.size - off) return false;
+#ifdef _WIN32
+    const DWORD flProtect =
+        prot == Prot::ReadWriteExecute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+    DWORD old = 0;
+    if (VirtualProtect(m.host + off, static_cast<SIZE_T>(size), flProtect, &old) == 0) {
+        return false;
+    }
+    if (off == 0 && size == m.size) {
+        mappings_[it->first].prot = prot;  // whole-mapping granularity (documented)
+    }
+    return true;
+#else
+    int p = PROT_READ | PROT_WRITE;
+    if (prot == Prot::ReadWriteExecute) p |= PROT_EXEC;
+    if (mprotect(m.host + off, static_cast<size_t>(size), p) != 0) return false;
+    if (off == 0 && size == m.size) {
+        mappings_[it->first].prot = prot;
+    }
+    return true;
+#endif
+}
+
+bool AddressSpace::Lookup(uint64_t vaddr, uint64_t* start, uint64_t* size, Prot* prot) const {
+    auto it = mappings_.upper_bound(vaddr);
+    if (it == mappings_.begin()) return false;
+    --it;
+    const Mapping& m = it->second;
+    if (vaddr - m.vaddr >= m.size) return false;
+    if (start != nullptr) *start = m.vaddr;
+    if (size != nullptr) *size = m.size;
+    if (prot != nullptr) *prot = m.prot;
+    return true;
+}
 
 }  // namespace fl::mem
