@@ -40,18 +40,18 @@ Legend: âœ… done Â· ðŸš§ in progress Â· â›” blocked (needs user input) Â· ðŸ“‹ p
 P2.3-P2.9 all landed (see Recent Log). The dev-only smoke **tools/flboot
 runs the real game's x86-64 entry natively on Windows** and, after the
 entry-alignment + load-bias + data-relocation fixes, the game executes
-through its CRT init and global constructors with its MAIN HEAP LIVE
-(the sceLibcMspace* arena over a 1.1 GiB region) â€” the current frontier
-is the game's math init (_FSin trap group) consuming trap returns.
+through CRT init, its main heap (the sceLibcMspace* arena over a 1.1 GiB
+region), math init, and the Havok mutexattr assert (session 13) â€” the
+current frontier is a call through a NULL work function in the game's
+worker dispatch (spawn-site object layout decoded; trace one level up).
 Crash forensics (unbuffered log, module offsets, guest-call-chain scan,
-RtlVirtualUnwind) make each smoke iteration actionable. 223 tests,
-CTest green on both toolchains.
+RtlVirtualUnwind, self-healing TP recovery) make each smoke iteration
+actionable. 239 tests, CTest green on both toolchains.
 
-Remaining surface: Fios2 (41 imports â€” ABI unverifiable from sources;
-the trap smoke pins it from call sites), the _FSin/_FLog CRT-math family
-(trap evidence now flowing), the ~20 unverified-shape stubs (Rtc
-structs, SystemService status, dialog events, VideoOut SetBufferAttribute
-mapping), and sscanf/Json2.
+Remaining surface: the work-dispatch null-fn trace, Fios2 (41 imports â€”
+ABI unverifiable from sources; the trap smoke pins it from call sites),
+the ~20 unverified-shape stubs (Rtc
+structs, SystemService status, dialog events, VideoOut SetBufferAttribute mapping), and sscanf/Json2.
 
 ## Next Actions (in order)
 
@@ -70,16 +70,16 @@ mapping), and sscanf/Json2.
   `elf::FindImportBySlot`, tested) resolved the asserted call's GOT slots to
   unnamed libScePosix NIDs, and the VERIFIED NID derivation matched the
   assert-named functions exactly (SHA1(name||suffix)): `dQHWEsJtoE4` =
-  pthread_mutexattr_init, `mDmgMOGVUqg` = pthread_mutexattr_settype — names
+  pthread_mutexattr_init, `mDmgMOGVUqg` = pthread_mutexattr_settype ï¿½ names
   as FACTS. Implemented (+tests) and the game's Havok assert passes.
   Then: (a) crash-filter self-fault fixed (the TP-heal dereferenced a NULL
   Rip from a call-through-null and masked the real crash with a nested
-  fault — now all rip-derefs are guarded); (b) per-thread TLS blocks
+  fault ï¿½ now all rip-derefs are guarded); (b) per-thread TLS blocks
   (`loader/tls_template`: BuildThreadTls with layout parity pinned to
-  BuildTlsBlock, MakeTlsEntry wired through scePthreadCreate) — workers
+  BuildTlsBlock, MakeTlsEntry wired through scePthreadCreate) ï¿½ workers
   ran with fsbase=0 (FACT from crash evidence). Commits `55dbc10`,
   `7c86661`. OPEN (next): the work-dispatch crash = the game spawns a
-  worker whose work function slot is NULL — the spawn-site disassembly
+  worker whose work function slot is NULL ï¿½ the spawn-site disassembly
   pins the object {threadHandle, workFn, workArg, name} and workFn is an
   ARGUMENT to the spawn function; trace one level up to see who passes
   null (hypotheses: stale table read vs. stub-returned null vs. game race).
@@ -87,16 +87,16 @@ mapping), and sscanf/Json2.
 - **2026-11-29 (session 12):** AGENTS.md compliance audit + wake-up
   protocol fix: the catch-up reading list now includes the smart-debugging
   skill as a mandatory every-wake-up read (continuation turns had skipped
-  it and paid for it — repetitive inspection before the discriminating
+  it and paid for it ï¿½ repetitive inspection before the discriminating
   experiment, unvalidated disassembly treated as evidence, a hypothesis
-  asserted as fact). One skill revision-log entry: §7.4 disassembly-anchor
+  asserted as fact). One skill revision-log entry: ï¿½7.4 disassembly-anchor
   rule (a decode at a computed address is untrusted until anchored).
   Also this session's audit. Extracted the
   flboot crash forensics into `tools/flboot/crash_diag` and the TP-heal
   policy into testable `src/host/tp_heal` (+tests), fixing the untested
   heal logic and the >250-line tool file. Regression caught during the
   split (the filter was registered BOTH vectored and unhandled; dropping
-  the vectored pass silenced crash forensics) — restored, behavior
+  the vectored pass silenced crash forensics) ï¿½ restored, behavior
   re-verified against the smoke.
 
 - **2026-11-29 (session 11):** TP survival root cause + fix (commit
