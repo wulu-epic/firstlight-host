@@ -378,6 +378,26 @@ If the original failure cannot be reproduced, state precisely what was verified 
 
 Never claim complete verification when only partial verification was possible.
 
+### 7.4 Diagnostic Output and Synthetic Test Data
+
+Error messages are evidence instruments. An error raised at a decision point
+must carry the observed values that justify the decision (addresses, sizes,
+indexes, offsets), not just a prose description. A value-less error forces a
+second instrumented build to see what the first run already knew.
+
+Tests are evidence instruments too. When a synthetic binary fixture fails,
+the fixture's construction is itself a suspect — the same discipline applies
+to test code and product code. Verified construction pitfalls in this project:
+
+- Integer width: fixture literals must be explicitly 64-bit. `0xAAu << 48`
+  silently truncates; `0x10000 >> 48` is undefined (shifts >= the type width
+  on a 32-bit literal; MSVC shifts mod 32 and produces a plausible wrong byte).
+- Binary strings: `std::string += "text\0"` drops the NUL (strlen-based);
+  append terminators explicitly with `push_back`/`append(len)`.
+- Encoded index pairs and field order must be read from the format
+  specification, never assumed (e.g. dynstr import entries are
+  `<nid>#<libChar>#<modChar>` — library first).
+
 # 8. Final Investigation Report (Tier 2 Only)
 
 When completing a complex investigation, provide:
@@ -458,3 +478,5 @@ commit hashes and test names are the right currency.
 |---|---|---|---|
 | 2026-11-29 | Initial adoption (user-supplied skill). | Session 3 of CUSA00575 extraction: a misplaced PKCS#1 shape gate (checked on the RSA ciphertext instead of the plaintext) caused a long rabbit hole — precisely the failure §1.1/§6 of this skill prevents. | initial |
 | 2026-11-29 | Project integration: Hard Rule 1 guard on Revision-log evidence citations (§Revision log); Tier-2 checkpoint state pinned to PROGRESS.md/commit message (§5). | Repo facts: AGENTS.md Hard Rule 1 (no game data/keys in-tree, legal red line) and the compaction-recovery protocol (PROGRESS.md is the post-compaction ground truth) — both pre-existing and verified. | integration |
+| 2026-11-29 | §7.4 added: raise-site errors carry observed values; synthetic-fixture construction is a debugging suspect (integer width, NUL-terminated string building, spec-order of encoded fields). | Commit 11742bb (loader/self_bringup): the value-less "cannot map LOAD segment" error required an extra instrumented build to reveal the corrupted memsz, which the value-carrying form exposed in one run; in the same investigation a 32-bit shift (UB), a dropped NUL in a string builder, and a swapped lib/mod index order each produced plausible wrong results that the checks on this page would have caught immediately. | session 5-6 |
+| 2026-11-29 | Candidate "ownership-lifetime checklist for crash hypotheses" evaluated and NOT adopted. | Failed the Revision-log bar: no real investigation outcome was changed by it (the use-after-move it would target was caught by ordinary inspection of the failing frame); recording the rejection here per procedure. | session 5-6 |

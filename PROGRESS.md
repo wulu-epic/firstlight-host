@@ -36,26 +36,39 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 (HLE core) IN PROGRESS.** P2.1 done (libkernel time tranche,
-typed registration). **P2.2 core DONE**: kernel-style entry transfer
-(verified end-to-end under clang-cl — rdi/rsi/[rsp]/[rsp+8] contract,
-hardware FS-base thread pointer roundtrip), Variant II TLS blocks,
-EntryParams/Tcb layouts pinned from shadPS4 GPL (ADR-001). 160 tests,
-both toolchains green (MSVC = capability-limited branch, ADR-003).
-Remaining P2.2: real-Self BringUp (fixed-address mapping + SCE reloc
-patching) + the dev-only eboot smoke.
+**Phase 2 (HLE core) IN PROGRESS — P2.2 COMPLETE.** P2.1 done (libkernel
+time tranche, typed `Registry::RegisterFn`). P2.2 done: kernel-style entry
+transfer (verified end-to-end under clang-cl), Variant II TLS blocks,
+fixed-address memory mapping (non-PIE guest contract, `7f9add0`),
+`BringUpSelf` SELF segment-chain loading + SCE import slot patching
+(`11742bb`). 167 tests, both toolchains green (MSVC = capability-limited
+branch, ADR-003); CTest 5/5. Remaining P2.2: the dev-only real-eboot
+smoke (records where the game stops; needs P2.3+ stubs to get far).
 
 ## Next Actions (in order)
 
-1. P2.2 completion: AddressSpace fixed-address commit (Windows 64KB
-   floor issue for vaddr 0-based guests — decide the policy),
-   BringUpSelf (SELF segment-chain physical mapping + dynlibdata reloc
-   patching), then the dev-only real-eboot smoke (record observations).
-2. P2.3 libkernel sync + equeue (semas, event flags, user events).
-3. P2.4 threads (scePthread* + libScePosix pthreads, `__error` errno
-   slot).
+1. P2.3 libkernel sync + equeue (semas, event flags, equeue + user events).
+2. P2.4 threads (scePthread* + libScePosix pthreads, `__error` errno slot).
+3. P2.5 direct memory (7 imports over AddressSpace + budget allocator).
+4. P2.6 libc (99 imports, thin wrappers) + libSceJson2 subset.
+5. P2.7 Fios2 FS (41 imports over host FS + extracted-tree mount).
+6. P2.8 video out + pad; P2.9 services + documented-error stubs (Net/Http/Np).
+7. Dev-only eboot smoke (tools/flboot: trap stubs identify the first gap).
 
 ## Recent Log
+
+- **2026-11-29 (session 9):** P2.2 completion + memory consolidation.
+  Fixed-address `AddressSpace::Commit` (host pages AT guest vaddrs —
+  non-PIE absolute-addressing contract; Windows 64KB-granule reserve +
+  exact page commit; unmappable low addresses fail honestly),
+  `loader/self_bringup` (`BringUpSelf` maps LOADs via the SELF segment
+  chain at exact vaddrs with recorded low holes; `PatchSceImports`
+  patches import slots at moduleBase+rel_offset — ID packing: lib id ==
+  lib char index, module id == module char index + 1). Debug findings
+  consolidated into smart-debugging §7.4 (raise-site errors carry
+  values; synthetic-fixture construction pitfalls: 64-bit shifts,
+  explicit NULs, spec-order of encoded fields) + 2 revision-log entries.
+  167 tests. Commits 7f9add0, 11742bb, and this docs commit.
 
 - **2026-11-29 (session 8):** P2.2 process-bootstrap core. Research-first
   (shadPS4 GPL): the kernel-style entry contract (EntryParams {argc, pad,

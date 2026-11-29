@@ -288,6 +288,17 @@ Implementations: `src/elf/dynlib_import.{h,cpp}` (ParseDynamic,
 CollectImports). CLI: `flinspect <eboot.bin> --imports` decodes this off a
 real SELF (segment-table mapping included).
 
+**Loader bring-up** (`src/loader/self_bringup.{h,cpp}`, `BringUpSelf` /
+`PatchSceImports`): LOAD segments map at EXACT guest vaddrs via the SELF
+segment table (entry id == PHDR index; PHDR p_offsets are the logical
+layout) — the guest is non-PIE and embeds absolute addresses, so host
+pages must land at the same address (Windows: 64KB-granule reserve +
+exact page commit; Linux: MAP_FIXED_NOREPLACE). Unmappable low addresses
+(platform minimum, 64KB) become RECORDED HOLES, never silent relocations.
+Import slots at (moduleBase + rel_offset) get the resolved stub address;
+unresolved imports are recorded in the worklist and leave ok=false
+(ADR-006) so more stubs can be registered and the bring-up re-run.
+
 ## NIDs (VERIFIED)
 
 NID display strings are 11 chars over the alphabet
