@@ -3,6 +3,7 @@
 #include <cstdio>
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // survive crashes with output intact
     int count = 0;
     for (const auto& [name, fn] : fl::test::all()) {
         ++count;

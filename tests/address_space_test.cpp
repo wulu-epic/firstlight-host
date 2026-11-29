@@ -1,0 +1,58 @@
+#include "test_harness.h"
+
+#include <vector>
+
+#include "mem/address_space.h"
+
+TEST(address_space_commit_and_translate) {
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x1000, fl::mem::Prot::ReadWriteExecute));
+    CHECK(as.Translate(0x10000) != nullptr);
+    CHECK(as.Translate(0x10fff) != nullptr);
+    CHECK(as.Translate(0x11000) == nullptr);  // one past the end
+    CHECK_EQ(as.Size(), 0x1000u);
+}
+
+TEST(address_space_refuses_overlap) {
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x1000, fl::mem::Prot::ReadWrite));
+    CHECK(!as.Commit(0x10800, 0x1000, fl::mem::Prot::ReadWrite));  // inside
+    CHECK(!as.Commit(0x0f800, 0x1000, fl::mem::Prot::ReadWrite));  // straddles start
+    CHECK(!as.Commit(0x10000, 0x1000, fl::mem::Prot::ReadWrite));  // identical
+    CHECK(as.Commit(0x11000, 0x1000, fl::mem::Prot::ReadWrite));   // adjacent ok
+    CHECK_EQ(as.Size(), 0x2000u);
+}
+
+TEST(address_space_write_bytes_roundtrip) {
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x1000, fl::mem::Prot::ReadWriteExecute));
+    const uint8_t buf[4] = {1, 2, 3, 4};
+    CHECK(as.WriteBytes(0x10002, buf));
+    CHECK_EQ(*as.Translate(0x10002), 1);
+    CHECK_EQ(*as.Translate(0x10005), 4);
+    CHECK(!as.WriteBytes(0x10ffe, buf));  // overruns mapping
+    CHECK(!as.WriteBytes(0x90000, buf));  // unmapped
+}
+
+TEST(address_space_rounds_to_pages) {
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x1, fl::mem::Prot::ReadWrite));
+    CHECK_EQ(as.Size(), 0x1000u);
+}
+
+TEST(address_space_rejects_degenerate_requests) {
+    fl::mem::AddressSpace as;
+    CHECK(!as.Commit(0x10000, 0, fl::mem::Prot::ReadWrite));
+    CHECK(!as.Commit(UINT64_MAX - 0x100, 0x10000, fl::mem::Prot::ReadWrite));  // overflow
+}
+
+TEST(address_space_executes_host_code) {
+    // The loader runs game code directly; verify executable pages actually
+    // execute on this host (x86-64: mov eax, 42; ret).
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x10, fl::mem::Prot::ReadWriteExecute));
+    const uint8_t code[] = {0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3};
+    CHECK(as.WriteBytes(0x10000, code));
+    auto fn = reinterpret_cast<int (*)()>(as.Translate(0x10000));
+    CHECK_EQ(fn(), 42);
+}
