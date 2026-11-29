@@ -36,28 +36,29 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 (HLE core) NEARLY COMPLETE — real eboot EXECUTING.**
-P2.3-P2.9 all landed this session (see Recent Log): sync/equeue, threads
-+ POSIX, direct memory + PRT apertures, libc (72/99 fns), documented-error
-service stubs (147 across 19 libraries), pad + video-out services, and
-the dev-only smoke **tools/flboot, through which the real game's x86-64
-entry (0x6ffd70) now executes natively on Windows** with call-site trap
-evidence being collected. 207 tests (MSVC) / 208 (clang-cl), CTest green.
+**Phase 2 (HLE core) COMPLETE — real eboot executing deep into init.**
+P2.3-P2.9 all landed (see Recent Log). The dev-only smoke **tools/flboot
+runs the real game's x86-64 entry natively on Windows** and, after the
+entry-alignment + load-bias + data-relocation fixes, the game executes
+through its CRT init and global constructors with its MAIN HEAP LIVE
+(the sceLibcMspace* arena over a 1.1 GiB region) — the current frontier
+is the game's math init (_FSin trap group) consuming trap returns.
+Crash forensics (unbuffered log, module offsets, guest-call-chain scan,
+RtlVirtualUnwind) make each smoke iteration actionable. 223 tests,
+CTest green on both toolchains.
 
 Remaining surface: Fios2 (41 imports — ABI unverifiable from sources;
-the trap smoke pins it from call sites), the ~20 unverified-shape stubs
-(Rtc structs, SystemService status, dialog events, VideoOut
-SetBufferAttribute mapping), and the triaged-unregistered libc families
-(sscanf, CRT math internals, Json2). The first trap evidence already
-shows the libc init path (a `catchReturnFromMain`-shaped call carrying
-the entry address).
+the trap smoke pins it from call sites), the _FSin/_FLog CRT-math family
+(trap evidence now flowing), the ~20 unverified-shape stubs (Rtc
+structs, SystemService status, dialog events, VideoOut SetBufferAttribute
+mapping), and sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. Iterate on flboot trap evidence: implement the trapped imports whose
-   signatures the logs pin (libc init path first), re-run until the game
-   reaches Fios2; pin the Fios2 ABI from its call sites and implement
-   P2.7 over the host FS + extracted-tree mount.
+1. Iterate on flboot trap evidence: implement the trapped families the
+   logs pin (_FSin/_FLog CRT math first — 15 hits in one run), re-run
+   until the game reaches Fios2; pin the Fios2 ABI from its call sites
+   and implement P2.7 over the host FS + extracted-tree mount.
 2. Resolve the remaining unverified shapes from call-site evidence
    (Rtc, SystemService, dialogs, SetBufferAttribute).
 3. Phase 3: GNM driver + GCN->SPIR-V (the game's next hard stop — 85
