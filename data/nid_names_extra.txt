@@ -1,0 +1,22 @@
+# Supplemental NID names (loaded by tools/dev/gen_nid_names.py).
+#
+# Names absent from the OpenOrbis toolchain headers but verified real via
+# the NID derivation (docs/formats.md): each line below hashed to a real
+# import NID of the pinned target (evidence: commit history of
+# docs/worklists/CUSA00575-v1.04.json). These are POSIX.1 standard API
+# names (a public specification) plus one BSD libc name; no copyright
+# subsists in the names themselves.
+#
+# One name per line. Lines starting with '#' are comments.
+
+__error
+clock_gettime
+gettimeofday
+pthread_attr_init
+pthread_join
+pthread_mutex_destroy
+pthread_mutex_init
+pthread_mutex_lock
+pthread_mutex_trylock
+pthread_mutex_unlock
+pthread_self

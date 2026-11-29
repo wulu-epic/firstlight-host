@@ -7,7 +7,10 @@ with NIDs computed at runtime by fl::nids::DeriveNid (verified algorithm,
 docs/formats.md). Provenance is recorded in the generated file header.
 
 Usage:
-    python tools/dev/gen_nid_names.py <path-to-OpenOrbis-PS4-Toolchain>
+    python tools/dev/gen_nid_names.py <path-to-OpenOrbis-PS4-Toolchain> [extra-names.txt ...]
+
+Extra name files (one name per line, '#' comments) are merged in — see
+data/nid_names_extra.txt for the checked-in supplement and its provenance.
 
 The toolchain checkout is a developer-side input (like the game dump):
 not vendored, fetched from https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain
@@ -34,7 +37,7 @@ LIBC_HEADERS = ["stdlib.h", "string.h", "stdio.h", "unistd.h", "math.h",
                 "sys/stat.h", "sys/types.h", "setjmp.h", "locale.h", "ctype.h"]
 
 
-def extract(root):
+def extract(root, extra_files):
     names = set()
     files = glob.glob(os.path.join(root, "include", "orbis", "*.h"))
     for extra in LIBC_HEADERS:
@@ -46,13 +49,19 @@ def extract(root):
             name = m.group(1)
             if len(name) > 2 and name not in KEYWORDS:
                 names.add(name)
+    for path in extra_files:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    names.add(line)
     return sorted(names)
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         sys.exit(__doc__)
-    names = extract(sys.argv[1])
+    names = extract(sys.argv[1], sys.argv[2:])
     if len(names) < 1000:
         sys.exit(f"error: only {len(names)} names found — wrong toolchain path?")
     out = os.path.join(os.path.dirname(__file__), "..", "..", "src", "nids", "nid_names_data.cpp")
