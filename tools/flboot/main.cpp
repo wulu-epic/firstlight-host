@@ -14,14 +14,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include "base/sysv.h"
 #include "elf/elf_image.h"
 #include "elf/self_image.h"
 #include "hle/libc_all.h"
+#include "hle/libc_mspace.h"
 #include "hle/libkernel_equeue.h"
 #include "hle/libkernel_memory.h"
 #include "hle/libkernel_pthread.h"
@@ -36,6 +43,7 @@
 #include "loader/self_bringup.h"
 #include "mem/address_space.h"
 #include "nids/import_registry.h"
+#include "nids/nid_db.h"
 #include "nids/nid_derive.h"
 #include "nids/trap_map.h"
 #include "nids/worklist.h"
@@ -47,6 +55,99 @@ uint64_t g_trapBudget = 50;
 
 void FL_SYSV_ABI GameExit() { longjmp(g_exitJmp, 1); }
 
+#ifdef _WIN32
+// Crash forensics: report WHERE the guest died (code + fault address +
+// the guest registers at the fault) instead of a silent process death.
+// Vectored (first-chance) because the unhandled filter misses deep
+// faults such as stack overflows. Identifies WHICH HLE stub faulted by
+// matching the faulting address against the registry.
+const fl::nids::Registry* g_reg = nullptr;
+
+LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
+    const CONTEXT* c = ex->ContextRecord;
+    const char* stub = "?";
+    std::string stubInfo;
+    char modulePath[MAX_PATH] = "?";
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(c->Rip), &mod)) {
+        GetModuleFileNameA(mod, modulePath, MAX_PATH);
+    }
+    const char* slash = std::strrchr(modulePath, '\\');
+    const char* moduleName = slash != nullptr ? slash + 1 : modulePath;
+    const uint64_t modBase = reinterpret_cast<uint64_t>(mod);
+    const void* accessAddr =
+        ex->ExceptionRecord->NumberParameters >= 2
+            ? reinterpret_cast<const void*>(ex->ExceptionRecord->ExceptionInformation[1])
+            : nullptr;
+    const int accessWrite = ex->ExceptionRecord->NumberParameters >= 1
+                                ? static_cast<int>(ex->ExceptionRecord->ExceptionInformation[0])
+                                : -1;
+    if (g_reg != nullptr) {
+        for (const auto& key : g_reg->Registered()) {
+            const uint64_t fn = reinterpret_cast<uint64_t>(g_reg->Resolve(key));
+            if (c->Rip >= fn && c->Rip < fn + 0x800) {
+                const std::string nid = fl::nids::NidString11(key.nid);
+                stubInfo = key.module + "#" + key.library + "#" + nid;
+                stub = stubInfo.c_str();
+                break;
+            }
+        }
+    }
+    std::fprintf(stderr,
+                 "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx "
+                 "rsp=%016llx rax=%016llx rdi=%016llx rsi=%016llx rdx=%016llx "
+                 "stub=%s in=%s off=0x%llx access=%s%p\n",
+                 ex->ExceptionRecord->ExceptionCode,
+                 ex->ExceptionRecord->ExceptionAddress,
+                 static_cast<unsigned long long>(c->Rip),
+                 static_cast<unsigned long long>(c->Rsp),
+                 static_cast<unsigned long long>(c->Rax),
+                 static_cast<unsigned long long>(c->Rdi),
+                 static_cast<unsigned long long>(c->Rsi),
+                 static_cast<unsigned long long>(c->Rdx), stub, moduleName,
+                 static_cast<unsigned long long>(c->Rip - modBase),
+                 accessWrite == 1 ? "write " : "read ", accessAddr);
+    std::fprintf(stderr, "flboot: stack slots:");
+    const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
+    for (int i = 0; i < 24; ++i) {
+        std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(slot[i]));
+    }
+    std::fprintf(stderr, "\nflboot: guest rets:");
+    for (int i = 0; i < 200; ++i) {
+        const uint64_t v = slot[i];
+        if (v >= 0x20000 && v < 0x9000000) {
+            std::fprintf(stderr, " %016llx(+%d)", static_cast<unsigned long long>(v), i);
+        }
+    }
+    std::fprintf(stderr, "\nflboot: unwind:");
+    {
+        CONTEXT ctxCopy = *c;
+        DWORD64 imageBase = 0;
+        for (int frame = 0; frame < 16; ++frame) {
+            const uint64_t ip = ctxCopy.Rip;
+            std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(ip));
+            RUNTIME_FUNCTION* rf =
+                RtlLookupFunctionEntry(static_cast<DWORD64>(ip), &imageBase, nullptr);
+            if (rf == nullptr) {
+                // Leaf: its return address is at [rsp].
+                ctxCopy.Rip = *reinterpret_cast<uint64_t*>(ctxCopy.Rsp);
+                ctxCopy.Rsp += 8;
+            } else {
+                ctxCopy.Rip = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ip, rf, &ctxCopy,
+                                 nullptr, nullptr, nullptr);
+            }
+            if (ctxCopy.Rip == 0 || ctxCopy.Rip == ip) break;
+        }
+        std::fprintf(stderr, "\n");
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 void InstallAll(fl::nids::Registry* reg) {
     fl::hle::registerLibkernelTime(*reg);
     fl::hle::InstallLibkernelSync(reg);
@@ -56,6 +157,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibposix(reg);
     fl::hle::InstallLibcString(reg);
     fl::hle::InstallLibcStdio(reg);
+    fl::hle::InstallLibcMspace(reg);
     fl::hle::InstallLibcStdlib(reg);
     fl::hle::InstallLibcTimeMath(reg);
     fl::hle::InstallServiceErrorStubs(reg);
@@ -67,6 +169,14 @@ void InstallAll(fl::nids::Registry* reg) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Unbuffered stderr: trap logs and breadcrumbs must survive a hard
+    // guest crash (redirected stderr is fully buffered by default and
+    // the tail is lost on process death — cost an instrumented round).
+    setvbuf(stderr, nullptr, _IONBF, 0);
+#ifdef _WIN32
+    AddVectoredExceptionHandler(1, &CrashFilter);
+    SetUnhandledExceptionFilter(&CrashFilter);
+#endif
     if (argc < 2) {
         std::fprintf(stderr, "usage: flboot <path-to-eboot.bin> [--max-traps N]\n");
         return 2;
@@ -96,8 +206,14 @@ int main(int argc, char** argv) {
     }
 
     fl::nids::Registry reg;
+    g_reg = &reg;
     InstallAll(&reg);
     fl::nids::Worklist wl;
+
+    // Load bias: the image is PIE-less but fully relocatable (97810
+    // R_X86_64_RELATIVE entries). Bias 0x10000 lifts the CRT init walker
+    // (vaddr 0x20) above the Windows-imposed 64KB floor.
+    constexpr uint64_t kLoadBias = 0x10000;
 
     // Probe run: discover unresolved imports (strict: ok stays false).
     std::vector<fl::nids::ImportKey> unresolved;
@@ -105,7 +221,7 @@ int main(int argc, char** argv) {
     {
         fl::mem::AddressSpace probe;
         fl::loader::SelfBringUpResult r;
-        fl::loader::BringUpSelf(bytes, probe, reg, wl, &r);
+        fl::loader::BringUpSelf(bytes, probe, reg, wl, &r, kLoadBias);
         unresolved = r.unresolved;
         for (const auto& key : unresolved) {
             fl::nids::StubFn fn = traps.Assign(key);
@@ -119,7 +235,7 @@ int main(int argc, char** argv) {
     // Run 2: the real mapping, everything now resolves (real stubs or traps).
     fl::mem::AddressSpace as;
     fl::loader::SelfBringUpResult result;
-    if (!fl::loader::BringUpSelf(bytes, as, reg, wl, &result) || !result.unresolved.empty()) {
+    if (!fl::loader::BringUpSelf(bytes, as, reg, wl, &result, kLoadBias) || !result.unresolved.empty()) {
         std::fprintf(stderr, "flboot: bring-up failed: %s\n", result.error.c_str());
         return 1;
     }
