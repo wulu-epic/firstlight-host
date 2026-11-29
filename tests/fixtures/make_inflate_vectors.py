@@ -32,6 +32,7 @@ def main():
         ("hello", b"hello, pfs inflate"),
         ("zeros", bytes(1000)),
         ("rand", random.Random(42).randbytes(300)),
+        ("blk64", bytes(range(1, 65))),
         ("big4k", bytes((i * 7 + (i >> 4)) & 0xFF for i in range(4096))),
     ]
     for n, d in cases:

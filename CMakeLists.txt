@@ -34,6 +34,7 @@ add_library(fl_host STATIC
   src/pfs/pfs_dinode.cpp
   src/pfs/pfs_fmap.cpp
   src/pfs/inflate_raw.cpp
+  src/pfs/pfsc_reader.cpp
   third_party/puff/puff.c
   src/crypto/sha256.cpp
   src/crypto/aes_block_bcrypt.cpp
@@ -73,6 +74,7 @@ add_executable(fl_tests
   tests/pfs_dinode_test.cpp
   tests/pfs_fmap_test.cpp
   tests/inflate_raw_test.cpp
+  tests/pfsc_reader_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)

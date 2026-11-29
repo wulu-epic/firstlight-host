@@ -69,4 +69,45 @@ inline std::vector<uint8_t> MakeSuperRoot(uint32_t flags,
     return srd;
 }
 
+inline uint64_t RdU64(const std::vector<uint8_t>& b, size_t off) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | b[off + i];
+    return v;
+}
+
+inline void WrU64(std::vector<uint8_t>* b, size_t off, uint64_t v) {
+    for (int i = 0; i < 8; ++i) (*b)[off + i] = static_cast<uint8_t>(v >> (8 * i));
+}
+
+// Synthetic PFSC v2 container (docs/formats.md). `chunks` hold final
+// on-disk payloads (already stored/deflated); rounded must be
+// chunks.size() * blockSize (real containers are exact multiples).
+inline std::vector<uint8_t> BuildPfsc(uint32_t blockSize, uint64_t rounded,
+                                      const std::vector<std::vector<uint8_t>>& chunks) {
+    const uint64_t n = chunks.size();
+    std::vector<uint8_t> img(0x30 + (n + 1) * 8, 0);
+    auto w32 = [&](size_t off, uint32_t v) {
+        for (int i = 0; i < 4; ++i) img[off + i] = static_cast<uint8_t>(v >> (8 * i));
+    };
+    w32(0x00, 0x43534650);  // "PFSC"
+    w32(0x04, 0);           // u1 (unverified semantics)
+    w32(0x08, 2);           // u2 (unverified semantics)
+    w32(0x0C, blockSize);
+    w32(0x10, blockSize);   // align
+    w32(0x14, 0);           // u3
+    const uint64_t tableOff = 0x30;
+    const uint64_t dataOff = 0x30 + (n + 1) * 8;
+    WrU64(&img, 0x18, tableOff);
+    WrU64(&img, 0x20, dataOff);
+    WrU64(&img, 0x28, rounded);
+    uint64_t pos = dataOff;
+    for (uint64_t i = 0; i < n; ++i) {
+        WrU64(&img, tableOff + i * 8, pos);
+        img.insert(img.end(), chunks[i].begin(), chunks[i].end());
+        pos += chunks[i].size();
+    }
+    WrU64(&img, tableOff + n * 8, pos);  // end sentinel
+    return img;
+}
+
 }  // namespace fl::test
