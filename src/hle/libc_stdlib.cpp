@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "base/sysv.h"
+#include "hle/alloc_guard.h"
 #include "hle/libc_all.h"
 #include "nids/nid_derive.h"
 
@@ -16,27 +17,33 @@ namespace {
 using Compar = int32_t (FL_SYSV_ABI*)(const void*, const void*);
 
 void FL_SYSV_ABI LcFree(void* p) {
-#ifdef _WIN32
-    _aligned_free(p);  // pairs with LcMemalign (the game has no plain malloc)
-#else
-    free(p);
-#endif
+    GuardedFree(p);  // validated: unknown pointers are logged and dropped
 }
 
 void* FL_SYSV_ABI LcMemalign(size_t align, size_t size) {
     if (align == 0 || (align & (align - 1)) != 0) return nullptr;
-#ifdef _WIN32
-    return _aligned_malloc(size, align);
-#else
-    void* p = nullptr;
-    return posix_memalign(&p, align, size) == 0 ? p : nullptr;
-#endif
+    return GuardedMemalign(align, size);
 }
 
 void FL_SYSV_ABI LcExit(int code) { std::exit(code); }
 
+int32_t FL_SYSV_ABI LcCxaAtexit(void (FL_SYSV_ABI* fn)(void*), void* arg, void* dso);
+
 int32_t FL_SYSV_ABI LcAtexit(void (FL_SYSV_ABI* fn)(void)) {
-    return std::atexit(reinterpret_cast<void (*)()>(fn));
+    // Route through the shared dtor list: guest handlers are SysV and
+    // must be CALLED SysV (std::atexit would invoke them host-ABI).
+    return LcCxaAtexit(reinterpret_cast<void (FL_SYSV_ABI*)(void*)>(fn), nullptr,
+                       nullptr);
+}
+
+// SCE libc CRT env-init hook. The host HLE owns the environment (there
+// is no guest environ block to build), so env init is already satisfied.
+// Call-site evidence (flboot trap log): no out-params are consumed before
+// main. Returns a valid EMPTY environment vector — safe whether the CRT
+// reads the return as a status or as an envp.
+void* FL_SYSV_ABI LcInitEnv() {
+    static char* emptyEnv[1] = {nullptr};
+    return emptyEnv;
 }
 
 struct DsoDtor {
@@ -47,12 +54,23 @@ std::mutex g_dtorM;
 std::vector<DsoDtor> g_dtors;
 
 void RunDtors() {
-    std::lock_guard<std::mutex> lk(g_dtorM);
-    for (auto it = g_dtors.rbegin(); it != g_dtors.rend(); ++it) it->fn(it->arg);
-    g_dtors.clear();
+    // Reentrancy-safe (a guest dtor may register MORE dtors via atexit /
+    // __cxa_atexit — the first real-eboot smoke crashed on exactly that:
+    // push_back reallocated the vector mid-iteration and the reverse
+    // iterator loaded a freed element). Run in swapped-out batches.
+    for (;;) {
+        std::vector<DsoDtor> batch;
+        {
+            std::lock_guard<std::mutex> lk(g_dtorM);
+            if (g_dtors.empty()) return;
+            batch.swap(g_dtors);
+        }
+        for (auto it = batch.rbegin(); it != batch.rend(); ++it) it->fn(it->arg);
+    }
 }
 
 int32_t FL_SYSV_ABI LcCxaAtexit(void (FL_SYSV_ABI* fn)(void*), void* arg, void* /*dso*/) {
+    if (fn == nullptr) return -1;  // refuse NULL handlers honestly
     std::lock_guard<std::mutex> lk(g_dtorM);
     const bool first = g_dtors.empty();
     g_dtors.push_back(DsoDtor{fn, arg});
@@ -150,6 +168,12 @@ void FL_SYSV_ABI LcQsort(void* base, size_t n, size_t sz, Compar cmp) {
 
 }  // namespace
 
+void RunExitHandlers() { RunDtors(); }
+
+int32_t RegisterExitHandler(void (FL_SYSV_ABI* fn)(void*), void* arg) {
+    return LcCxaAtexit(fn, arg, nullptr);
+}
+
 void InstallLibcStdlib(fl::nids::Registry* reg) {
     auto r = [reg](const char* name, void* fn) {
         reg->RegisterFn({"libc", "libc", nids::NidValue(name)},
@@ -159,6 +183,7 @@ void InstallLibcStdlib(fl::nids::Registry* reg) {
     r("memalign", &LcMemalign);
     r("exit", &LcExit);
     r("atexit", &LcAtexit);
+    r("_init_env", &LcInitEnv);
     r("__cxa_atexit", &LcCxaAtexit);
     r("__cxa_guard_acquire", &LcGuardAcquire);
     r("__cxa_guard_release", &LcGuardRelease);

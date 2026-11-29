@@ -33,6 +33,7 @@ add_library(fl_host STATIC
   src/loader/process_image.cpp
   src/loader/bootstrap.cpp
   src/loader/self_bringup.cpp
+  src/loader/sce_relocs.cpp
   src/hle/libkernel_time.cpp
   src/hle/libkernel_sync.cpp
   src/hle/libkernel_equeue.cpp
@@ -47,6 +48,9 @@ add_library(fl_host STATIC
   src/hle/service_error_stubs.cpp
   src/hle/service_error_data.cpp
   src/hle/libkernel_services.cpp
+  src/hle/alloc_guard.cpp
+  src/hle/mspace.cpp
+  src/hle/libc_mspace.cpp
   src/hle/libpad.cpp
   src/hle/pad_state.cpp
   src/hle/libvideo_out.cpp
@@ -105,12 +109,15 @@ add_executable(fl_tests
   tests/libc_test.cpp
   tests/service_stubs_test.cpp
   tests/pad_video_test.cpp
+  tests/alloc_guard_test.cpp
+  tests/mspace_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
   tests/bootstrap_test.cpp
   tests/self_bringup_test.cpp
+  tests/sce_relocs_test.cpp
   tests/hle_stub_framework_test.cpp
   tests/pkg_file_test.cpp
   tests/param_sfo_test.cpp
