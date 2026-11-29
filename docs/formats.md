@@ -270,16 +270,19 @@ Structures per shadPS4 GPL (ADR-001) `src/core/loader/elf.h` +
   Real eboot: **950 import records** (500 PLT JUMP_SLOT + GLOB_DAT/64).
 - Stored symbol names have the form `"<11-char NID>#<libChar>#<modChar>"`
   (e.g. `"Ou3iL1abvng#g#T"`, 15 chars + NUL = the 0x10-byte NID table
-  entries). The two chars are **library and module indexes** into the
-  DT_SCE_IMPORT_LIB / DT_SCE_NEEDED_MODULE lists (libraries from 0,
-  modules from 1), encoded with the same alphabet as NID strings,
-  `A` = 0. VERIFIED against the OpenOrbis wiki worked example
-  (`1jfXLRVzisc#A#B` = sceKernelUsleep, libkernel: lib A=0, mod B=1).
-- DT_NEEDED (33, classic offsets) and the low 32 bits of
-  DT_SCE_NEEDED_MODULE (33) / DT_SCE_IMPORT_LIB (34) values index the
-  same dynstr: `.prx` module names and short names such as
-  `libSceGnmDriver`, `libSceVideoOut`, `libScePad`, `libkernel`, `libc`.
-  These 33 + 34 names are the HLE surface list of the target.
+  entries). The two chars are the **library and module indexes** above,
+  encoded with the NID alphabet, `A` = 0. VERIFIED against the OpenOrbis
+  wiki worked example (`1jfXLRVzisc#A#B` = sceKernelUsleep, libkernel:
+  lib A=0, mod B=1) and the real eboot (`Q3VBxCXhUHs#h#h` = memcpy:
+  (libc, libc)).
+- DT_NEEDED (33, classic offsets) and DT_SCE_NEEDED_MODULE /
+  DT_SCE_IMPORT_LIB values index name strings in the same dynstr. The
+  tag values pack `(id << 48) | (attr << 32) | dynstr_name_offset`:
+  `id` is the **library index** (0-based, IMPORT_LIB) resp. **module
+  index** (1-based, NEEDED_MODULE) referenced by import-entry name
+  chars; attr is 0x0001 (lib) / 0x0101 (module) on the target.
+  VERIFIED: memcpy `#h#h` resolves to (libc, libc); libkernel's module
+  carries two libraries (libkernel id 32, libScePosix id 18).
 
 Implementations: `src/elf/dynlib_import.{h,cpp}` (ParseDynamic,
 CollectImports). CLI: `flinspect <eboot.bin> --imports` decodes this off a
@@ -307,8 +310,15 @@ worked name→NID pairs (tests/nid_derive_test.cpp) and against derived
 pairs (e.g. `sceKernelOpen` → `1G3lF1Gg1k8`). The suffix key is shared
 platform configuration, not a retail secret (ADR-007 precedent).
 
-NID → *name* is not invertible; community tooling resolves names via
-curated databases (e.g. OpenOrbis/ps4libdoc, shadPS4 `AeroLib`).
+NID → *name* is not invertible; this project resolves names from a
+generated table (`src/nids/nid_names_data.cpp`, built by
+`tools/dev/gen_nid_names.py` from the OpenOrbis-PS4-Toolchain headers,
+GPL-3.0) through the derivation above (`src/nids/nid_db.h`). On the
+target eboot this names 472/510 unique import NIDs (92.5%); unknown NIDs
+are reported unnamed (ADR-006). Community databases (OpenOrbis/ps4libdoc,
+shadPS4 `AeroLib`) can extend coverage but are not vendored (ps4libdoc
+ships without a license); a user-supplied database loader can be added
+on the ADR-004 pattern if needed.
 
 ## Audio (Phase 4)
 

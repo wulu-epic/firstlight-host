@@ -13,6 +13,8 @@
 #include "elf/elf_image.h"
 #include "elf/dynlib_import.h"
 #include "elf/self_image.h"
+#include "nids/nid_db.h"
+#include "nids/nid_derive.h"
 
 namespace {
 
@@ -162,10 +164,12 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
     std::printf("modules:  %zu needed, %zu import libs\n", info.neededModules.size(),
                 info.importLibs.size());
     for (size_t i = 0; i < info.neededModules.size(); ++i) {
-        std::printf("  need %s\n", nameAt(info.neededModules[i] & 0xFFFFFFFFu).c_str());
+        std::printf("  need [%u] %s\n", info.neededModules[i].id,
+                    nameAt(info.neededModules[i].nameOff).c_str());
     }
     for (size_t i = 0; i < info.importLibs.size() && i < 10; ++i) {
-        std::printf("  lib  %s\n", nameAt(info.importLibs[i] & 0xFFFFFFFFu).c_str());
+        std::printf("  lib  [%u] %s\n", info.importLibs[i].id,
+                    nameAt(info.importLibs[i].nameOff).c_str());
     }
     std::vector<fl::elf::ImportRecord> recs;
     if (!fl::elf::CollectImports(info, {blob, blobSize}, &recs, &err)) {
@@ -173,11 +177,37 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
         return;
     }
     std::printf("imports:  %zu records\n", recs.size());
+    size_t named = 0, uniqueNamed = 0;
+    std::vector<std::string> seen;
+    for (const auto& r : recs) {
+        fl::nids::NidEntryName e;
+        const bool ok = fl::nids::ParseNidEntryName(r.name, &e);
+        const char* name = ok ? fl::nids::NidDb::FindName(e.nid) : nullptr;
+        if (name) ++named;
+        if (ok && std::find(seen.begin(), seen.end(), e.nid) == seen.end()) {
+            seen.push_back(e.nid);
+            if (name) ++uniqueNamed;
+        }
+        (void)name;
+    }
+    std::printf("named:    %zu records, %zu unique NIDs named (nid_db)\n", named, uniqueNamed);
+    const auto nameById = [&](const std::vector<fl::elf::DynamicInfo::NamedEntry>& vec,
+                              int id) -> std::string {
+        for (const auto& e : vec) {
+            if (e.id == id) return nameAt(e.nameOff);
+        }
+        return "?";
+    };
     for (size_t i = 0; i < recs.size() && i < 15; ++i) {
         const auto& r = recs[i];
-        std::printf("  [%zu] '%s' %s %s reloc=@0x%llx\n", i, r.name.c_str(),
+        fl::nids::NidEntryName e;
+        const bool ok = fl::nids::ParseNidEntryName(r.name, &e);
+        const char* name = ok ? fl::nids::NidDb::FindName(e.nid) : nullptr;
+        const auto libName = ok ? nameById(info.importLibs, e.libIndex) : std::string("?");
+        const auto modName = ok ? nameById(info.neededModules, e.moduleIndex) : std::string("?");
+        std::printf("  [%zu] %-32s %s (%s) lib=%s mod=%s\n", i, name ? name : r.name.c_str(),
                     r.symType == 2 ? "fun" : r.symType == 1 ? "obj" : "?",
-                    r.bind == 2 ? "weak" : "global", static_cast<unsigned long long>(r.relOffset));
+                    ok ? e.nid.c_str() : "?", libName.c_str(), modName.c_str());
     }
 }
 

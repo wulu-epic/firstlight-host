@@ -26,6 +26,8 @@ add_library(fl_host STATIC
   src/mem/address_space.cpp
   src/nids/import_registry.cpp
   src/nids/nid_derive.cpp
+  src/nids/nid_names_data.cpp
+  src/nids/nid_db.cpp
   src/nids/worklist.cpp
   src/loader/process_image.cpp
   src/pkg/blob_source.cpp
@@ -68,6 +70,7 @@ add_executable(fl_tests
   tests/address_space_test.cpp
   tests/import_registry_test.cpp
   tests/nid_derive_test.cpp
+  tests/nid_db_test.cpp
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
   tests/hle_stub_framework_test.cpp
