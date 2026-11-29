@@ -36,25 +36,47 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 kickoff — import decoding.** The whole extraction stack is now
-C++ and verified byte-identical to the python reference on the real update
-image: `flpkg pfs extract` walks outer PFS → pfs_image.dat (PFSC v2) →
-inner PFS → game tree (`--file eboot.bin` = single file). Library:
-`src/pfs/{pfs_dirent,pfs_dinode,pfs_fmap,inflate_raw,pfsc_reader,pfs_volume,
-pfs_extract}` + vendored `third_party/puff` (zlib license). 122 tests.
-Next: SELF unwrap + the real Orbis import decoder.
+**Phase 2 kickoff — import decoding DONE (night session 5).** The real
+Orbis import surface is decoded and verified: SELF unwrap (segment table
+= physical layout, `id` = PHDR index, logical p_offsets), DYNAMIC tags,
+the SCE_DYNLIBDATA layout chain, and 950 import records from the real
+eboot (33 modules, 34 import libs). `flinspect <eboot.bin> --imports`
+reproduces it. NID name-derivation is a documented UNKNOWN (negative
+result; community resolves names via curated databases). 136 tests.
 
 ## Next Actions (in order)
 
-1. SELF unwrap in flinspect (FSELF header → embedded ELF) + Orbis import
-   decoder (DT_SCE_NEEDED_MODULE pairs in DYNAMIC + SCE_DYNLIBDATA tables)
-   → record the real import encoding in docs/formats.md (VERIFIED).
-2. Generate `docs/worklists/CUSA00575-v1.04.json` (the master HLE task
-   list) from the decoded imports.
+1. Import a public NID database (openOrbis/ps4libdoc) under a compatible
+   license (GPL-compatible attribution + ADR review) and name the 950
+   extracted NID strings.
+2. Generate `docs/worklists/CUSA00575-v1.04.json` (master HLE task list)
+   from the decoded + named imports (schema: static dump vs runtime
+   worklist — decide alongside the database).
 3. Write Phase 2 HLE plan from that worklist (libkernel, FS/PFS, saves,
    video out, pad; clang-cl toolchain).
 
 ## Recent Log
+
+- **2026-11-29 (session 5, night):** Pre-approved overnight queue.
+  (1) SELF unwrap `src/elf/self_image.{h,cpp}`: FSELF layout pinned from
+  shadPS4 (GPL, ADR-001) then field-verified on the real eboot; key
+  discoveries recorded VERIFIED in docs/formats.md: segment `id` = ELF
+  PHDR index, PHDR p_offsets are the LOGICAL layout (physical bytes =
+  segment-table chain), embedded ELF at 0x160. flinspect reports SELFs
+  and hands the embedded ELF to the existing parser. (2) Section-less ELF
+  regression test (real eboot has shoff=0). (3) NID derivation: NEGATIVE
+  RESULT documented — no plain hash truncation (SHA-1/256/512, MD5 ×
+  name-form variants × encodings) matches known community pairs; names
+  resolved via curated databases in the ecosystem, so derivation stays
+  UNKNOWN and no speculative SHA-1 code shipped. (4) Import decoder
+  `src/elf/dynlib_import.{h,cpp}`: DYNAMIC tags VERIFIED (full table),
+  dynlibdata layout chain exact (strtab/symtab/jmprel/rela/hash), import
+  rule = GLOBAL/WEAK syms via 64/GLOB_DAT/JUMP_SLOT relocs; 950 records
+  decoded from the real eboot (33 modules incl. libSceGnmDriver,
+  libSceVideoOut, libScePad, libkernel; 34 import libs). `flinspect
+  <eboot.bin> --imports` reproduces it. (5) Worklist JSON deferred: needs
+  the NID database for attribution (next action). 136 tests, both
+  toolchains green. Commits 2e8bacd, 01859dc.
 
 - **2026-11-29 (session 4):** Ported the full extraction chain to C++,
   TDD, one responsibility per file (122 tests total): pfs_dirent (dirent
