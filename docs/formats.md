@@ -48,16 +48,112 @@ EKPFS, key index 3, encrypted), 0x0100 meta (= file table), 0x0200 names,
 unencrypted — both files share identical bytes there; +0x370 holds a
 32-byte high-entropy region matching the documented PFS key seed.
 
-## PFS decryption recipe (documented sources; landing in flpkg next)
+## Fake-pkg EKPFS chain (VERIFIED on CUSA00575 base + v1.04 update)
 
-1. EKPFS (32 B): RSA-2048-decrypt entry 0x0020 with the fake "mount-image"
-   keypair used by all fpkg tools (LibOrbisPkg/psdevwiki — private key
-   publicly known for fake pkgs).
-2. seed = image[0x370:0x380]. HMAC-SHA256(key=EKPFS, msg=le32(1)||seed) →
-   tweakKey=[0:16], dataKey=[16:32] (ShadPKG/LibOrbisPkg).
-3. AES-XTS-128-decrypt image from block 2 (block size per superblock;
-   likely 0x10000, to verify) → inner `pfs_image.dat` (PFSC v2, chunked
-   zlib) → inner PFS → eboot.bin etc.
+Source of truth: flatz `pkg_pfs_tool` (`get_entry_keyset_old`,
+`setup_keyset_by_image_key`) cross-checked with LibOrbisPkg `Pkg.GetEkpfs` /
+`Entry.WriteEncrypted`; every stage verified against the real dump via the
+digest oracles below (implemented in `src/pkg/ekpfs.cpp`). No key material is
+recorded here — the keys derive from the user's own dump at runtime.
+
+1. ENTRY_KEYS entry (id 0x10, 2048 B): `seedDigest(32) || digest[7](32 ea) ||
+   key[7](256 ea)`. `key[i]` = RSA-2048-PKCS1-wrapped derived key i.
+2. dk3 = RSA-PKCS1-decrypt(`key[3]`, PkgDerivedKey3Keyset) — homebrew keyset
+   from LibOrbisPkg `Util/Keys.cs` (`fake_keyset_data.cpp`, generated).
+   Oracle: `digest[3] == SHA256(dk3) XOR dk3`.
+3. meta = the IMAGE_KEY entry's raw 32-byte big-endian table record
+   (id|nameOff|flags1|flags2|off|size|pad8).
+4. h = SHA256(meta || dk3); AES-128-CBC-decrypt the IMAGE_KEY entry data
+   (256 B) with key=h[16:32], iv=h[0:16] ("AesCbcCfb128" in homebrew =
+   plain CBC; for block-aligned input flatz's CBC-CTS is plain CBC too).
+   The result is the RSA **ciphertext** of the EKPFS (random-looking —
+   shape checks belong after the RSA step, not before).
+5. EKPFS = RSA-PKCS1-decrypt(step-4 output, FakeMountImageKeyset) → 32 B.
+   Oracle: `digest[1] == SHA256(EKPFS) XOR EKPFS`.
+
+Entry-key AES for other keyIndex-3 entries (LICENSE etc.): identical chain
+with that entry's own meta record (verified: entry 0x402 decrypts to an
+NPTD-magic license blob).
+
+## PFS decryption (VERIFIED — `src/pfs/pfs_image.cpp`)
+
+Superblock (LE, at image offset 0): version@0x00 (must be 1),
+magic@0x08 (= 20130315), mode@0x1C (u16: bit0 signed, bit1 64-bit inodes,
+bit2 encrypted, bit3 case-insensitive), basic_block_size@0x20,
+nblock@0x28, dinode_count@0x30, data_block_count@0x38,
+dinode_block_count@0x40, super_root_dir_ino@0x48, super_root_dinode@0x50
+(always S64-style: block_sig64 entries — digest[32] + i64 block at +32,
+stride 40 — at dinode+0x68; flags@0x54, flags&0x10 = contiguous file),
+crypt_seed@0x370 (16 B).
+
+XTS chain (PfsGenEncKey, flatz `XtsDecryptReader`):
+
+1. `hmacKey = newCrypt ? HMAC-SHA256(EKPFS, seed) : EKPFS` — newCrypt =
+   PFS flags bit 0x2000000000000000 (our pkgs: off).
+2. out = HMAC-SHA256(hmacKey, le32(1) || seed); tweakKey = out[0:16],
+   dataKey = out[16:32]. XTS key material = dataKey||tweakKey (key1||key2).
+3. Data unit = **4 KiB sector**; tweak = LE64(absolute sector index).
+   Encryption active from sector basic_block_size/0x1000 (= 16 for 64 KiB
+   blocks, i.e. bytes < 0x10000 are plaintext).
+
+Measured: update image 2,557,804,544 B decrypts in ~31 s (batched ECB).
+
+## PFS filesystem structures (VERIFIED — pending C++ port)
+
+- Dinode top (0x60): mode u16@0, link u16@2, flags u32@4, size u64@8,
+  size_uncompressed u64@0x10, 4×time u64, 4×nsec u32, uid/gid u32,
+  unk×2 u64, blocks u32@0x60; block map union@0x64.
+- Signed-32 dinode (0x2C8): block_sig[12] db + block_sig[5] ib, entry =
+  digest[32] + i32 block@+32, stride 36. Unsigned-32 (0xA8): u32 entries,
+  stride 4, db@0x64, ib@0x94. (Signed-64 0x310 / unsigned-64 0x90-analog.)
+- Dinode table: blocks addressed via the super-root dinode's block map
+  (contiguous when its flags&0x10); `ino → block=map(ino//ipb), off =
+  (ino%ipb)*dsize`, ipb = bbs/dsize.
+- File block map: flags&0x10 → contiguous from db[0]; else 12 direct,
+  then ib[0] = table block (bbs/stride entries), then ib[1] = block of
+  table blocks (LibOrbisPkg `LoadFile`).
+- Dirent (variable): ino u32, type i32 (2=file, 3=dir, 4='.', 5='..'),
+  nameLen i32, entSize i32, name[nameLen], pad; entSize = align8(nameLen+17).
+- Outer PFS of these pkgs (mode 0xd): srd = {flat_path_table, uroot};
+  uroot = {pfs_image.dat}. Inner PFS (mode 0x8): uroot = {art, sce_module,
+  sce_sys, eboot.bin, playgo.pgm, sce_discmap.plt, sce_discmap_patch.plt}.
+
+## PFSC v2 (`pfs_image.dat`) (VERIFIED — LibOrbisPkg PFSCReader)
+
+Header: magic "PFSC"@0, block_size@0xC, block_table_offset@0x18,
+block_data_offset@0x20, rounded_file_size@0x28 (uncompressed size).
+Block table = (rounded/block_size + 1) u64 chunk offsets. Chunk i
+decompresses to block_size bytes:
+
+- len == block_size → stored uncompressed;
+- len >  block_size → sparse (all zeros);
+- len <  block_size → raw deflate of bytes[2:] (2-byte header skipped).
+
+Update pkg: 64,784 chunks × 64 KiB ≈ 3.96 GiB uncompressed.
+
+## eboot.bin (VERIFIED — update pkg, 18,185,397 bytes)
+
+Fake-signed PS4 **SELF** (magic 0x1D3D154F); ELF at offset 0x160:
+x86-64 (EM_X86_64), e_type 0xFE10 (SCE executable), OS/ABI 9 (FreeBSD),
+entry 0x6ffd70, **no section headers** (shoff=0) — program headers only:
+
+| # | type | file offset | notes |
+|---|------|-------------|-------|
+| 0 | LOAD (RX) | 0x4000 | vaddr 0x0, 0xdba370 |
+| 1 | SCE_RELRO | 0xdc0000 | vaddr 0xdbc000 |
+| 2 | LOAD (RW) | 0xea0000 | vaddr 0xe9c000, memsz 0x7399d4f (BSS) |
+| 3 | SCE_PROCPARAM | 0xea0000 | 0x48 |
+| 4 | DYNAMIC | 0x1157338 | 0xa40 |
+| 5 | INTERP | 0x4000 | 0x15 |
+| 6 | TLS | 0xea0060 | |
+| 7 | GNU_EH_FRAME | 0xd6319c | |
+| 8 | SCE_DYNLIBDATA | 0xf0e9e0 | 0x249398 — import tables (module/NID/dynstr/dynsym) |
+| 9 | 0x6fffff00 | 0x1157d80 | 0x34 |
+| 10 | 0x6fffff01 | 0x1157db4 | 0x551 |
+
+Library strings (`libkernel*`, `libSce*`) around 0xf0e389. The Orbis
+import encoding (DT_SCE_* tags in DYNAMIC + the SCE_DYNLIBDATA tables) is
+the Phase-2 decoder target — to be recorded VERIFIED here once decoded.
 
 ## Version pin (ADR-004)
 

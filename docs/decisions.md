@@ -47,3 +47,22 @@ An unimplemented import must never return fake success — that is how corrupt
 game state ships. Unresolved imports are recorded to the JSON worklist (with
 caller RIP when known) and are fatal when the game needs the result. The
 worklist is the master task list for HLE development.
+
+## ADR-007 — Public homebrew fpkg keysets in-tree (2026-11-29)
+
+**Decision:** The two RSA keysets used for fake-package decryption
+(FakeMountImageKeyset, PkgDerivedKey3Keyset) are committed as generated
+code (`src/crypto/fake_keyset_data.cpp`), with provenance comments.
+
+**Rationale:** These are not Sony secrets. They are the well-known
+keypairs flatz generated for the fpkg format and distributed in every
+homebrew pkg tool (LibOrbisPkg `Util/Keys.cs`, pkg2zip, pkg_pfs_tool).
+The "fake" mount-image keypair is baked into every fake pkg ever made; the
+private half is public by design. Shipping them saves every user from
+sourcing them separately and lets the extraction tests exercise the real
+decryption path. No game data, no per-title secrets, and nothing that
+could decrypt a legitimate retail package is included (retail EKPFS keys
+are absent).
+
+**Consequences:** The files carry generated-from headers naming the
+source and purpose. Regeneration is scripted; git history records it.
