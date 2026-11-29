@@ -1,0 +1,163 @@
+#include "crash_diag.h"
+
+#include <cstdio>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+#include "host/tp.h"
+#include "host/tp_heal.h"
+#include "nids/nid_db.h"
+#include "nids/nid_derive.h"
+#include "nids/import_registry.h"
+
+namespace fl::bootdiag {
+namespace {
+
+const fl::nids::Registry* g_reg = nullptr;
+uint64_t g_tlsTcb = 0;
+
+#ifdef _WIN32
+// Crash forensics: report WHERE the guest died (code + fault address +
+// the guest registers at the fault) instead of a silent process death.
+// Vectored (first-chance) because the unhandled filter misses deep
+// faults such as stack overflows. Identifies WHICH HLE stub faulted by
+// matching the faulting address against the registry.
+LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
+    const CONTEXT* c = ex->ContextRecord;
+    const char* stub = "?";
+    std::string stubInfo;
+    char modulePath[MAX_PATH] = "?";
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(c->Rip), &mod)) {
+        GetModuleFileNameA(mod, modulePath, MAX_PATH);
+    }
+    const char* slash = std::strrchr(modulePath, '\\');
+    const char* moduleName = slash != nullptr ? slash + 1 : modulePath;
+    const uint64_t modBase = reinterpret_cast<uint64_t>(mod);
+    const void* accessAddr =
+        ex->ExceptionRecord->NumberParameters >= 2
+            ? reinterpret_cast<const void*>(ex->ExceptionRecord->ExceptionInformation[1])
+            : nullptr;
+    const int accessWrite = ex->ExceptionRecord->NumberParameters >= 1
+                                ? static_cast<int>(ex->ExceptionRecord->ExceptionInformation[0])
+                                : -1;
+    if (g_reg != nullptr) {
+        for (const auto& key : g_reg->Registered()) {
+            const uint64_t fn = reinterpret_cast<uint64_t>(g_reg->Resolve(key));
+            if (c->Rip >= fn && c->Rip < fn + 0x800) {
+                const std::string nid = fl::nids::NidString11(key.nid);
+                stubInfo = key.module + "#" + key.library + "#" + nid;
+                stub = stubInfo.c_str();
+                break;
+            }
+        }
+    }
+    // SELF-HEALING TP RECOVERY: waitable transitions (and likely APC/user
+    // callbacks) destroy a wrfsbase-set FS.base on Windows asynchronously,
+    // so guest TLS reads (fs:[N]) can fault with a linear address near 0
+    // even though every HLE call is shim-restored (nids/tp_shim). When the
+    // faulting instruction is FS-prefixed and we own a TCB, re-establish
+    // the thread pointer and retry: the fault is spurious by construction.
+    if (ex->ExceptionRecord->ExceptionCode == 0xC0000005ul && g_tlsTcb != 0 &&
+        g_tlsTcb < 0x800000000000ull) {
+        const auto* healCode = reinterpret_cast<const unsigned char*>(c->Rip);
+        const bool fsPrefixed = fl::host::IsFsPrefixedCode(healCode);
+        if (fsPrefixed) {
+            static unsigned long heals = 0;
+            heals += 1;
+            std::fprintf(stderr,
+                         "flboot: [tp-heal #%lu] fs access fault at rip=%016llx "
+                         "access=%p; restoring tp\n",
+                         heals, static_cast<unsigned long long>(c->Rip), accessAddr);
+            fl::host::SetThreadPointer(reinterpret_cast<void*>(g_tlsTcb));
+            return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+        }
+    }
+    std::fprintf(stderr,
+                 "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx "
+                 "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
+                 "rdi=%016llx rsi=%016llx rdx=%016llx "
+                 "stub=%s in=%s off=0x%llx access=%s%p\n",
+                 ex->ExceptionRecord->ExceptionCode,
+                 ex->ExceptionRecord->ExceptionAddress,
+                 static_cast<unsigned long long>(c->Rip),
+                 static_cast<unsigned long long>(c->Rsp),
+                 static_cast<unsigned long long>(c->Rax),
+                 static_cast<unsigned long long>(c->Rbx),
+                 static_cast<unsigned long long>(c->Rcx),
+                 static_cast<unsigned long long>(c->Rdi),
+                 static_cast<unsigned long long>(c->Rsi),
+                 static_cast<unsigned long long>(c->Rdx), stub, moduleName,
+                 static_cast<unsigned long long>(c->Rip - modBase),
+                 accessWrite == 1 ? "write " : "read ", accessAddr);
+    {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(c->Rip), &mbi, sizeof mbi) != 0 &&
+            mbi.State == MEM_COMMIT) {
+            std::fprintf(stderr, "flboot: code@rip:");
+            const auto* code = reinterpret_cast<const unsigned char*>(c->Rip);
+            for (int i = -8; i < 8; ++i) std::fprintf(stderr, " %02x", code[i]);
+            std::fprintf(stderr, "\n");
+        }
+    }
+    std::fprintf(stderr, "flboot: fsbase now=%016llx tcb=%016llx tid=%lu\n",
+                 static_cast<unsigned long long>(
+                     reinterpret_cast<uint64_t>(fl::host::GetThreadPointer())),
+                 static_cast<unsigned long long>(g_tlsTcb),
+                 static_cast<unsigned long>(GetCurrentThreadId()));
+    std::fprintf(stderr, "flboot: stack slots:");
+    const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
+    for (int i = 0; i < 24; ++i) {
+        std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(slot[i]));
+    }
+    std::fprintf(stderr, "\nflboot: guest rets:");
+    for (int i = 0; i < 200; ++i) {
+        const uint64_t v = slot[i];
+        if (v >= 0x20000 && v < 0x9000000) {
+            std::fprintf(stderr, " %016llx(+%d)", static_cast<unsigned long long>(v), i);
+        }
+    }
+    std::fprintf(stderr, "\nflboot: unwind:");
+    {
+        CONTEXT ctxCopy = *c;
+        DWORD64 imageBase = 0;
+        for (int frame = 0; frame < 16; ++frame) {
+            const uint64_t ip = ctxCopy.Rip;
+            std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(ip));
+            RUNTIME_FUNCTION* rf =
+                RtlLookupFunctionEntry(static_cast<DWORD64>(ip), &imageBase, nullptr);
+            if (rf == nullptr) {
+                // Leaf: its return address is at [rsp].
+                ctxCopy.Rip = *reinterpret_cast<uint64_t*>(ctxCopy.Rsp);
+                ctxCopy.Rsp += 8;
+            } else {
+                ctxCopy.Rip = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ip, rf, &ctxCopy,
+                                 nullptr, nullptr, nullptr);
+            }
+            if (ctxCopy.Rip == 0 || ctxCopy.Rip == ip) break;
+        }
+        std::fprintf(stderr, "\n");
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+}  // namespace
+
+void InstallCrashFilter(const fl::nids::Registry* reg, uint64_t tlsTcb) {
+    g_reg = reg;
+    g_tlsTcb = tlsTcb;
+#ifdef _WIN32
+    AddVectoredExceptionHandler(1, &CrashFilter);  // first-chance (deep faults)
+    SetUnhandledExceptionFilter(&CrashFilter);     // last resort
+#endif
+}
+
+}  // namespace fl::bootdiag

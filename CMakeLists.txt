@@ -62,6 +62,7 @@ add_library(fl_host STATIC
   src/hle/sync_objects.cpp
   src/hle/equeue.cpp
   src/host/tp.cpp
+  src/host/tp_heal.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
@@ -115,6 +116,7 @@ add_executable(fl_tests
   tests/mspace_test.cpp
   tests/libc_math_test.cpp
   tests/host_tp_test.cpp
+  tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
@@ -157,6 +159,7 @@ target_link_libraries(flpkg PRIVATE fl_host)
 
 add_executable(flboot
   tools/flboot/main.cpp
+  tools/flboot/crash_diag.cpp
 )
 target_link_libraries(flboot PRIVATE fl_host)
 
