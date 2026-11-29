@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firstlight_host CXX)
+project(firstlight_host C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +33,8 @@ add_library(fl_host STATIC
   src/pfs/pfs_dirent.cpp
   src/pfs/pfs_dinode.cpp
   src/pfs/pfs_fmap.cpp
+  src/pfs/inflate_raw.cpp
+  third_party/puff/puff.c
   src/crypto/sha256.cpp
   src/crypto/aes_block_bcrypt.cpp
   src/crypto/xts_engine.cpp
@@ -41,6 +43,7 @@ add_library(fl_host STATIC
   src/crypto/cbc_aes128.cpp
 )
 target_include_directories(fl_host PUBLIC src)
+target_include_directories(fl_host PRIVATE third_party/puff)
 
 if(WIN32)
   target_link_libraries(fl_host PUBLIC bcrypt)
@@ -69,6 +72,7 @@ add_executable(fl_tests
   tests/pfs_dirent_test.cpp
   tests/pfs_dinode_test.cpp
   tests/pfs_fmap_test.cpp
+  tests/inflate_raw_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
