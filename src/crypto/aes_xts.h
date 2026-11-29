@@ -14,6 +14,10 @@ public:
     static std::unique_ptr<AesBlock> Create(std::span<const uint8_t> key16, const char** err);
     virtual void Encrypt(const uint8_t in[16], uint8_t out[16]) const = 0;
     virtual void Decrypt(const uint8_t in[16], uint8_t out[16]) const = 0;
+    // Multi-block ECB (length a multiple of 16). Batched at the provider
+    // level — XTS over 64 KiB units needs throughput, not per-block calls.
+    virtual void EncryptEcb(std::span<const uint8_t> in, uint8_t* out) const = 0;
+    virtual void DecryptEcb(std::span<const uint8_t> in, uint8_t* out) const = 0;
 };
 
 // XTS-AES-128 (IEEE P1619). Key material = 32 bytes (key1 || key2).

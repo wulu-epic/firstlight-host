@@ -28,11 +28,14 @@ add_library(fl_host STATIC
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
+  src/pkg/ekpfs.cpp
+  src/pfs/pfs_image.cpp
   src/crypto/sha256.cpp
   src/crypto/aes_block_bcrypt.cpp
   src/crypto/xts_engine.cpp
   src/crypto/rsa_private.cpp
   src/crypto/fake_keyset_data.cpp
+  src/crypto/cbc_aes128.cpp
 )
 target_include_directories(fl_host PUBLIC src)
 
@@ -58,6 +61,8 @@ add_executable(fl_tests
   tests/hmac_sha256_test.cpp
   tests/aes_xts_test.cpp
   tests/rsa_private_test.cpp
+  tests/ekpfs_test.cpp
+  tests/pfs_image_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
@@ -68,6 +73,7 @@ target_link_libraries(flinspect PRIVATE fl_host)
 
 add_executable(flpkg
   tools/flpkg/main.cpp
+  tools/flpkg/cmd_pfs.cpp
 )
 target_link_libraries(flpkg PRIVATE fl_host)
 

@@ -55,6 +55,18 @@ public:
         BCryptDecrypt(key_, const_cast<PUCHAR>(in), 16, nullptr, nullptr, 0, out, 16, &done, 0);
     }
 
+    void EncryptEcb(std::span<const uint8_t> in, uint8_t* out) const override {
+        ULONG done = 0;
+        BCryptEncrypt(key_, const_cast<PUCHAR>(in.data()), static_cast<ULONG>(in.size()),
+                      nullptr, nullptr, 0, out, static_cast<ULONG>(in.size()), &done, 0);
+    }
+
+    void DecryptEcb(std::span<const uint8_t> in, uint8_t* out) const override {
+        ULONG done = 0;
+        BCryptDecrypt(key_, const_cast<PUCHAR>(in.data()), static_cast<ULONG>(in.size()),
+                      nullptr, nullptr, 0, out, static_cast<ULONG>(in.size()), &done, 0);
+    }
+
 private:
     BCRYPT_ALG_HANDLE alg_ = nullptr;
     BCRYPT_KEY_HANDLE key_ = nullptr;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/version.h"
+#include "cmd_pfs.h"
 #include "pkg/param_sfo.h"
 #include "pkg/pkg_file.h"
 
@@ -115,7 +116,11 @@ int main(int argc, char** argv) {
     if (argc < 3) {
         std::printf("flpkg %s — PS4 PKG tool (First Light Host)\n", fl::version());
         std::printf("usage: flpkg list <pkg> | flpkg sfo <pkg> | flpkg extract <pkg> <outdir>\n");
+        std::printf("       flpkg pfs probe <pkg> | flpkg pfs decrypt <pkg> <out>\n");
         return 1;
+    }
+    if (std::string(argv[1]) == "pfs") {
+        return fl::tool::CmdPfs(argc - 1, argv + 1);
     }
     std::string err;
     auto src = fl::pkg::FileBlobSource::Open(argv[2], &err);
