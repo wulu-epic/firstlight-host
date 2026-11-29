@@ -28,6 +28,7 @@ add_library(fl_host STATIC
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
+  src/crypto/sha256.cpp
 )
 target_include_directories(fl_host PUBLIC src)
 
@@ -45,6 +46,8 @@ add_executable(fl_tests
   tests/hle_stub_framework_test.cpp
   tests/pkg_file_test.cpp
   tests/param_sfo_test.cpp
+  tests/sha256_test.cpp
+  tests/hmac_sha256_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
