@@ -21,12 +21,12 @@ ContainerInfo IdentifyContainer(std::span<const uint8_t> data) {
         info.kind = ContainerKind::kSelf;
         info.name = "SELF (PS4 signed ELF)";
         info.guidance =
-            "unwrap/decrypt lands in Phase 2; a decrypted dump (plain ELF) "
-            "is usable today — see dump/README.md";
+            "flinspect unwraps the embedded ELF; segment table is the "
+            "physical layout (see docs/formats.md)";
     } else if (StartsWith(data, "\x7f""CNT", 4)) {
         info.kind = ContainerKind::kPkg;
         info.name = "PKG/FPKG (PS4 package)";
-        info.guidance = "extraction tooling (flpkg) planned Phase 2";
+        info.guidance = "use flpkg (list/sfo/extract, pfs probe/decrypt/extract)";
     } else if (data.size() > 0x8001 + 5 && std::memcmp(data.data() + 0x8001, "CD001", 5) == 0) {
         info.kind = ContainerKind::kIso;
         info.name = "ISO 9660 disc image";

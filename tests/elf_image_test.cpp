@@ -76,3 +76,21 @@ TEST(elf_rejects_corrupt_phdr_range) {
     CHECK(!fl::elf::ParseElf64({bad, sizeof(bad)}, &img, &err));
     CHECK(!err.empty());
 }
+
+TEST(elf_parses_without_section_table) {
+    // Real Orbis eboots are section-stripped (e_shoff=0, e_shnum=0) — the
+    // parser must report segments and an empty section list, not crash.
+    uint8_t stripped[kFixtureElfSize];
+    std::memcpy(stripped, kFixtureElf, kFixtureElfSize);
+    for (int i = 0; i < 8; ++i) stripped[40 + i] = 0;  // e_shoff
+    stripped[58] = stripped[59] = 0;                    // e_shentsize
+    stripped[60] = stripped[61] = 0;                    // e_shnum
+    stripped[62] = stripped[63] = 0;                    // e_shstrndx
+    fl::elf::Image img;
+    std::string err;
+    CHECK(fl::elf::ParseElf64({stripped, sizeof(stripped)}, &img, &err));
+    CHECK_EQ(img.segments.size(), kFixtureSegCount);
+    CHECK_EQ(img.entry, kFixtureEntry);
+    CHECK(img.sections.empty());
+    CHECK(img.FindSection(".text") == nullptr);
+}

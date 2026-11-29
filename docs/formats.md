@@ -145,7 +145,32 @@ full chain (outer PFS → pfs_image.dat → PFSC → inner PFS → tree rooted a
 
 Fake-signed PS4 **SELF** (magic 0x1D3D154F); ELF at offset 0x160:
 x86-64 (EM_X86_64), e_type 0xFE10 (SCE executable), OS/ABI 9 (FreeBSD),
-entry 0x6ffd70, **no section headers** (shoff=0) — program headers only:
+entry 0x6ffd70, **no section headers** (shoff=0) — program headers only.
+
+SELF container layout (VERIFIED; structs per shadPS4 GPL
+src/core/loader/elf.h, field-checked against the real eboot; `flinspect`
+unwraps it natively — `src/elf/self_image.{h,cpp}`):
+
+- `0x00` self_header (0x20): magic@0x00, version@0x04 (0), mode@0x05 (1),
+  endian@0x06 (1), attributes@0x07 (0x12), category@0x08, program_type@
+  0x09, header_size@0x0C (0x480), meta_size@0x0E (0x470), file_size@0x10
+  (= payload end; a 0x151-byte fake signature trails the file),
+  segment_count@0x18 (10), unknown1A@0x1A (always 0x22).
+- `0x20` self_segment_header[segment_count] (0x20 each): flags u64,
+  file_offset u64, file_size u64, memory_size u64. Flags: bit0 ordered,
+  bit1 encrypted, bit2 signed, bit3 compressed, bit11 (0x800) blocked,
+  id = (flags >> 20) & 0xFFF. **id = the ELF PHDR index** (verified:
+  LOAD→0, SCE_RELRO→1, LOAD→2, SCE_DYNLIBDATA→8, 0x6fffff00→9); every
+  data blob is preceded by a small signed metadata blob (ids 1,3,5,7,9).
+- Embedded ELF header follows the segment table (0x20 + 10×0x20 = 0x160
+  on the real eboot); PHDRs at e_phoff relative to it.
+- **p_offset semantics (VERIFIED):** the embedded ELF's PHDR p_offset
+  values are the original *logical* ELF layout, NOT file offsets —
+  physical segment data lives at the segment table's file_offset values
+  (contiguous chain). Evidence: file[0x4000] (logical LOAD start) is
+  zeros while the INTERP string "/libexec/ld-elf." sits at entry
+  file_offset 0x76d0; the DYNAMIC tag stream lives physically inside
+  the DYNLIBDATA blob (segments overlap logically).
 
 | # | type | file offset | notes |
 |---|------|-------------|-------|

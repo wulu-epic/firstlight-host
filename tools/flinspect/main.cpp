@@ -10,6 +10,7 @@
 #include "base/version.h"
 #include "elf/container_id.h"
 #include "elf/elf_image.h"
+#include "elf/self_image.h"
 
 namespace {
 
@@ -87,6 +88,28 @@ void PrintImports(const fl::elf::Image& img) {
     }
 }
 
+void ReportSelf(const fl::elf::SelfImage& self) {
+    std::printf("SELF:     version=%u mode=%u endian=%u attributes=0x%02x\n", self.version,
+                self.mode, self.endian, self.attributes);
+    std::printf("          fileSize=0x%08x headerSize=0x%x metaSize=0x%x segments=%u\n",
+                self.fileSize, self.headerSize, self.metaSize, self.segmentCount);
+    std::printf("          embedded ELF at 0x%llx (PHDR p_offsets are the original\n"
+                "          logical layout; physical data = segment table offsets)\n",
+                static_cast<unsigned long long>(self.elfOffset));
+    std::printf("seg table:\n");
+    for (size_t i = 0; i < self.segments.size(); ++i) {
+        const auto& s = self.segments[i];
+        std::printf(
+            "  [%zu] flags=0x%09llx id=%-4u file=0x%llx..+0x%llx mem=0x%llx %c%c%c%c%c\n",
+            i, static_cast<unsigned long long>(s.flags), s.id(),
+            static_cast<unsigned long long>(s.fileOffset),
+            static_cast<unsigned long long>(s.fileSize),
+            static_cast<unsigned long long>(s.memorySize), s.ordered() ? 'o' : '-',
+            s.encrypted() ? 'e' : '-', s.signedSeg() ? 's' : '-', s.compressed() ? 'c' : '-',
+            s.blocked() ? 'b' : '-');
+    }
+}
+
 void Report(const fl::elf::Image& img, bool showImports) {
     std::printf("format:   ELF64 type=%u machine=0x%04x\n", img.type, img.machine);
     std::printf("entry=0x%llx\n", static_cast<unsigned long long>(img.entry));
@@ -138,7 +161,26 @@ int main(int argc, char** argv) {
     }
     Identify(data);
 
-    if (fl::elf::IdentifyContainer(data).kind == fl::elf::ContainerKind::kElf64) {
+    const auto kind = fl::elf::IdentifyContainer(data).kind;
+    if (kind == fl::elf::ContainerKind::kSelf) {
+        fl::elf::SelfImage self;
+        std::string perr;
+        if (!fl::elf::ParseSelf(data, &self, &perr)) {
+            std::fprintf(stderr, "error: SELF parse failed: %s\n", perr.c_str());
+            return 1;
+        }
+        ReportSelf(self);
+        fl::elf::Image img;
+        const std::vector<uint8_t> slice(data.begin() + self.elfOffset, data.end());
+        if (!fl::elf::ParseElf64(slice, &img, &perr)) {
+            std::fprintf(stderr, "error: embedded ELF parse failed: %s\n", perr.c_str());
+            return 1;
+        }
+        Report(img, showImports);
+        return 0;
+    }
+
+    if (kind == fl::elf::ContainerKind::kElf64) {
         fl::elf::Image img;
         std::string perr;
         if (!fl::elf::ParseElf64(data, &img, &perr)) {
