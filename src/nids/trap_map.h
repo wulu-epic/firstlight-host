@@ -1,0 +1,45 @@
+#pragma once
+// Trap map: per-import placeholder stubs that identify the called import
+// (module/library/NID) and its register arguments, then return a
+// documented generic failure. Used by the dev-only smoke (tools/flboot)
+// to collect CALL-SITE EVIDENCE for imports whose signatures or shapes
+// are unverified (ADR-006): the log shows the real arguments, which pin
+// the ABI.
+#include <cstddef>
+#include <cstdint>
+
+#include "nids/import_registry.h"
+
+namespace fl::nids {
+
+class TrapMap {
+  public:
+    static constexpr size_t kCapacity = 1024;
+
+    // Assigns (or reuses) a trap for the key and returns its stub. The
+    // returned function is safe under ANY SysV signature: it reads the
+    // caller's six register arguments as parameters and logs them.
+    StubFn Assign(const ImportKey& key);
+
+    size_t Count() const { return used_; }
+
+    // One log line per assigned trap: identity + call count (args are
+    // logged live as calls arrive).
+    void LogAll() const;
+
+  private:
+    struct Context {
+        ImportKey key;
+        uint64_t count = 0;
+    };
+    Context contexts_[kCapacity];
+    size_t used_ = 0;
+
+  public:
+    // Internal: called from the generated trap stubs.
+    static uint64_t Record(uint64_t id, uint64_t a1, uint64_t a2, uint64_t a3,
+                           uint64_t a4, uint64_t a5, uint64_t a6);
+    static TrapMap* live_;  // the map receiving Record() calls
+};
+
+}  // namespace fl::nids

@@ -1,0 +1,179 @@
+// flboot — DEV-ONLY real-eboot smoke (never ships game data; reads the
+// user's own extracted eboot.bin at runtime, ADR-004).
+//
+// Maps the real eboot into the host process, resolves its SCE imports
+// against the HLE registry, routes UNRESOLVED imports to trap stubs that
+// log the called import and its register arguments (ADR-006 call-site
+// evidence — this pins the Fios2 ABI and every unverified shape), sets up
+// TLS + the TCB, and transfers control to the guest entry per the
+// kernel-style contract. The game runs natively until it calls trapped
+// imports (or exits).
+//
+// Usage: flboot <path-to-eboot.bin> [--max-traps N]
+#include <csetjmp>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "base/sysv.h"
+#include "elf/elf_image.h"
+#include "elf/self_image.h"
+#include "hle/libc_all.h"
+#include "hle/libkernel_equeue.h"
+#include "hle/libkernel_memory.h"
+#include "hle/libkernel_pthread.h"
+#include "hle/libkernel_sync.h"
+#include "hle/libkernel_time.h"
+#include "hle/libpad.h"
+#include "hle/libposix.h"
+#include "hle/libvideo_out.h"
+#include "hle/service_error_stubs.h"
+#include "host/tp.h"
+#include "loader/bootstrap.h"
+#include "loader/self_bringup.h"
+#include "mem/address_space.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
+#include "nids/trap_map.h"
+#include "nids/worklist.h"
+
+namespace {
+
+jmp_buf g_exitJmp;
+uint64_t g_trapBudget = 50;
+
+void FL_SYSV_ABI GameExit() { longjmp(g_exitJmp, 1); }
+
+void InstallAll(fl::nids::Registry* reg) {
+    fl::hle::registerLibkernelTime(*reg);
+    fl::hle::InstallLibkernelSync(reg);
+    fl::hle::InstallLibkernelEqueue(reg);
+    fl::hle::InstallLibkernelMemory(reg);
+    fl::hle::InstallLibkernelPthread(reg);
+    fl::hle::InstallLibposix(reg);
+    fl::hle::InstallLibcString(reg);
+    fl::hle::InstallLibcStdio(reg);
+    fl::hle::InstallLibcStdlib(reg);
+    fl::hle::InstallLibcTimeMath(reg);
+    fl::hle::InstallServiceErrorStubs(reg);
+    fl::hle::InstallSmallServices(reg);
+    fl::hle::InstallPad(reg);
+    fl::hle::InstallVideoOut(reg);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: flboot <path-to-eboot.bin> [--max-traps N]\n");
+        return 2;
+    }
+    for (int i = 2; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--max-traps") g_trapBudget = std::strtoull(argv[i + 1], nullptr, 10);
+    }
+    std::ifstream f(argv[1], std::ios::binary);
+    if (!f) { std::fprintf(stderr, "cannot open %s\n", argv[1]); return 2; }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), {});
+
+    std::string err;
+    fl::elf::SelfImage self;
+    if (!fl::elf::ParseSelf(bytes, &self, &err)) { std::fprintf(stderr, "SELF: %s\n", err.c_str()); return 1; }
+    fl::elf::Image elf;
+    if (!fl::elf::ParseElf64(std::span<const uint8_t>(bytes).subspan(self.elfOffset), &elf, &err)) {
+        std::fprintf(stderr, "ELF: %s\n", err.c_str()); return 1;
+    }
+    std::fprintf(stderr, "flboot: eboot entry=0x%llx segments=%zu\n",
+                 static_cast<unsigned long long>(elf.entry), self.segments.size());
+    for (const auto& ph : elf.phdrs) {
+        std::fprintf(stderr, "  phdr[%u] type=%u off=0x%llx vaddr=0x%llx filesz=0x%llx memsz=0x%llx\n",
+                     ph.index, ph.type, static_cast<unsigned long long>(ph.offset),
+                     static_cast<unsigned long long>(ph.vaddr),
+                     static_cast<unsigned long long>(ph.fileSize),
+                     static_cast<unsigned long long>(ph.memSize));
+    }
+
+    fl::nids::Registry reg;
+    InstallAll(&reg);
+    fl::nids::Worklist wl;
+
+    // Probe run: discover unresolved imports (strict: ok stays false).
+    std::vector<fl::nids::ImportKey> unresolved;
+    fl::nids::TrapMap traps;
+    {
+        fl::mem::AddressSpace probe;
+        fl::loader::SelfBringUpResult r;
+        fl::loader::BringUpSelf(bytes, probe, reg, wl, &r);
+        unresolved = r.unresolved;
+        for (const auto& key : unresolved) {
+            fl::nids::StubFn fn = traps.Assign(key);
+            if (fn == nullptr) { std::fprintf(stderr, "trap capacity exceeded\n"); return 1; }
+            reg.Register(key, fn);
+        }
+        std::fprintf(stderr, "flboot: imports resolved=%zu trapped=%zu holes=%zu\n",
+                     reg.Registered().size() - traps.Count(), traps.Count(), r.holes.size());
+    }
+
+    // Run 2: the real mapping, everything now resolves (real stubs or traps).
+    fl::mem::AddressSpace as;
+    fl::loader::SelfBringUpResult result;
+    if (!fl::loader::BringUpSelf(bytes, as, reg, wl, &result) || !result.unresolved.empty()) {
+        std::fprintf(stderr, "flboot: bring-up failed: %s\n", result.error.c_str());
+        return 1;
+    }
+
+    // TLS + TCB (Variant II; PT_TLS when declared, bare Tcb otherwise).
+    // TLS template: VERIFIED on the real eboot, PT_TLS data lives inside
+    // the containing PT_LOAD's file bytes (no chain piece of its own).
+    std::vector<uint8_t> templateBytes;
+    uint64_t tlsMem = 0;
+    constexpr uint64_t tlsAlign = 8;  // Phdr carries no p_align; ELF TLS default
+    for (const auto& ph : elf.phdrs) {
+        if (ph.type != 7 /* PT_TLS */) continue;
+        tlsMem = ph.memSize;
+        for (const auto& load : elf.phdrs) {
+            if (load.type != 1 /* PT_LOAD */) continue;
+            if (ph.offset < load.offset || ph.offset + ph.fileSize > load.offset + load.fileSize) continue;
+            const fl::elf::SelfSegment* piece = fl::loader::FindSegmentFor(self, load);
+            if (piece == nullptr) break;
+            const uint64_t delta = ph.offset - load.offset;
+            const auto* base = bytes.data() + piece->fileOffset + delta;
+            const size_t n = static_cast<size_t>(ph.fileSize);
+            templateBytes.assign(base, base + n);
+            break;
+        }
+    }
+    const uint64_t kTlsVaddr = 0x20000000;  // documented fixed TLS block home
+    fl::loader::TlsBlock tls;
+    if (!fl::loader::BuildTlsBlock(as, kTlsVaddr, 0x20000, templateBytes, tlsMem, tlsAlign, &tls, &err)) {
+        std::fprintf(stderr, "flboot: TLS: %s\n", err.c_str());
+        return 1;
+    }
+    if (!fl::host::SetThreadPointer(tls.tcbHost)) {
+        std::fprintf(stderr, "flboot: cannot set thread pointer\n");
+        return 1;
+    }
+
+    fl::loader::EntryParams params{};
+    params.argc = 1;
+    params.argv[0] = argv[1];
+    params.entryAddr = result.entry;
+    std::fprintf(stderr, "flboot: entering guest at 0x%llx\n",
+                 static_cast<unsigned long long>(result.entry));
+    if (!fl::loader::SupportsEntryInvocation()) {
+        std::fprintf(stderr, "flboot: entry invocation needs clang-cl/gcc (ADR-003)\n");
+        return 1;
+    }
+    if (setjmp(g_exitJmp) == 0) {
+        fl::loader::InvokeEntry(result.entry, &params, &GameExit);
+        std::fprintf(stderr, "flboot: guest entry returned\n");
+    } else {
+        std::fprintf(stderr, "flboot: guest called exit\n");
+    }
+
+    std::fprintf(stderr, "flboot: trap summary:\n");
+    traps.LogAll();
+    return 0;
+}

@@ -25,6 +25,7 @@ add_library(fl_host STATIC
   src/elf/container_id.cpp
   src/mem/address_space.cpp
   src/nids/import_registry.cpp
+  src/nids/trap_map.cpp
   src/nids/nid_derive.cpp
   src/nids/nid_names_data.cpp
   src/nids/nid_db.cpp
@@ -95,6 +96,7 @@ add_executable(fl_tests
   tests/container_id_test.cpp
   tests/address_space_test.cpp
   tests/import_registry_test.cpp
+  tests/trap_map_test.cpp
   tests/libkernel_time_test.cpp
   tests/libkernel_sync_test.cpp
   tests/libkernel_equeue_test.cpp
@@ -140,6 +142,11 @@ add_executable(flpkg
   tools/flpkg/cmd_extract.cpp
 )
 target_link_libraries(flpkg PRIVATE fl_host)
+
+add_executable(flboot
+  tools/flboot/main.cpp
+)
+target_link_libraries(flboot PRIVATE fl_host)
 
 add_test(NAME unit_tests COMMAND fl_tests)
 add_test(NAME flpkg_fixture_list COMMAND flpkg list ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_pkg.bin)
