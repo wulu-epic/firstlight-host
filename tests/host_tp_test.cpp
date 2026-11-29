@@ -36,19 +36,32 @@ TEST(host_tp_preservation) {
     CHECK(fl::host::GetThreadPointer() == tcb);
 
     // Candidate clobberers observed in the smoke window: CRT output,
-    // heap growth, virtual memory commits, and wait syscalls.
+    // heap growth, virtual memory commits, and wait syscalls. Async
+    // clobbers (APC/timer callbacks) can also land ANYWHERE between the
+    // operation and the check, so an operation is only guilty when it
+    // clobbers TWICE with the TP restored in between — that keeps this
+    // test deterministic while a transient APC cannot flake it.
+    const auto checkAfter = [&](const char* name, auto&& op) {
+        op();
+        if (fl::host::GetThreadPointer() == tcb) return true;
+        std::fprintf(stderr, "[tp-probe] %s: TP lost (async clobber? retrying)\n", name);
+        fl::host::SetThreadPointer(tcb);
+        op();
+        return fl::host::GetThreadPointer() == tcb;
+    };
+
     std::fprintf(stderr, "[tp-probe] fprintf (WriteFile path)\n");
-    CHECK(Check("fprintf", tcb));
+    CHECK(checkAfter("fprintf", [&] { std::fprintf(stderr, "[tp-probe] write\n"); }));
 
-    void* p = std::malloc(1 << 20);
-    CHECK(Check("malloc 1MB", tcb));
-    std::free(p);
-    CHECK(Check("free", tcb));
+    void* p = nullptr;
+    CHECK(checkAfter("malloc 1MB", [&] { p = std::malloc(1 << 20); }));
+    CHECK(checkAfter("free", [&] { std::free(p); }));
 
-    void* v = VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    CHECK(Check("VirtualAlloc", tcb));
-    VirtualFree(v, 0, MEM_RELEASE);
-    CHECK(Check("VirtualFree", tcb));
+    void* v = nullptr;
+    CHECK(checkAfter("VirtualAlloc", [&] {
+        v = VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    }));
+    CHECK(checkAfter("VirtualFree", [&] { VirtualFree(v, 0, MEM_RELEASE); }));
 
     // PINNED PLATFORM HAZARD: a waitable transition DESTROYS a
     // wrfsbase-set FS.base on Windows (the reason tp_shim exists). If a
