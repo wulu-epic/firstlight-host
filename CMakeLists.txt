@@ -90,6 +90,7 @@ target_link_libraries(flinspect PRIVATE fl_host)
 add_executable(flpkg
   tools/flpkg/main.cpp
   tools/flpkg/cmd_pfs.cpp
+  tools/flpkg/cmd_extract.cpp
 )
 target_link_libraries(flpkg PRIVATE fl_host)
 
