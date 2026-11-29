@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (Phase 1 scaffold session)
+· **Last updated:** 2026-11-29 (Phase 1 complete — session 1)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -12,7 +12,7 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 
 | # | Area | Status | Notes |
 |---|---|---|---|
-| 1 | Build system + tests (CMake/Ninja/CTest) | ✅ Done | Green with zero game data; `./build.bat` |
+| 1 | Build system + tests (CMake/Ninja/CTest) | ✅ Done | Green on MSVC + clang-cl; `./build.bat`, `./build-clang.bat` |
 | 2 | Synthetic ELF fixture generator | ✅ Done | Python, deterministic; fixtures checked in |
 | 3 | ELF64/SELF container parsing | ✅ Done | Segments + section lookup; SELF sniffing in flinspect |
 | 4 | Process address space (RWX pages) | ✅ Done | VirtualAlloc/mmap, overlap refusal |
@@ -33,21 +33,43 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 1 — Loader + stub runtime scaffold.** Status: code complete pending
-first green build in this environment. 7 tasks per
-`docs/plans/2026-11-29-first-light-phase1-scaffold.md`.
+**Phase 1 — Loader + stub runtime scaffold: ✅ COMPLETE** (2026-11-29).
+All 7 tasks from `docs/plans/2026-11-29-first-light-phase1-scaffold.md` done:
+33 unit tests + 3 CLI tests, green on both MSVC (`build.bat`) and clang-cl
+(`build-clang.bat`). The loader executes generated x86-64 code in-process
+through the full load→resolve→run path — the core "native, not emulation"
+claim is now proven by test.
 
 ## Next Actions (in order)
 
-1. Land Phase 1 tasks 2–7 (this session, in progress).
-2. `[needs user]` Drop dump in `dump/` (base + latest update pkg, .iso, or
+1. `[needs user]` Drop dump in `dump/` (base + latest update pkg, .iso, or
    folder dump — see `dump/README.md`).
-3. `flinspect identify dump/*` → fingerprint → pin version in `docs/formats.md`.
-4. Write Phase 2 plan from the real import worklist (`flinspect --imports`).
+2. `flinspect dump/<file>` → container identify + fingerprint → pin version
+   in `docs/formats.md` and record hashes.
+3. `flinspect <eboot.bin> --imports` → real worklist → commit under
+   `docs/worklists/`.
+4. Write Phase 2 plan (HLE: libkernel, FS/PFS, saves, video out, pad) driven
+   by that worklist. Use clang-cl toolchain (`build-clang.bat`) from here on.
 
 ## Recent Log
 
-- **2026-11-29:** Project founded. Design spec + Phase 1 plan written and
-  approved by user. Decisions: GPL (ADR-001), Windows-first, tooling-only +
-  bring-your-own-dump, clang-cl required for Phase 2+ (SysV ABI). Repo,
-  AGENTS.md, docs, LICENSE (GPL-3.0) created. Phase 1 implementation started.
+- **2026-11-29 (session 1):** Project founded. Design spec + Phase 1 plan
+  written and approved by user. Decisions: GPL (ADR-001), Windows-first,
+  tooling-only + bring-your-own-dump, clang-cl for Phase 2+ (SysV ABI).
+  Phase 1 fully implemented and tested:
+  - ELF64 parser (segments, sections, bounds-checked, hostile-input safe) +
+    deterministic Python fixture generator (checked-in fixtures).
+  - Address space (RWX pages, overlap refusal) — TDD caught a real
+    WriteBytes past-mapping underflow bug (fixed in dfdce3f).
+  - NID import registry (strict resolve-or-null) + JSON worklist (master
+    HLE task list, ADR-006).
+  - Loader bring-up: maps segments, resolves `.flimports`→`.flgot` GOT
+    patches, executes fixture entry in-process; unresolved imports fail
+    loudly into the worklist.
+  - `flinspect` CLI (container identify: ELF/SELF/PKG/ISO + full report) with
+    sniffing logic unit-tested in-library.
+  - HLE stub framework seed (`FL_STUB`, SysV ABI).
+  - Toolchains verified: MSVC 14.x AND clang-cl (LLVM installed);
+    `build.bat` + `build-clang.bat` both fully green.
+- **2026-11-29 (pre-session):** Repo, AGENTS.md, docs (architecture,
+  decisions, roadmap, testing, formats), LICENSE (GPL-3.0), dump/ scaffold.

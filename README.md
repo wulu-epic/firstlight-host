@@ -17,7 +17,7 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 
 | Area | Status |
 |---|---|
-| Loader / stub runtime scaffold | 🚧 In progress |
+| Loader / stub runtime scaffold | ✅ Done (phase 1) |
 | Orbis system libraries (HLE) | 📋 Planned (needs dump) |
 | GNM → Vulkan renderer | 📋 Planned (phase 3) |
 | GCN → SPIR-V shaders | 📋 Planned (phase 3) |
@@ -27,6 +27,7 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 
 ```bash
 ./build.bat          # Windows: configure + build + test (finds VS via vswhere)
+./build-clang.bat    # same with clang-cl (required for phase 2+)
 ```
 
 Requirements: Windows 10/11 x86-64, CMake ≥ 3.24, Ninja, MSVC (Phase 1) /

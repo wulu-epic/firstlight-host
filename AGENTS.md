@@ -72,6 +72,7 @@ dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
 
 ```bash
 ./build.bat            # Windows: configures (Ninja+MSVC), builds, runs ctest
+./build-clang.bat      # same but clang-cl — REQUIRED for Phase 2+ (SysV ABI)
 # or manually:
 #   scripts are at repo root; build.bat finds VS via vswhere, sets up env,
 #   cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
