@@ -29,8 +29,14 @@ add_library(fl_host STATIC
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
   src/crypto/sha256.cpp
+  src/crypto/aes_block_bcrypt.cpp
+  src/crypto/xts_engine.cpp
 )
 target_include_directories(fl_host PUBLIC src)
+
+if(WIN32)
+  target_link_libraries(fl_host PUBLIC bcrypt)
+endif()
 
 enable_testing()
 
@@ -48,6 +54,7 @@ add_executable(fl_tests
   tests/param_sfo_test.cpp
   tests/sha256_test.cpp
   tests/hmac_sha256_test.cpp
+  tests/aes_xts_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
