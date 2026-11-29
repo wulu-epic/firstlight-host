@@ -92,10 +92,10 @@ TEST(dyn_parse_dynamic_tags) {
                             {0x61000039, 0x2490},
                             {0x6100003b, 24},
                             {0x6100003f, 0x3000},
-                            {0x61000015, 0xAAA},
-                            {0x61000015, 0xBBB},
+                            {0x61000015, (0xAAull << 48) | 0xAAA},
+                            {0x61000015, (0xBBull << 48) | 0xBBB},
                             {0x61000019, 9},
-                            {0x6100000f, 0xCCC},
+                            {0x6100000f, (0xCCull << 48) | 0xCCC},
                             {0x12345678, 0xDEAD},  // unknown tag tolerated
                             {0x6100000d, 0x10100000489}});
     DynamicInfo info;
@@ -107,9 +107,12 @@ TEST(dyn_parse_dynamic_tags) {
     CHECK_EQ(info.syment, 24u);
     CHECK_EQ(info.symtabsz, 0x3000u);
     CHECK_EQ(info.importLibs.size(), 2u);
-    CHECK_EQ(info.importLibs[1], 0xBBBu);
+    CHECK_EQ(info.importLibs[1].id, 0xBBu);   // (id << 48) | nameOff
+    CHECK_EQ(info.importLibs[1].nameOff, 0xBBBu);
+    CHECK_EQ(info.importLibs[0].id, 0xAAu);
     CHECK_EQ(info.importLibAttrs.size(), 1u);
     CHECK_EQ(info.neededModules.size(), 1u);
+    CHECK_EQ(info.neededModules[0].id, 0xCCu);
     CHECK_EQ(info.moduleInfo, 0x10100000489ull);
     CHECK_EQ(info.tagCount, 11u);
 }

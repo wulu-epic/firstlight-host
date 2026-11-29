@@ -63,8 +63,14 @@ bool ParseDynamic(std::span<const uint8_t> dynBytes, DynamicInfo* out, std::stri
             case kDtScePltrelsz: out->pltrelsz = val; break;
             case kDtScePltrel: out->pltrel = val; break;
             case kDtSceModuleInfo: out->moduleInfo = val; break;
-            case kDtSceNeededModule: out->neededModules.push_back(val); break;
-            case kDtSceImportLib: out->importLibs.push_back(val); break;
+            case kDtSceNeededModule:
+                out->neededModules.push_back(
+                    {static_cast<uint8_t>((val >> 48) & 0xFF), val & 0xFFFFFFFFu});
+                break;
+            case kDtSceImportLib:
+                out->importLibs.push_back(
+                    {static_cast<uint8_t>((val >> 48) & 0xFF), val & 0xFFFFFFFFu});
+                break;
             case kDtSceImportLibAttr: out->importLibAttrs.push_back(val); break;
             default: break;
         }
