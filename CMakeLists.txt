@@ -25,6 +25,9 @@ add_library(fl_host STATIC
   src/nids/import_registry.cpp
   src/nids/worklist.cpp
   src/loader/process_image.cpp
+  src/pkg/blob_source.cpp
+  src/pkg/pkg_file.cpp
+  src/pkg/param_sfo.cpp
 )
 target_include_directories(fl_host PUBLIC src)
 
@@ -40,6 +43,8 @@ add_executable(fl_tests
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
   tests/hle_stub_framework_test.cpp
+  tests/pkg_file_test.cpp
+  tests/param_sfo_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
@@ -48,7 +53,16 @@ add_executable(flinspect
 )
 target_link_libraries(flinspect PRIVATE fl_host)
 
+add_executable(flpkg
+  tools/flpkg/main.cpp
+)
+target_link_libraries(flpkg PRIVATE fl_host)
+
 add_test(NAME unit_tests COMMAND fl_tests)
+add_test(NAME flpkg_fixture_list COMMAND flpkg list ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_pkg.bin)
+set_tests_properties(flpkg_fixture_list PROPERTIES PASS_REGULAR_EXPRESSION "UP0000-FLTEST000")
+add_test(NAME flpkg_fixture_sfo COMMAND flpkg sfo ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_pkg.bin)
+set_tests_properties(flpkg_fixture_sfo PROPERTIES PASS_REGULAR_EXPRESSION "CUSA00575")
 add_test(NAME flinspect_fixture_entry COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin)
 set_tests_properties(flinspect_fixture_entry PROPERTIES PASS_REGULAR_EXPRESSION "entry=0x100c0")
 add_test(NAME flinspect_fixture_imports COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin --imports)

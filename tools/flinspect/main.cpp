@@ -13,16 +13,32 @@
 
 namespace {
 
-std::vector<uint8_t> ReadFile(const std::string& path, std::string* err) {
+// Inspection is header-deep: packages run to tens of GB. Read at most this
+// much; full extraction tools work on file ranges instead.
+constexpr int64_t kMaxInspectBytes = 64 * 1024 * 1024;
+
+#ifdef _WIN32
+using SeekFn = int (*)(std::FILE*, __int64, int);
+using TellFn = __int64 (*)(std::FILE*);
+constexpr SeekFn kSeek = _fseeki64;
+constexpr TellFn kTell = _ftelli64;
+#else
+constexpr auto kSeek = fseeko;
+constexpr auto kTell = ftello;
+#endif
+
+std::vector<uint8_t> ReadFile(const std::string& path, int64_t* totalSize, std::string* err) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) {
         *err = "cannot open file";
         return {};
     }
-    std::fseek(f, 0, SEEK_END);
-    long size = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> data(size > 0 ? static_cast<size_t>(size) : 0);
+    kSeek(f, 0, SEEK_END);
+    int64_t size = kTell(f);
+    kSeek(f, 0, SEEK_SET);
+    *totalSize = size;
+    const int64_t want = size > 0 && size < kMaxInspectBytes ? size : kMaxInspectBytes;
+    std::vector<uint8_t> data(want > 0 ? static_cast<size_t>(want) : 0);
     if (!data.empty() && std::fread(data.data(), 1, data.size(), f) != data.size()) {
         *err = "read error";
         data.clear();
@@ -105,13 +121,19 @@ int main(int argc, char** argv) {
     const bool showImports = argc > 2 && std::strcmp(argv[2], "--imports") == 0;
 
     std::string err;
-    std::vector<uint8_t> data = ReadFile(path, &err);
+    int64_t totalSize = 0;
+    std::vector<uint8_t> data = ReadFile(path, &totalSize, &err);
     if (data.empty()) {
         std::fprintf(stderr, "error: %s: %s\n", path.c_str(), err.c_str());
         return 1;
     }
 
-    std::printf("file:     %s (%zu bytes)\n", path.c_str(), data.size());
+    std::printf("file:     %s (%lld bytes)\n", path.c_str(),
+                static_cast<long long>(totalSize));
+    if (totalSize > kMaxInspectBytes) {
+        std::printf("note:     inspection window is the first %lld MB only\n",
+                    static_cast<long long>(kMaxInspectBytes / (1024 * 1024)));
+    }
     Identify(data);
 
     if (fl::elf::IdentifyContainer(data).kind == fl::elf::ContainerKind::kElf64) {
