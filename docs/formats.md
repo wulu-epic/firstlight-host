@@ -151,9 +151,22 @@ entry 0x6ffd70, **no section headers** (shoff=0) — program headers only:
 | 9 | 0x6fffff00 | 0x1157d80 | 0x34 |
 | 10 | 0x6fffff01 | 0x1157db4 | 0x551 |
 
-Library strings (`libkernel*`, `libSce*`) around 0xf0e389. The Orbis
-import encoding (DT_SCE_* tags in DYNAMIC + the SCE_DYNLIBDATA tables) is
-the Phase-2 decoder target — to be recorded VERIFIED here once decoded.
+Library strings (`libkernel*`, `libSce*`) around 0xf0e389.
+
+DYNAMIC tags (VERIFIED, 0xa40 @ 0x1157338):
+
+- `0x61000015` (DT_SCE_NEEDED_MODULE) ×28 + `0x61000019` ×28 (paired
+  module attr/version): one pair per imported module (libkernel.sprx +
+  libSce*.sprx). Values pack {attr/version high 32, dynstr offset low 32}
+  (e.g. 0x13000100000370 → name @dynstr+0x370).
+- `0x61000007` (DT_SCE_FINGERPRINT) ×1 (val 0 here),
+  `0x61000009` (DT_SCE_ORIGINAL_FILENAME) = dynstr offset 0x464,
+  `0x6100000d` (DT_SCE_MODULE_INFO) = 0x10100000489 (name @dynstr+0x489,
+  version 1.0.1), `0x61000011` ×1 (val 0).
+
+Per-library import lists (NIDs) live in SCE_DYNLIBDATA (module import
+table + NID/symbol tables + dynstr + dynsym + rela); its decode is the
+Phase-2 decoder target — to be recorded VERIFIED here once done.
 
 ## Version pin (ADR-004)
 
