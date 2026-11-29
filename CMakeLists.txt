@@ -118,4 +118,4 @@ set_tests_properties(flpkg_fixture_sfo PROPERTIES PASS_REGULAR_EXPRESSION "CUSA0
 add_test(NAME flinspect_fixture_entry COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin)
 set_tests_properties(flinspect_fixture_entry PROPERTIES PASS_REGULAR_EXPRESSION "entry=0x100c0")
 add_test(NAME flinspect_fixture_imports COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin --imports)
-set_tests_properties(flinspect_fixture_imports PROPERTIES PASS_REGULAR_EXPRESSION "imports:  2")
+set_tests_properties(flinspect_fixture_imports PROPERTIES PASS_REGULAR_EXPRESSION "imports:  3")

@@ -1,6 +1,7 @@
 #include "mem/address_space.h"
 
 #include <cstring>
+#include <set>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -29,24 +30,62 @@ uint64_t RoundUpToPage(uint64_t v) {
     return (v + ps - 1) / ps * ps;
 }
 
-uint8_t* AllocHost(uint64_t size, Prot prot) {
+#ifdef _WIN32
+constexpr uint64_t kGranule = 0x10000;  // Windows allocation granularity
+
+// Windows model: reserve whole 64KB granules once, commit exact pages
+// inside them (page-granular mappings at exact guest vaddrs, including
+// adjacent mappings inside one granule).
+std::set<uint64_t> g_reservedGranules;
+
+bool ReserveGranule(uint64_t g) {
+    if (g_reservedGranules.count(g) != 0) return true;
+    void* p = VirtualAlloc(reinterpret_cast<void*>(g), kGranule, MEM_RESERVE, PAGE_NOACCESS);
+    if (p == nullptr || reinterpret_cast<uint64_t>(p) != g) {
+        if (p != nullptr) VirtualFree(p, 0, MEM_RELEASE);
+        return false;
+    }
+    g_reservedGranules.insert(g);
+    return true;
+}
+
+void ReleaseGranules() {
+    for (uint64_t g : g_reservedGranules) {
+        VirtualFree(reinterpret_cast<void*>(g), 0, MEM_RELEASE);
+    }
+    g_reservedGranules.clear();
+}
+#endif
+
+// Host pages AT the guest vaddr (the guest is non-PIE: its code embeds
+// absolute addresses). Fails honestly when the address is not mappable
+// (e.g. below the platform's minimum address).
+uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot) {
 #ifdef _WIN32
     const DWORD flProtect =
         prot == Prot::ReadWriteExecute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
-    return static_cast<uint8_t*>(
-        VirtualAlloc(nullptr, static_cast<SIZE_T>(size), MEM_COMMIT | MEM_RESERVE, flProtect));
+    for (uint64_t g = vaddr & ~(kGranule - 1); g < vaddr + size; g += kGranule) {
+        if (!ReserveGranule(g)) return nullptr;
+    }
+    void* p = VirtualAlloc(reinterpret_cast<void*>(vaddr), static_cast<SIZE_T>(size),
+                           MEM_COMMIT, flProtect);
+    return (p != nullptr && reinterpret_cast<uint64_t>(p) == vaddr) ? static_cast<uint8_t*>(p)
+                                                                    : nullptr;
 #else
     int p = PROT_READ | PROT_WRITE;
     if (prot == Prot::ReadWriteExecute) p |= PROT_EXEC;
-    void* p2 = mmap(nullptr, static_cast<size_t>(size), p, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return p2 == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p2);
+    void* p2 = mmap(reinterpret_cast<void*>(vaddr), static_cast<size_t>(size), p,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    return (p2 != MAP_FAILED && reinterpret_cast<uint64_t>(p2) == vaddr)
+               ? static_cast<uint8_t*>(p2)
+               : nullptr;
 #endif
 }
 
 void FreeHost(uint8_t* host, uint64_t size) {
 #ifdef _WIN32
-    (void)size;
-    if (host != nullptr) VirtualFree(host, 0, MEM_RELEASE);
+    (void)host;
+    (void)size;  // granules are released in ReleaseGranules()
 #else
     if (host != nullptr) munmap(host, static_cast<size_t>(size));
 #endif
@@ -59,6 +98,9 @@ AddressSpace::~AddressSpace() {
         (void)vaddr;
         FreeHost(m.host, m.size);
     }
+#ifdef _WIN32
+    ReleaseGranules();
+#endif
 }
 
 bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot) {
@@ -76,7 +118,7 @@ bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot) {
         if (prev->second.vaddr + prev->second.size > vaddr) return false;
     }
 
-    uint8_t* host = AllocHost(rounded, prot);
+    uint8_t* host = AllocHostAt(vaddr, rounded, prot);
     if (host == nullptr) return false;
     mappings_[vaddr] = Mapping{vaddr, rounded, host};
     total_ += rounded;

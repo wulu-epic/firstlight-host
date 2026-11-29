@@ -56,3 +56,20 @@ TEST(address_space_executes_host_code) {
     auto fn = reinterpret_cast<int (*)()>(as.Translate(0x10000));
     CHECK_EQ(fn(), 42);
 }
+
+TEST(address_space_commits_at_exact_vaddrs) {
+    // The guest is non-PIE: host pages must land at the guest vaddr so its
+    // embedded absolute addresses work. Translate is identity on success.
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x10000, 0x1000, fl::mem::Prot::ReadWrite));
+    CHECK_EQ(reinterpret_cast<uint64_t>(as.Translate(0x10000)), 0x10000u);
+    CHECK_EQ(reinterpret_cast<uint64_t>(as.Translate(0x10fff)), 0x10fffu);
+}
+
+TEST(address_space_rejects_unmappable_low_addresses) {
+    // Below the platform minimum (64KB): mapping must fail honestly, never
+    // silently relocate (that would break the guest's absolute addressing).
+    fl::mem::AddressSpace as;
+    CHECK(!as.Commit(0x0, 0x1000, fl::mem::Prot::ReadWrite));
+    CHECK(!as.Commit(0x4000, 0x1000, fl::mem::Prot::ReadWrite));
+}
