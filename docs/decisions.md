@@ -99,3 +99,30 @@ driver JIT, per-page DEP shims are unusable; the chosen mitigation is (1) `nids/
 a signature-transparent JIT shim wrapped around every HLE stub that restores the TP around
 the call, and (2) flboot's self-healing vectored handler that restores the TP and retries
 when an FS-prefixed access faults with a live TCB. Both layers are covered by tests/smoke.
+
+## ADR-014: Fios2 host design — layered mount + synchronous op completion (2026-11-29)
+
+**Decision:** The libSceFios2 layer resolves the guest's paths (including
+the PS4 `/app0/...` convention) against a priority list of extracted game
+trees (update over base, supplied via `flboot --game-root`) on the host
+filesystem. Async Fios2 submits execute synchronously on the calling
+thread and return completed op records; sceFiosOpWait succeeds
+immediately and results are fetched via sceFiosOpGetActualCount. Time
+units are host-internal nanoseconds for both sceFiosTimeGetCurrent and
+sceFiosTimeIntervalFromNanoseconds (the game only needs mutual
+consistency for deadline math). SceFiosFH is 32-bit and stubs never write
+more than 4 bytes at the guest's handle slot.
+
+**Rationale:** The ABI shapes are call-site-pinned (game disassembly:
+attr-first calls, 24-byte SceFiosOpAttr, DWORD handle loads) and
+cross-checked against public VitaShell/anyps5 prototypes. Synchronous
+completion preserves observable semantics for a single-threaded host
+(the game's own completion paths go through OpWait/OpGetActualCount, both
+of which are satisfied). The alternative — a host I/O thread with real
+async completion — buys nothing until load-time parallelism matters and
+adds the callback-signature question (attr.callback invocation deferred
+until evidence demands it).
+
+**Consequences:** The PSARC archive layer (sceFiosArchiveMount +
+IOFilterPsarcDearchiver) stays unregistered until its call shapes are
+pinned (ADR-006); music/data-archive loads will drive that tranche.
