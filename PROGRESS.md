@@ -65,6 +65,28 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 17):** The 9-import boot surface CLEARED and the
+  boot's next stall root-caused at the machine level. Evidence pass (all
+  call-site-pinned per the established method): attr-first shapes, the
+  7-arg SetBufferAttribute with stack pitch, the 8-byte capability info,
+  the float-ratio safe area, the u32[4] login list (extent frame-pinned),
+  the GNM queue contracts (s32 handle >= 0; dwords-written return).
+  flinspect --slot had a bare-hex parse bug (fixed). Implemented all 9
+  TDD + the boot-advance GNM stubs; triage tests narrowed to the
+  genuinely-unverified color family. flboot gained a stuck-boot watchdog
+  (--watchdog-seconds: thread RIP/RSP + stack-slot samples with stub/
+  guest matching) — the instrument that found the stall. Smoke: 0
+  traps/run (was 334). STALL ROOT-CAUSE (FACT): the game's own job-drain
+  poll (guest 0x388330: `usleep(1000)` until job counter [rbx+0x48] hits
+  zero, kicking the dispatcher at 0x38bec0 each round) runs forever; 3
+  worker threads park on CondWait and never wake. The flip-status poll
+  (0x2379c0, usleep(1) until numFlipPending==0) exists but is NOT the
+  hot path. NEXT: trace the job-queue wake path (who should signal the
+  parked CondWaits — the kick dispatcher's job types vs our
+  sema/cond/event stubs), then the present path. Also fixed:
+  tp_shim TP-survival asserts made deterministic (async-clobber rule;
+  flaked 1-in-6). Commits `bc0f779`, `ad620ec`, `3971410`. 269 tests,
+  both toolchains green.
 - **2026-11-29 (session 16):** P2.7 FIOS2 LIVE — THE BOOT REACHES GNM.
   Evidence-first ABI pinning (skill method): `flinspect --find` + thunk
   scan decoded the game's own call sites (attr-first calls; the fh handle
