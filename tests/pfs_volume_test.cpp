@@ -145,9 +145,11 @@ TEST(pfs_volume_stream_file_to) {
     std::shared_ptr<MemoryBlobSource> src;
     auto vol = OpenVolume(img, &src);
     std::string err;
+    uint64_t written = 0;
     std::FILE* f = std::tmpfile();
     CHECK(f != nullptr);
-    CHECK(vol->StreamFileTo(3, f, &err));
+    CHECK(vol->StreamFileTo(3, f, &written, &err));
+    CHECK_EQ(written, 5000ull);
     std::rewind(f);
     std::vector<uint8_t> got(5000);
     CHECK_EQ(std::fread(got.data(), 1, got.size(), f), got.size());

@@ -138,9 +138,13 @@ bool PfsVolume::ReadFile(uint64_t ino, std::vector<uint8_t>* out, std::string* e
     }, err);
 }
 
-bool PfsVolume::StreamFileTo(uint64_t ino, std::FILE* out, std::string* err) const {
-    return FeedFile(ino, [out](std::span<const uint8_t> part) {
-        return std::fwrite(part.data(), 1, part.size(), out) == part.size();
+bool PfsVolume::StreamFileTo(uint64_t ino, std::FILE* out, uint64_t* written,
+                             std::string* err) const {
+    if (written != nullptr) *written = 0;
+    return FeedFile(ino, [out, written](std::span<const uint8_t> part) {
+        if (std::fwrite(part.data(), 1, part.size(), out) != part.size()) return false;
+        if (written != nullptr) *written += part.size();
+        return true;
     }, err);
 }
 

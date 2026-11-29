@@ -32,8 +32,10 @@ public:
     // Whole-file read into memory (capped at 512 MiB — use StreamFileTo for
     // container-sized files like pfs_image.dat).
     bool ReadFile(uint64_t ino, std::vector<uint8_t>* out, std::string* err) const;
-    // Block-streamed file copy with bounded memory.
-    bool StreamFileTo(uint64_t ino, std::FILE* out, std::string* err) const;
+    // Block-streamed file copy with bounded memory; *written (optional)
+    // receives the byte count.
+    bool StreamFileTo(uint64_t ino, std::FILE* out, uint64_t* written,
+                      std::string* err) const;
     // Directory entries of a directory ino.
     bool ReadDir(uint64_t ino, std::vector<Dirent>* out, std::string* err) const;
     // '/'-separated path from the root ("uroot/eboot.bin"); "" = root.
