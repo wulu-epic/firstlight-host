@@ -319,7 +319,9 @@ int main(int argc, char** argv) {
         if (a == "--imports") {
             showImports = true;
         } else if (a == "--slot" && i + 1 < argc) {
-            slotFilter = std::strtoull(argv[++i], nullptr, 0);
+            // Usage says <hex>: parse bare hex too (base 0 silently yields 0
+            // for strings like "e97468", which fell through to the listing).
+            slotFilter = std::strtoull(argv[++i], nullptr, 16);
             showImports = true;
         } else if (a == "--find" && i + 1 < argc) {
             findNid11 = argv[++i];
