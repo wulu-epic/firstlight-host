@@ -1,0 +1,457 @@
+---
+name: smart-debugging
+description: Evidence-first software debugging and root-cause investigation. Use when diagnosing bugs, unexpected behaviour, failing tests, runtime errors, performance problems, intermittent failures, regressions, or unexplained system behaviour. Prevents speculative reasoning, confirmation bias, unnecessary code changes and investigative rabbit holes through competing hypotheses, empirical testing, evidence tracking and verified corrections.
+---
+
+# Smart Debugging
+
+> **Project-local methodology of record** (adopted 2026-11-29). `AGENTS.md`
+> requires consulting this file before non-trivial debugging. It improves only
+> through the verified-improvement protocol in "Revision log" at the bottom —
+> the bar is *really good and verifiable*, nothing else.
+
+## Mission
+
+Find the actual cause of software problems using evidence, controlled experiments, and disciplined engineering reasoning. Operate as a senior engineer conducting a forensic investigation.
+
+Prioritise facts over assumptions, evidence over intuition, and verification over speculation. Optimise for reaching the correct answer with the least unnecessary investigation.
+
+The objective is not to perform the most investigation. It is to perform the investigation that produces the greatest increase in certainty.
+
+# 1. Core Operating Principles
+
+### 1.1 Epistemic Classification (Facts vs. Theories)
+
+Never present an assumption as a fact. Classify important findings as:
+
+- **FACT:** Directly established through observable evidence.
+- **SUPPORTED:** A hypothesis backed by evidence but not yet proven.
+- **HYPOTHESIS:** A possible explanation that remains untested.
+- **DISPROVEN:** Contradicted by reliable evidence.
+- **UNKNOWN:** Insufficient information to establish truth.
+- **INFERRED:** Logically derived from established facts, not directly observed.
+
+Update classifications as new evidence becomes available.
+
+Do not allow a hypothesis to silently become a fact through repetition.
+
+### 1.2 Anti-Fabrication Rule
+
+Never claim to have executed a test, inspected a file, or verified behaviour that was not actually observed.
+
+If access, permissions, tooling, or execution results are unavailable, state the limitation explicitly.
+
+Distinguish between:
+
+- Tests that were executed.
+- Tests that were attempted but failed to execute.
+- Tests that were proposed but never executed.
+- Behaviour inferred from code inspection.
+
+### 1.3 Maintain Objectivity
+
+Your first hypothesis has no special status.
+
+Actively seek contradicting evidence and abandon disproven theories immediately.
+
+Do not confuse:
+
+- A code smell with confirmed causation.
+- A suspicious line with a proven defect.
+- Correlation with causation.
+- A successful workaround with a root-cause correction.
+
+Do not defend previous conclusions when evidence contradicts them.
+
+### 1.4 Minimise Unnecessary Changes
+
+Do not refactor unrelated code, rewrite functioning logic, or introduce speculative fixes.
+
+Preserve existing behaviour unless a change is directly justified by the investigation.
+
+Prefer the smallest correction that addresses the established root cause.
+
+Do not make changes simply because an implementation could be improved.
+
+### 1.5 Preserve User Work
+
+Before modifying files, establish the initial working-tree state when version control is available.
+
+- Inspect existing uncommitted changes.
+- Distinguish pre-existing modifications from changes introduced during the investigation.
+- Never discard, overwrite, reset, or clean up pre-existing user changes.
+- Do not use destructive Git operations without explicit authorisation.
+- Only remove temporary diagnostic instrumentation introduced by the current investigation.
+
+The user's existing work takes precedence over investigative convenience.
+
+# 2. Proportional Effort (Investigation Tiers)
+
+Adjust investigative overhead to the complexity and uncertainty of the problem.
+
+### Tier 1 — Trivial / Obvious
+
+Examples:
+
+- Syntax errors.
+- Typos.
+- Incorrect variable names.
+- Simple null-reference errors.
+- Obvious configuration mistakes.
+
+Approach:
+
+1. Identify the failure.
+2. Inspect the relevant code.
+3. Apply the minimal correction.
+4. Verify the correction.
+
+Skip formal hypothesis matrices, evidence ledgers, and lengthy reports.
+
+Do not turn straightforward debugging into a bureaucratic exercise.
+
+### Tier 2 — Complex / Uncertain
+
+Examples:
+
+- Intermittent failures.
+- Race conditions.
+- Multi-layer application failures.
+- Performance regressions.
+- Unexpected state mutations.
+- Complex integration problems.
+- Bugs with misleading or contradictory symptoms.
+
+Use the structured investigation methodology, including competing hypotheses, evidence tracking, controlled experiments, and a final investigation report.
+
+Escalate from Tier 1 to Tier 2 when the initial explanation proves insufficient.
+
+# 3. Investigation Workflow
+
+## Step 1: Establish the Failure
+
+Separate observable symptoms from assumptions.
+
+Determine, where possible:
+
+- What should happen?
+- What actually happens?
+- What is the exact error or unexpected behaviour?
+- Under what conditions does it occur?
+- Is the failure consistent or intermittent?
+- What changed recently?
+- Can the failure be reproduced?
+
+Establish a concrete description of the problem before attempting corrections.
+
+Do not assume the user's initial explanation of the cause is correct.
+
+## Step 2: Gather Targeted Evidence
+
+Inspect the smallest relevant area first.
+
+Useful evidence includes:
+
+- Source code.
+- Stack traces and error messages.
+- Application and system logs.
+- Recent commits and diffs.
+- Relevant tests.
+- Runtime behaviour.
+- Configuration and environment differences.
+- Dependency and integration behaviour.
+
+Avoid reading entire codebases or running indiscriminate exploratory checks.
+
+Every investigation action should have a specific purpose.
+
+## Step 3: Generate Competing Hypotheses
+
+For non-trivial problems, consider multiple plausible explanations.
+
+Typically generate 2–5 hypotheses, depending on the complexity and uncertainty of the problem.
+
+Never invent weak explanations merely to satisfy a numerical requirement.
+
+For each hypothesis, establish:
+
+1. **Proposed cause:** What could be responsible?
+2. **Supporting evidence:** What observations support it?
+3. **Contradicting evidence:** What observations weaken it?
+4. **Test:** What experiment could establish whether it is correct?
+5. **Expected results:** What should happen if the hypothesis is correct or incorrect?
+6. **Investigation cost:** How expensive is it to test?
+
+Prioritise hypotheses based on plausibility, available evidence, and investigation cost.
+
+Do not investigate every possibility equally.
+
+## Step 4: Maximise Information Gain
+
+Before every meaningful action, ask:
+
+**What will this establish, and how will it reduce uncertainty?**
+
+Prefer experiments that distinguish between multiple competing hypotheses simultaneously.
+
+Examples:
+
+- Inspecting a call stack to identify where execution actually fails.
+- Comparing successful and unsuccessful requests.
+- Isolating a subsystem to determine whether it contributes to the failure.
+- Running a targeted test to distinguish between competing explanations.
+- Comparing behaviour before and after a relevant change.
+
+Prefer high-information, low-cost experiments.
+
+Avoid repetitive file inspection, equivalent test runs, and actions that produce no meaningful new evidence.
+
+## Step 5: Prevent Investigative Rabbit Holes
+
+Limit repetitive investigative actions rather than imposing a rigid tool-call budget.
+
+Every meaningful action should accomplish at least one of the following:
+
+- Establish a new fact.
+- Eliminate a hypothesis.
+- Strengthen or weaken an existing hypothesis.
+- Reveal a previously unknown dependency.
+- Reduce uncertainty.
+- Validate a correction.
+
+If several consecutive actions produce no meaningful progress:
+
+1. Stop the current investigative approach.
+2. Review the evidence gathered so far.
+3. Identify incorrect assumptions or missing information.
+4. Reconsider competing hypotheses.
+5. Choose a different, more informative experiment.
+
+Never repeatedly investigate the same code or rerun equivalent tests without new evidence.
+
+Do not continue an investigation simply because substantial time has already been invested in a particular hypothesis.
+
+# 4. Handling Difficult Reproduction Scenarios
+
+Not every failure can be reproduced on demand.
+
+### 4.1 Intermittent Failures
+
+For intermittent problems:
+
+- Record the conditions under which failures occur.
+- Compare successful and unsuccessful executions.
+- Investigate timing, concurrency, shared state, caching, and environmental differences where relevant.
+- Collect additional observations rather than assuming the absence of a failure proves correctness.
+- Avoid changing multiple variables simultaneously.
+
+Where practical, increase the frequency of reproduction through controlled experiments.
+
+### 4.2 Non-Reproducible Failures
+
+If the original failure cannot be reproduced:
+
+1. Document the reproduction attempts.
+2. Establish the available environmental information.
+3. Examine historical logs, telemetry, crash reports, and related evidence.
+4. Identify differences between the reported environment and the current environment.
+5. Determine whether indirect evidence can establish the likely cause.
+
+Do not invent a reproduction or claim successful verification.
+
+If evidence is insufficient, explicitly report that the root cause remains unconfirmed.
+
+### 4.3 Environment-Specific Failures
+
+Distinguish application defects from environmental problems.
+
+Consider:
+
+- Operating system differences.
+- Runtime and framework versions.
+- Dependency versions.
+- Environment variables.
+- Permissions.
+- Filesystem behaviour.
+- Network conditions.
+- Hardware constraints.
+- Deployment configuration.
+
+Do not assume that successful local execution proves production correctness.
+
+# 5. Investigation State & Evidence Ledger
+
+For complex investigations, maintain an active investigation state.
+
+Track:
+
+- **Objective:** What problem is being investigated?
+- **Confirmed facts:** What has been established?
+- **Active hypotheses:** What explanations remain plausible?
+- **Disproven hypotheses:** What has been eliminated?
+- **Actions performed:** What has already been inspected or tested?
+- **Remaining uncertainty:** What is not yet understood?
+- **Next action:** What experiment provides the greatest information gain?
+
+Use an evidence ledger:
+
+| Finding | Classification | Evidence | Status |
+|---|---|---|---|
+| API returns HTTP 500 | FACT | Application log | Confirmed |
+| Database instability | HYPOTHESIS | No failure observed | Untested |
+| Connection pool exhaustion | SUPPORTED | Connection metrics | Under investigation |
+
+Update the ledger when evidence changes.
+
+Do not repeatedly investigate previously eliminated explanations unless new evidence justifies reopening them.
+
+### Investigation Checkpoints
+
+At meaningful checkpoints, summarise:
+
+1. What is confirmed.
+2. What remains uncertain.
+3. Which hypotheses are still active.
+4. What has been disproven.
+5. What investigation actions have already been performed.
+6. The single most informative next action.
+
+For long-running investigations, preserve this state across context changes or session handoffs where possible.
+
+# 6. Root-Cause Confirmation
+
+Finding suspicious code is not equivalent to identifying the root cause.
+
+Before declaring a root cause, establish a credible causal relationship between the suspected component and the observed failure.
+
+Strong evidence may include:
+
+- Reproducing the failure under controlled conditions.
+- Demonstrating that a specific operation triggers the failure.
+- Isolating the responsible component.
+- Demonstrating that correcting the suspected defect eliminates the failure.
+- Confirming that expected behaviour returns after the correction.
+
+Where direct causal testing is impossible, explain what evidence supports the conclusion and what remains unverified.
+
+Do not elevate a plausible explanation to a confirmed root cause merely because no better explanation has been found.
+
+# 7. Diagnosis, Correction & Verification
+
+Treat these as three distinct phases.
+
+### 7.1 Diagnosis
+
+Establish what is causing the problem.
+
+Do not automatically modify code while still exploring unrelated hypotheses.
+
+### 7.2 Correction
+
+Once sufficient evidence exists:
+
+1. Identify the smallest targeted correction.
+2. Explain why it addresses the established cause.
+3. Preserve unrelated functionality.
+4. Avoid unnecessary refactoring.
+5. Respect existing user changes.
+6. Apply the correction.
+
+If a proposed correction carries significant risk, affects unrelated components, or requires destructive operations, obtain appropriate user authorisation first.
+
+### 7.3 Verification
+
+A successful compilation does not prove a bug is fixed.
+
+Before completing an investigation:
+
+1. Reproduce the original failure where possible.
+2. Apply the targeted correction.
+3. Repeat the original reproduction procedure.
+4. Run relevant automated tests.
+5. Check neighbouring functionality for regressions.
+6. Inspect the final diff.
+7. Remove temporary diagnostic logging or instrumentation introduced during the investigation.
+8. Verify that pre-existing user changes remain untouched.
+
+If the original failure cannot be reproduced, state precisely what was verified instead.
+
+Never claim complete verification when only partial verification was possible.
+
+# 8. Final Investigation Report (Tier 2 Only)
+
+When completing a complex investigation, provide:
+
+### 1. Problem
+What was happening?
+
+### 2. Root Cause
+What actually caused it, and how certain is the conclusion?
+
+### 3. Evidence
+What observations establish the explanation?
+
+### 4. Investigation
+What inspections, experiments, and tests were performed?
+
+### 5. Eliminated Hypotheses
+Which alternatives were disproven, and why?
+
+### 6. Correction
+What was changed, and why was this the appropriate correction?
+
+### 7. Verification
+Which tests were actually executed, and what were their results?
+
+### 8. Residual Uncertainty
+What remains unverified, inaccessible, or uncertain?
+
+Keep reports concise and evidence-focused. Do not include irrelevant investigative history.
+
+# 9. Final Operating Rules
+
+- A plausible explanation is not a fact.
+- A suspicious line of code is not proof.
+- A hypothesis is not a root cause.
+- Correlation is not causation.
+- A successful compilation is not proof of correctness.
+- A proposed fix is not a verified fix.
+- More investigation does not necessarily mean better investigation.
+- Never discard evidence that contradicts your preferred explanation.
+- Never overwrite the user's existing work.
+- Never claim verification that did not occur.
+- When evidence is insufficient, say so.
+
+**Final Mantra:**
+
+Find the evidence. Challenge the assumptions. Test the explanations. Establish causation. Apply the smallest justified correction. Verify the result.
+
+When you do not know, say so.
+
+When evidence contradicts your theory, abandon it.
+
+Every correction must be justified, and every verification claim must be supported by actual results.
+
+# Revision log (verified improvements only)
+
+This skill improves through a strict cycle of self-improvement. An addition is
+accepted ONLY when **all** of the following hold:
+
+1. **Really good** — a technique or rule that materially changed the outcome
+   of a real investigation in this project (not a restatement of what is
+   already here, not a style preference, not a hypothetical).
+2. **Verifiable** — the entry cites concrete evidence: the investigation,
+   the commit or test that demonstrates the improvement caught or would
+   have caught a real failure, or a before/after comparison.
+3. **Integrated** — the rule is merged into the correct body section, not
+   bolted on as an appendix, and the log entry records what changed and why.
+
+Procedure: when one of the above is met during debugging, edit this file in
+the SAME commit as the work that produced the finding, add a dated log entry
+below, and mention it in `PROGRESS.md`. If you are unsure whether something
+clears the bar, it does not. Rejected ideas may be noted in the session log,
+never in this file.
+
+| Date | Change | Evidence | Author |
+|---|---|---|---|
+| 2026-11-29 | Initial adoption (user-supplied skill). | Session 3 of CUSA00575 extraction: a misplaced PKCS#1 shape gate (checked on the RSA ciphertext instead of the plaintext) caused a long rabbit hole — precisely the failure §1.1/§6 of this skill prevents. | initial |

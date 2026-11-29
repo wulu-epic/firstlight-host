@@ -58,6 +58,12 @@ PFS/PFSC/dir walking exists as an exploration script (tools/ next).
 
 ## Recent Log
 
+- **2026-11-29 (session 3, tooling):** Adopted the user-supplied
+  `smart-debugging` skill as the project's debugging methodology of record
+  (`project-skills/smart-debugging/SKILL.md`); AGENTS.md now requires it for
+  any non-trivial debugging, with a verified-improvement-only self-improvement
+  cycle (Revision log in the skill, evidence required).
+
 - **2026-11-29 (session 3):** Crypto + extraction marathon. Built and
   KAT-verified the crypto stack (SHA-256, HMAC, AES-128 + XTS per IEEE
   P1619, RSA-2048 private decrypt on BCrypt — the BCrypt blob quirks

@@ -55,6 +55,25 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
   import must hit the worklist, never return fake success (see
   `docs/decisions.md` ADR-006).
 
+## Debugging (MANDATORY methodology)
+
+Whenever you start debugging anything beyond a trivial typo (syntax error,
+wrong variable name, obvious null deref), you MUST read and follow
+`project-skills/smart-debugging/SKILL.md` before touching code. It is the
+project's debugging methodology of record: evidence-first, competing
+hypotheses, epistemic classification (FACT/SUPPORTED/HYPOTHESIS/DISPROVEN),
+information-gain prioritisation, minimal targeted corrections, honest
+verification. Trivial bugs stay on its Tier 1 fast path — no bureaucracy.
+
+**Self-improvement cycle.** The skill is expected to improve over time, but
+only through verified improvements: if a real investigation in this project
+produced a debugging insight that is *really good* (materially changed the
+outcome) and *verifiable* (cite the investigation/commit/test evidence),
+merge it into the skill body and add a dated entry to its "Revision log" —
+in the same commit as the work that produced the finding, and note it in
+`PROGRESS.md`. If you are unsure whether something clears that bar, it does
+not. No speculative additions, no restatements, no style tweaks.
+
 ## Layout
 
 ```
@@ -65,6 +84,7 @@ src/gnm/       GNM→Vulkan (phase 3)            src/shaders/ GCN→SPIR-V (phas
 src/game/      engine quirks (phase 4-5)      tools/       flinspect and friends
 tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
 docs/          architecture, decisions, roadmap, formats, testing, plans, specs
+project-skills/ smart-debugging methodology (see "Debugging" above)
 dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
 ```
 
