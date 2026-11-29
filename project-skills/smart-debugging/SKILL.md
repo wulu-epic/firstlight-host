@@ -491,3 +491,4 @@ commit hashes and test names are the right currency.
   misaligned.) Verdict: `movaps`-to-stack fault => audit the entry/call alignment contract
   before suspecting the data. Verified by a dedicated entry-alignment regression + the
   smoke advancing past the fault.
+| 2026-11-29 | §7.4 extended: disassembly is an evidence instrument — a decode at a computed address is untrusted until anchored (known instruction at a known address, or byte-pattern search as ground truth). | Session 11-12 assert-site identification: a double-subtracted load bias produced two wrong vaddrs and confident wrong claims (e.g. "the mapped byte contradicts the file"); a byte-pattern search located the true offset in one step and the site decoded cleanly. The wrong-base decodes cost several instrumented rounds first. | session 12 |

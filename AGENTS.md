@@ -10,11 +10,16 @@ GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
 Work in this order before touching anything:
 
 1. This file (standards, layout, commands).
-2. `PROGRESS.md` — what is done, what is in flight, what is next.
-3. `docs/decisions.md` — every architectural decision and WHY (do not re-litigate).
-4. `docs/roadmap.md` — phase map and what each phase needs.
-5. `docs/plans/` — the current phase's task-level plan, if one is active.
-6. `git log --oneline -20` — the ground truth of what actually happened.
+2. `project-skills/smart-debugging/SKILL.md` — the debugging methodology of
+   record (see "Debugging" below). Read it at EVERY wake-up, not only when
+   a bug is already visible: the sessions where it was skipped are exactly
+   the ones that flailed (repetive inspection, unvalidated evidence, and
+   hypotheses asserted before evidence — all prevented by this file).
+3. `PROGRESS.md` — what is done, what is in flight, what is next.
+4. `docs/decisions.md` — every architectural decision and WHY (do not re-litigate).
+5. `docs/roadmap.md` — phase map and what each phase needs.
+6. `docs/plans/` — the current phase's task-level plan, if one is active.
+7. `git log --oneline -20` — the ground truth of what actually happened.
 
 At the end of every work session you MUST update `PROGRESS.md` (status table +
 "Recent log") and commit it alongside your work. An agent that wakes up after

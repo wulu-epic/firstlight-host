@@ -65,7 +65,14 @@ mapping), and sscanf/Json2.
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
-- **2026-11-29 (session 12):** AGENTS.md compliance audit. Extracted the
+- **2026-11-29 (session 12):** AGENTS.md compliance audit + wake-up
+  protocol fix: the catch-up reading list now includes the smart-debugging
+  skill as a mandatory every-wake-up read (continuation turns had skipped
+  it and paid for it — repetitive inspection before the discriminating
+  experiment, unvalidated disassembly treated as evidence, a hypothesis
+  asserted as fact). One skill revision-log entry: §7.4 disassembly-anchor
+  rule (a decode at a computed address is untrusted until anchored).
+  Also this session's audit. Extracted the
   flboot crash forensics into `tools/flboot/crash_diag` and the TP-heal
   policy into testable `src/host/tp_heal` (+tests), fixing the untested
   heal logic and the >250-line tool file. Regression caught during the
