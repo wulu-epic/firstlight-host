@@ -89,3 +89,13 @@ UNREGISTERED until the trap-stub smoke pins their signatures with call-site
 evidence — never guessed. MSVC note (ADR-003): register-capture variadic stubs
 are exercised on clang-cl only; MSVC tests cover the same engine via the v*
 family.
+
+### ADR-013: Guest-call TP shim + self-healing fault recovery
+The game's TLS access reads `fs:[0]` and the TCB is established via `wrfsbase` (a host-ABI
+contract the PS4 codegen assumes). Windows preserves FS.base across ordinary calls but
+destroys it on waitable transitions (pinned by `tests/host_tp_test.cpp`), and async APC/timer
+callbacks can clobber it inside guest-only windows. Since the main mapping is RWX for the
+driver JIT, per-page DEP shims are unusable; the chosen mitigation is (1) `nids/tp_shim`:
+a signature-transparent JIT shim wrapped around every HLE stub that restores the TP around
+the call, and (2) flboot's self-healing vectored handler that restores the TP and retries
+when an FS-prefixed access faults with a live TCB. Both layers are covered by tests/smoke.
