@@ -52,3 +52,26 @@ TEST(worklist_escapes_json_strings) {
     CHECK(ss.str().find("lib\\\"A\\\\B") != std::string::npos);
     std::remove("worklist_test_out.json");
 }
+
+TEST(static_worklist_sorted_and_named) {
+    std::vector<fl::nids::StaticImport> es = {
+        {"libkernel", "libkernel", "sceKernelUsleep", 14378431295134316502ull},
+        {"libc", "libc", "printf", 1392587820116265861ull},
+        {"libX", "libX", "", 42},
+    };
+    CHECK(fl::nids::WriteStaticWorklistJson("worklist_test_out.json", es));
+    std::ifstream f("worklist_test_out.json");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string s = ss.str();
+    CHECK(s.find("printf") < s.find("sceKernelUsleep"));  // sorted by library
+    CHECK(s.find("\"name\": \"\"") != std::string::npos);  // unnamed kept
+    CHECK(s.find("\"hits\": 0") != std::string::npos);
+    CHECK(s.find("\"module\": \"libX\"") != std::string::npos);
+    std::remove("worklist_test_out.json");
+}
+
+TEST(static_worklist_write_fails_on_bad_path) {
+    std::vector<fl::nids::StaticImport> es = {{"a", "b", "c", 1}};
+    CHECK(!fl::nids::WriteStaticWorklistJson("no_such_dir_xyz/out.json", es));
+}

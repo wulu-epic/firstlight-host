@@ -41,6 +41,15 @@ TEST(nid_string_codec_roundtrip) {
     CHECK_FALSE(fl::nids::DecodeNidString("AAAAAAAAAAA!", back));
 }
 
+TEST(nid_u64_value) {
+    // printf -> hcuQgD53UxM; the u64 table form is the 8 hash bytes LE.
+    CHECK_EQ(fl::nids::NidValue("printf"), 1392587820116265861ull);
+    uint64_t v = 0;
+    CHECK(fl::nids::NidValueFrom11("hcuQgD53UxM", &v));
+    CHECK_EQ(v, 1392587820116265861ull);
+    CHECK_FALSE(fl::nids::NidValueFrom11("bad!", &v));
+}
+
 TEST(nid_entry_name_parsing) {
     fl::nids::NidEntryName e;
     CHECK(fl::nids::ParseNidEntryName("Ou3iL1abvng#g#T", &e));

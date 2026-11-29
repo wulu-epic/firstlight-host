@@ -12,6 +12,20 @@ namespace fl::nids {
 // project's master HLE task list (docs/worklists/README.md): every entry is
 // a library function to implement. Dedupes by ImportKey, counts hits, keeps
 // first/last caller RIP. Byte offsets and hashes only — no game data.
+
+// One statically-extracted import (flinspect --worklist). Merges with
+// runtime findings of the same schema; hits/rips start at zero.
+struct StaticImport {
+    std::string module;
+    std::string library;
+    std::string name;  // resolved platform name, empty if unknown
+    uint64_t nid = 0;
+};
+
+// Writes the static master worklist JSON (sorted for stable diffs).
+bool WriteStaticWorklistJson(const std::string& path,
+                             const std::vector<StaticImport>& entries);
+
 class Worklist {
 public:
     void Record(const ImportKey& key, uint64_t callerRip);

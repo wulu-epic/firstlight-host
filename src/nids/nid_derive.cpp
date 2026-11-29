@@ -71,6 +71,24 @@ bool DecodeNidString(std::string_view nid, uint8_t out8[8]) {
     return at == 8;  // 66 bits encoded; 64 land in out8, 2 remain
 }
 
+uint64_t NidValue(std::string_view symbolName) {
+    uint8_t bytes[8];
+    const std::string s = DeriveNid(symbolName);
+    DecodeNidString(s, bytes);
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | bytes[i];
+    return v;
+}
+
+bool NidValueFrom11(std::string_view nid, uint64_t* out) {
+    uint8_t bytes[8];
+    if (!DecodeNidString(nid, bytes)) return false;
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | bytes[i];
+    *out = v;
+    return true;
+}
+
 bool ParseNidEntryName(std::string_view entry, NidEntryName* out) {
     // "<11-char nid>#<libChar>#<modChar>" = 15 chars.
     if (entry.size() != 15 || entry[11] != '#' || entry[13] != '#') return false;

@@ -5,7 +5,9 @@
 // Exit codes: 0 ok, 1 unparseable/missing file.
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/version.h"
@@ -15,6 +17,7 @@
 #include "elf/self_image.h"
 #include "nids/nid_db.h"
 #include "nids/nid_derive.h"
+#include "nids/worklist.h"
 
 namespace {
 
@@ -119,7 +122,7 @@ void ReportSelf(const fl::elf::SelfImage& self) {
 // (docs/formats.md). Map logical -> physical through the entry whose id
 // equals the owning PHDR index.
 void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& data,
-                       const fl::elf::SelfImage& self) {
+                       const fl::elf::SelfImage& self, const std::string& worklistPath) {
     const fl::elf::Phdr* pDyn = nullptr;
     const fl::elf::Phdr* pDl = nullptr;
     for (const auto& p : img.phdrs) {
@@ -209,6 +212,31 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
                     r.symType == 2 ? "fun" : r.symType == 1 ? "obj" : "?",
                     ok ? e.nid.c_str() : "?", libName.c_str(), modName.c_str());
     }
+    if (!worklistPath.empty()) {
+        std::map<std::tuple<std::string, std::string, uint64_t>, fl::nids::StaticImport> uniq;
+        for (const auto& r : recs) {
+            fl::nids::NidEntryName e;
+            if (!fl::nids::ParseNidEntryName(r.name, &e)) continue;
+            uint64_t v = 0;
+            if (!fl::nids::NidValueFrom11(e.nid, &v)) continue;
+            const char* name = fl::nids::NidDb::FindName(e.nid);
+            fl::nids::StaticImport si;
+            si.module = nameById(info.neededModules, e.moduleIndex);
+            si.library = nameById(info.importLibs, e.libIndex);
+            si.name = name ? name : "";
+            si.nid = v;
+            uniq.emplace(std::make_tuple(si.module, si.library, v), std::move(si));
+        }
+        std::vector<fl::nids::StaticImport> entries;
+        entries.reserve(uniq.size());
+        for (auto& [k, si] : uniq) entries.push_back(std::move(si));
+        if (!fl::nids::WriteStaticWorklistJson(worklistPath, entries)) {
+            std::fprintf(stderr, "error: cannot write worklist %s\n", worklistPath.c_str());
+        } else {
+            std::printf("worklist: %zu unique entries -> %s\n", entries.size(),
+                        worklistPath.c_str());
+        }
+    }
 }
 
 void Report(const fl::elf::Image& img, bool showImports) {
@@ -240,11 +268,26 @@ void Report(const fl::elf::Image& img, bool showImports) {
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::printf("flinspect %s — First Light Host inspection tool\n", fl::version());
-        std::printf("usage: flinspect <path> [--imports]\n");
+        std::printf("usage: flinspect <path> [--imports] [--worklist <out.json>]\n");
         return 1;
     }
-    const std::string path = argv[1];
-    const bool showImports = argc > 2 && std::strcmp(argv[2], "--imports") == 0;
+    std::string path;
+    bool showImports = false;
+    std::string worklistPath;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--imports") {
+            showImports = true;
+        } else if (a == "--worklist" && i + 1 < argc) {
+            worklistPath = argv[++i];
+        } else {
+            path = a;
+        }
+    }
+    if (path.empty()) {
+        std::fprintf(stderr, "error: no input file\n");
+        return 1;
+    }
 
     std::string err;
     int64_t totalSize = 0;
@@ -278,7 +321,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         Report(img, false);
-        if (showImports) ReportSelfImports(img, data, self);
+        if (showImports || !worklistPath.empty()) ReportSelfImports(img, data, self, worklistPath);
         return 0;
     }
 

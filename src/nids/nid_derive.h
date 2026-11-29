@@ -24,6 +24,11 @@ std::string DeriveNid(std::string_view symbolName);
 bool DecodeNidString(std::string_view nid, uint8_t out8[8]);
 std::string EncodeNidString(const uint8_t h8[8]);
 
+// The 64-bit NID value used in tables and worklists: the 8 raw hash bytes
+// read little-endian (== big-endian SHA-1 prefix).
+uint64_t NidValue(std::string_view symbolName);
+bool NidValueFrom11(std::string_view nid, uint64_t* out);
+
 // A dynstr import entry is "<nid>#<libIndexChar>#<moduleIndexChar>"
 // (docs/formats.md). Indexes are encoded with the same alphabet, 'A' = 0;
 // library indexes start at 0, module indexes at 1 (OpenOrbis wiki).
