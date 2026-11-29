@@ -33,6 +33,8 @@ TEST(elf_section_lookup) {
     CHECK(fl::elf::ParseElf64({kFixtureElf, kFixtureElfSize}, &img, &err));
     CHECK_EQ(img.SectionBytes(".flimports").size(), 2 * 40u);
     CHECK_EQ(img.SectionBytes(".flgot").size(), 16u);
+    CHECK_EQ(img.FindSection(".flgot")->addr, kFixtureGotVaddr);
+    CHECK_EQ(img.FindSection(".flimports")->addr, kFixtureSeg0Vaddr + 0xe0);
     CHECK_EQ(img.SectionBytes(".nope").size(), 0u);
     CHECK(img.FindSection(".nope") == nullptr);
 }

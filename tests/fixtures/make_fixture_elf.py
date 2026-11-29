@@ -117,18 +117,19 @@ def build() -> bytes:
     img[SHSTR_OFF:SHSTR_OFF + len(SHSTRTAB)] = SHSTRTAB
 
     # --- section headers ---
-    def shdr(idx, name_off, stype, off, size):
+    def shdr(idx, name_off, stype, addr, off, size):
         base = SHDR_OFF + idx * SHDR_SIZE
         img[base:base + 4] = u32(name_off)   # sh_name
         img[base + 4:base + 8] = u32(stype)  # sh_type
         img[base + 8:base + 16] = u64(0)     # sh_flags
-        img[base + 16:base + 24] = u64(0)    # sh_addr
+        img[base + 16:base + 24] = u64(addr)  # sh_addr (guest vaddr)
         img[base + 24:base + 32] = u64(off)  # sh_offset
         img[base + 32:base + 40] = u64(size)
 
-    shdr(1, NAME_SHSTRTAB, 3, SHSTR_OFF, len(SHSTRTAB))            # SHT_STRTAB
-    shdr(2, NAME_FLIMPORTS, 1, IMPORTS_OFF, 2 * IMPORT_REC_SIZE)   # SHT_PROGBITS
-    shdr(3, NAME_FLGOT, 1, 0x140, 16)                              # SHT_PROGBITS
+    shdr(1, NAME_SHSTRTAB, 3, 0, SHSTR_OFF, len(SHSTRTAB))            # SHT_STRTAB
+    shdr(2, NAME_FLIMPORTS, 1, SEG0_VADDR + IMPORTS_OFF, IMPORTS_OFF,
+         2 * IMPORT_REC_SIZE)                                        # SHT_PROGBITS
+    shdr(3, NAME_FLGOT, 1, GOT_VADDR, 0x140, 16)                     # SHT_PROGBITS
 
     # --- segment 1 content ---
     img[SEG1_FILE_OFF:SEG1_FILE_OFF + SEG1_FILE_SIZE] = SEG1_CONTENT

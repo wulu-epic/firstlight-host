@@ -20,6 +20,7 @@ struct Segment {
 
 struct Section {
     std::string name;
+    uint64_t addr = 0;  // guest vaddr
     uint64_t offset = 0;
     uint64_t size = 0;
 };

@@ -102,6 +102,7 @@ bool ParseElf64(std::span<const uint8_t> data, Image* out, std::string* err) {
                 if (nameOff >= namesSize) continue;
                 Section sec;
                 sec.name = reinterpret_cast<const char*>(names + nameOff);
+                sec.addr = ReadU64(s + 16);
                 sec.offset = ReadU64(s + 24);
                 sec.size = ReadU64(s + 32);
                 if (sec.offset <= data.size() && sec.size <= data.size() - sec.offset)
