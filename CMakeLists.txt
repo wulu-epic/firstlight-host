@@ -20,6 +20,7 @@ endif()
 add_library(fl_host STATIC
   src/base/version.cpp
   src/elf/elf_image.cpp
+  src/elf/container_id.cpp
   src/mem/address_space.cpp
   src/nids/import_registry.cpp
   src/nids/worklist.cpp
@@ -33,11 +34,22 @@ add_executable(fl_tests
   tests/main.cpp
   tests/smoke_test.cpp
   tests/elf_image_test.cpp
+  tests/container_id_test.cpp
   tests/address_space_test.cpp
   tests/import_registry_test.cpp
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
+  tests/hle_stub_framework_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
+add_executable(flinspect
+  tools/flinspect/main.cpp
+)
+target_link_libraries(flinspect PRIVATE fl_host)
+
 add_test(NAME unit_tests COMMAND fl_tests)
+add_test(NAME flinspect_fixture_entry COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin)
+set_tests_properties(flinspect_fixture_entry PROPERTIES PASS_REGULAR_EXPRESSION "entry=0x100c0")
+add_test(NAME flinspect_fixture_imports COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin --imports)
+set_tests_properties(flinspect_fixture_imports PROPERTIES PASS_REGULAR_EXPRESSION "imports:  2")
