@@ -73,12 +73,18 @@ bool InvokeEntry(uint64_t entryHost, EntryParams* params, void (FL_SYSV_ABI* exi
     // the entry is JMPped to. The synthetic return label lets fixture
     // entries (`add rsp, 16; ret`) come back; the 128-byte offset keeps
     // pushes out of the caller's red zone.
+    // andq $-16, %rsp aligns; the three pushes below (synthetic return,
+    // argv[0], argc) then leave rsp = 8 (mod 16) at the guest's entry — the
+    // standard called-function convention Sony's codegen assumes. (The
+    // inherited shadPS4 snippet had one EXTRA subq $8 that left entry rsp
+    // 0 (mod 16); every game->HLE call then arrived misaligned and stub
+    // locals spilled with movaps #GP'd. Found at the instruction level in
+    // the first real-eboot smoke: crash at `movaps %xmm0, -0x40(%rbp)`.)
     asm volatile(
         "subq $128, %%rsp\n\t"
         "pushq %%rbp\n\t"
         "movq %%rsp, %%rbp\n\t"
         "andq $-16, %%rsp\n\t"
-        "subq $8, %%rsp\n\t"  // videoout_basic expects a misaligned stack
         "leaq 1f(%%rip), %%rax\n\t"
         "pushq %%rax\n\t"  // synthetic return address
         "pushq 8(%[p])\n\t"  // params->argv[0] (second qword)

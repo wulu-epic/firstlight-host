@@ -210,17 +210,59 @@ TEST(libc_vfamily_consumes_guest_sysv_valist) {
 TEST(libc_triage_unverified_stay_unregistered) {
     // ADR-006: ambiguous signatures are resolved at the trap-stub smoke
     // with call-site evidence, never guessed. These must NOT resolve.
+    // (_init_env left this list when flboot call-site evidence landed.)
     LibcFixture f;
     const char* unverified[] = {"_Sin", "_Log", "_Dbl", "_Flt", "_FLog", "_FSin",
                                 "_FSinh", "_Getpctype", "_Getptolower", "_Getptoupper",
                                 "_Iswctype", "_Stod", "_Stoll", "_Stoul", "_Stoull",
-                                "_init_env", "catchReturnFromMain", "sscanf",
+                                "catchReturnFromMain", "sscanf",
                                 "sceLibcMspaceCreate",
                                 "sceLibcMspaceDestroy", "sceLibcMspaceFree",
                                 "sceLibcMspaceMemalign", "sceLibcMspaceReallocalign",
                                 "sceLibcMspaceUsableSize", "sceLibcMspaceMallocStats",
                                 "sceLibcMspaceMallocStatsFast"};
     for (const char* n : unverified) CHECK(f.Fn(n) == nullptr);
+}
+
+TEST(libc_exit_handlers_reentrancy) {
+    // Regression for the first real-eboot smoke crash: a handler that
+    // registered another handler invalidated the iteration (freed
+    // element load). Contract: LIFO per batch; handlers registered
+    // during the run execute in a follow-up batch.
+    static std::string order;
+    order.clear();
+    struct Ctx {
+        static void FL_SYSV_ABI Late(void*) { order += 'C'; }
+        static void FL_SYSV_ABI A(void*) {
+            order += 'A';
+            fl::hle::RegisterExitHandler(&Late, nullptr);
+        }
+        static void FL_SYSV_ABI B(void*) { order += 'B'; }
+    };
+    CHECK_EQ(fl::hle::RegisterExitHandler(&Ctx::A, nullptr), 0);
+    CHECK_EQ(fl::hle::RegisterExitHandler(&Ctx::B, nullptr), 0);
+    fl::hle::RunExitHandlers();
+    CHECK_EQ(order, std::string("BAC"));
+    fl::hle::RunExitHandlers();  // second run: empty, no-op
+    CHECK_EQ(order, std::string("BAC"));
+}
+
+TEST(libc_crt_hooks_resolve_and_answer) {
+    // flboot call-site evidence: the CRT init path calls _init_env then
+    // atexit(exitFn) before main. _init_env returns a valid empty env
+    // vector (safe under status-or-envp readings); atexit routes guest
+    // handlers through the SysV dtor list.
+    LibcFixture f;
+    using InitEnvFn = void*(FL_SYSV_ABI*)();
+    using AtexitFn = int32_t(FL_SYSV_ABI*)(void (FL_SYSV_ABI*)(void));
+    auto initEnv = reinterpret_cast<InitEnvFn>(f.Fn("_init_env"));
+    auto atexit = reinterpret_cast<AtexitFn>(f.Fn("atexit"));
+    CHECK(initEnv != nullptr);
+    CHECK(atexit != nullptr);
+    void* env = initEnv();
+    CHECK(env != nullptr);
+    CHECK_EQ(*static_cast<void**>(env), nullptr);  // empty vector
+    CHECK_EQ(atexit(nullptr) != 0, true);   // NULL handlers refused honestly
 }
 
 TEST(libc_registration_complete_for_verified_set) {

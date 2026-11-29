@@ -139,3 +139,28 @@ TEST(host_thread_pointer_roundtrip) {
 }
 
 }  // namespace
+
+TEST(bootstrap_entry_stack_alignment) {
+    // Sony's codegen assumes the standard called-function convention at
+    // module entry: rsp = 8 (mod 16). A misaligned entry made EVERY
+    // game->HLE call arrive 8-off, and stub locals spilled with movaps
+    // #GP'd — caught at the instruction level in the first real-eboot
+    // smoke (crash on `movaps %xmm0, -0x40(%rbp)`).
+    fl::mem::AddressSpace as;
+    std::string err;
+    CHECK(as.Commit(0x200000, 0x1000, fl::mem::Prot::ReadWriteExecute, &err));
+    // mov [rdi], rsp; add rsp, 16; ret  — records the entry rsp, consumes
+    // the kernel-pushed argc/argv, returns through the synthetic slot.
+    const uint8_t code[] = {0x48, 0x89, 0x27, 0x48, 0x83, 0xc4, 0x10, 0xc3};
+    std::memcpy(as.Translate(0x200000), code, sizeof code);
+    fl::loader::EntryParams params{};
+    params.argc = 7;
+    if (!fl::loader::SupportsEntryInvocation()) {
+        std::printf("[ note ] toolchain cannot invoke guest code (ADR-003); use clang-cl\n");
+        return;
+    }
+    CHECK(fl::loader::InvokeEntry(reinterpret_cast<uint64_t>(as.Translate(0x200000)), &params,
+                                  &testExit));
+    const uint64_t entryRsp = *reinterpret_cast<const uint64_t*>(&params);
+    CHECK_EQ(entryRsp % 16, 8u);
+}

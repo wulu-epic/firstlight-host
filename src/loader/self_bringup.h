@@ -32,9 +32,15 @@ struct SelfBringUpResult {
 //     slot at (moduleBase + rel_offset) is patched with the resolved stub.
 // Strict (ADR-006): unresolved imports land in the worklist and keep ok
 // false. Callers may re-run after registering more stubs.
+//
+// loadBias: the image maps at (loadBias + vaddr). The guest is PIE-less
+// but its pointers are relocatable (97810 R_X86_64_RELATIVE entries,
+// VERIFIED): a bias >= 0x10000 makes the first 64KB mappable on Windows
+// (it carries real code — the CRT init walker lives at vaddr 0x20) and
+// the SCE relocations rebias every stored pointer. Entry = bias + entry.
 bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
                  const fl::nids::Registry& reg, fl::nids::Worklist& wl,
-                 SelfBringUpResult* out);
+                 SelfBringUpResult* out, uint64_t loadBias = 0);
 
 // Returns the SELF chain piece carrying this PHDR's data (verified:
 // shared chain ids resolve by exact fileSize match, else the largest

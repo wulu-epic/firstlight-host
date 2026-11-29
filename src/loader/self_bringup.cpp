@@ -2,6 +2,7 @@
 
 #include "elf/dynlib_import.h"
 #include "elf/elf_image.h"
+#include "loader/sce_relocs.h"
 #include "elf/self_image.h"
 #include "nids/nid_derive.h"
 
@@ -68,10 +69,12 @@ bool PatchSceImports(const fl::elf::DynamicInfo& info, std::span<const uint8_t> 
             *err = "SCE import NID malformed: " + e.nid;
             return false;
         }
-        // ID packing (docs/formats.md): library id == entry lib char index;
-        // module id == entry module char index + 1 (module ids are 1-based).
+        // ID packing (docs/formats.md, VERIFIED on the real eboot): the
+        // entry's lib/mod chars are the table ids directly (flinspect's
+        // lookup path agrees; an off-by-one fixture convention was caught
+        // by the first real-eboot smoke).
         const fl::nids::ImportKey key{
-            NameById(blob, info, info.neededModules, e.moduleIndex + 1),
+            NameById(blob, info, info.neededModules, e.moduleIndex),
             NameById(blob, info, info.importLibs, e.libIndex), nid};
         auto fn = reg.Resolve(key);
         if (fn == nullptr) {
@@ -98,7 +101,7 @@ bool PatchSceImports(const fl::elf::DynamicInfo& info, std::span<const uint8_t> 
 
 bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
                  const fl::nids::Registry& reg, fl::nids::Worklist& wl,
-                 SelfBringUpResult* out) {
+                 SelfBringUpResult* out, uint64_t loadBias) {
     *out = SelfBringUpResult{};
     fl::elf::SelfImage self;
     if (!fl::elf::ParseSelf(selfBytes, &self, &out->error)) return false;
@@ -121,8 +124,9 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
             out->error = "LOAD segment range out of bounds";
             return false;
         }
-        uint64_t mapStart = phdr.vaddr < kMinMappable ? kMinMappable : phdr.vaddr;
-        const uint64_t mapEnd = phdr.vaddr + phdr.memSize;
+        const uint64_t vaddr = loadBias + phdr.vaddr;
+        uint64_t mapStart = vaddr < kMinMappable ? kMinMappable : vaddr;
+        const uint64_t mapEnd = vaddr + phdr.memSize;
         if (mapEnd > mapStart) {
             const auto prot = (phdr.index == 0)
                                   ? fl::mem::Prot::ReadWriteExecute
@@ -139,10 +143,10 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
                 return false;
             }
         }
-        if (mapStart > phdr.vaddr) out->holes.push_back({phdr.vaddr, mapStart});
+        if (mapStart > vaddr) out->holes.push_back({vaddr, mapStart});
         // File bytes: the SELF entry holds the segment content 1:1.
         const uint64_t fileBytes = std::min<uint64_t>(entry->fileSize, phdr.fileSize);
-        const uint64_t skip = std::min<uint64_t>(mapStart - phdr.vaddr, fileBytes);
+        const uint64_t skip = std::min<uint64_t>(mapStart - vaddr, fileBytes);
         if (fileBytes > skip) {
             const auto data = selfBytes.subspan(entry->fileOffset + skip,
                                                 static_cast<size_t>(fileBytes - skip));
@@ -176,12 +180,15 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
                                    &info, &out->error)) {
             return false;
         }
-        uint64_t moduleBase = 0;
+        uint64_t moduleBase = loadBias;
         for (const auto& phdr : img.phdrs) {
             if (phdr.type == kPtLoad) {
-                moduleBase = phdr.vaddr;
+                moduleBase = loadBias + phdr.vaddr;
                 break;
             }
+        }
+        if (!ApplySceRelocs(info, blob, as, loadBias, &out->error)) {
+            return false;
         }
         if (!PatchSceImports(info, blob, moduleBase, as, reg, wl, &out->unresolved,
                              &out->error)) {
@@ -189,7 +196,7 @@ bool BringUpSelf(std::span<const uint8_t> selfBytes, fl::mem::AddressSpace& as,
         }
     }
 
-    out->entry = img.entry;
+    out->entry = loadBias + img.entry;
     out->ok = out->unresolved.empty();
     return true;
 }

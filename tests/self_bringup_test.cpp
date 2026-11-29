@@ -156,7 +156,7 @@ void FL_SYSV_ABI typedStub(uint32_t) {}
 
 TEST(patch_sce_imports_writes_stub_addresses) {
     fl::elf::DynamicInfo info;
-    const std::string entryName = fl::nids::DeriveNid("sceBootTestFn") + "#B#A"  /* lib first */;
+    const std::string entryName = fl::nids::DeriveNid("sceBootTestFn") + "#B#B"  /* lib first; modChar value == table id (VERIFIED packing) */;
     const auto blob = BuildOneImportBlob(entryName, &info, 0x500);
     fl::mem::AddressSpace as;
     CHECK(as.Commit(0x40000, 0x1000, fl::mem::Prot::ReadWriteExecute));
@@ -167,7 +167,7 @@ TEST(patch_sce_imports_writes_stub_addresses) {
         fl::nids::NidEntryName e;
         CHECK(fl::nids::ParseNidEntryName(entryName, &e));
         CHECK_EQ(e.libIndex, 1);
-        CHECK_EQ(e.moduleIndex, 0);
+        CHECK_EQ(e.moduleIndex, 1);  // char value == table id (VERIFIED packing)
         uint64_t nv = 0;
         CHECK(fl::nids::NidValueFrom11(e.nid, &nv));
         CHECK_EQ(nv, fl::nids::NidValue("sceBootTestFn"));
@@ -186,7 +186,7 @@ TEST(patch_sce_imports_writes_stub_addresses) {
 
 TEST(patch_sce_imports_records_unresolved_without_stubbing) {
     fl::elf::DynamicInfo info;
-    const std::string entryName = fl::nids::DeriveNid("sceBootTestFn") + "#B#A"  /* lib first */;
+    const std::string entryName = fl::nids::DeriveNid("sceBootTestFn") + "#B#B"  /* lib first; modChar value == table id (VERIFIED packing) */;
     const auto blob = BuildOneImportBlob(entryName, &info, 0x500);
     fl::mem::AddressSpace as;
     CHECK(as.Commit(0x40000, 0x1000, fl::mem::Prot::ReadWriteExecute));
