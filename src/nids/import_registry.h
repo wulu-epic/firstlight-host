@@ -33,6 +33,14 @@ struct ImportKey {
 class Registry {
 public:
     void Register(const ImportKey& key, StubFn fn);
+
+    // Registers any FL_SYSV_ABI function under its real signature. The
+    // storage cast is the only type punning; call sites keep true types.
+    template <typename Fn>
+    void RegisterFn(const ImportKey& key, Fn* fn) {
+        Register(key, reinterpret_cast<StubFn>(fn));
+    }
+
     StubFn Resolve(const ImportKey& key) const;   // nullptr when unknown
     std::vector<ImportKey> Registered() const;    // sorted, for tooling
     size_t Count() const;

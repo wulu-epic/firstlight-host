@@ -320,6 +320,16 @@ shadPS4 `AeroLib`) can extend coverage but are not vendored (ps4libdoc
 ships without a license); a user-supplied database loader can be added
 on the ADR-004 pattern if needed.
 
+## HLE structs (Phase 2, pinned as they land)
+
+- `SceKernelTimeval` (sceKernelGettimeofday): FreeBSD `struct timeval` on
+  amd64 — `int64 tv_sec; int64 tv_usec` (16 bytes). **EXPECTED** —
+  OpenOrbis declares it as `typedef struct timeval`; verify against a
+  caller's field accesses in the target before Phase 2 exit.
+- Kernel error codes: `0x80020000 | POSIX errno` (source: OpenOrbis
+  `orbis/_types/errors.h`, GPL-3.0). Single source of truth:
+  `src/hle/kernel_errors.h` (EINVAL 0x80020016, ETIMEDOUT 0x8002003C).
+
 ## Audio (Phase 4)
 
 ATRAC9 codec (PS4/Vita standard). Open-source decoders exist (Vita homebrew

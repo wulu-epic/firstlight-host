@@ -36,3 +36,18 @@ TEST(registry_lists_registered_sorted) {
     CHECK_EQ(all[1].module, std::string("libB"));
     CHECK_EQ(reg.Count(), 2u);
 }
+
+namespace {
+int32_t FL_SYSV_ABI typedAddOne(uint32_t x) {
+    return static_cast<int32_t>(x) + 1;
+}
+}  // namespace
+
+TEST(registry_registers_typed_stub) {
+    fl::nids::Registry reg;
+    reg.RegisterFn({"m", "l", 7}, &typedAddOne);
+    using Fn = int32_t(FL_SYSV_ABI*)(uint32_t);
+    auto fn = reg.Resolve({"m", "l", 7});
+    CHECK(fn != nullptr);
+    CHECK_EQ(reinterpret_cast<Fn>(fn)(41), 42);
+}
