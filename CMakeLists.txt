@@ -31,6 +31,7 @@ add_library(fl_host STATIC
   src/pkg/ekpfs.cpp
   src/pfs/pfs_image.cpp
   src/pfs/pfs_dirent.cpp
+  src/pfs/pfs_dinode.cpp
   src/crypto/sha256.cpp
   src/crypto/aes_block_bcrypt.cpp
   src/crypto/xts_engine.cpp
@@ -65,6 +66,7 @@ add_executable(fl_tests
   tests/ekpfs_test.cpp
   tests/pfs_image_test.cpp
   tests/pfs_dirent_test.cpp
+  tests/pfs_dinode_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
