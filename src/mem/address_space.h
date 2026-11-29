@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <map>
 #include <span>
+#include <string>
 
 namespace fl::mem {
 
@@ -20,7 +21,7 @@ public:
 
     // Commits [vaddr, vaddr+size) of host memory. Refuses overlaps and
     // zero-size requests. Size is rounded up to page granularity.
-    bool Commit(uint64_t vaddr, uint64_t size, Prot prot);
+    bool Commit(uint64_t vaddr, uint64_t size, Prot prot, std::string* err = nullptr);
 
     // Host pointer for a guest vaddr, or nullptr when unmapped.
     uint8_t* Translate(uint64_t vaddr) const;

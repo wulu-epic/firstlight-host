@@ -66,6 +66,16 @@ TEST(address_space_commits_at_exact_vaddrs) {
     CHECK_EQ(reinterpret_cast<uint64_t>(as.Translate(0x10fff)), 0x10fffu);
 }
 
+TEST(address_space_commits_large_exact_range) {
+    // The real eboot's first LOAD segment is ~14 MB at a low vaddr; the
+    // mapping must land exactly there end to end.
+    fl::mem::AddressSpace as;
+    std::string err;
+    CHECK(as.Commit(0x10000, 0xdab000, fl::mem::Prot::ReadWriteExecute, &err));
+    CHECK_EQ(reinterpret_cast<uint64_t>(as.Translate(0x10000)), 0x10000u);
+    CHECK_EQ(reinterpret_cast<uint64_t>(as.Translate(0xdbafff)), 0xdbafffu);
+}
+
 TEST(address_space_rejects_unmappable_low_addresses) {
     // Below the platform minimum (64KB): mapping must fail honestly, never
     // silently relocate (that would break the guest's absolute addressing).

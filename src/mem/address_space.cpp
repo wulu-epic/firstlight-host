@@ -38,11 +38,20 @@ constexpr uint64_t kGranule = 0x10000;  // Windows allocation granularity
 // adjacent mappings inside one granule).
 std::set<uint64_t> g_reservedGranules;
 
-bool ReserveGranule(uint64_t g) {
+bool ReserveGranule(uint64_t g, std::string* err) {
     if (g_reservedGranules.count(g) != 0) return true;
     void* p = VirtualAlloc(reinterpret_cast<void*>(g), kGranule, MEM_RESERVE, PAGE_NOACCESS);
     if (p == nullptr || reinterpret_cast<uint64_t>(p) != g) {
+        const DWORD e = GetLastError();
         if (p != nullptr) VirtualFree(p, 0, MEM_RELEASE);
+        if (err != nullptr) {
+            char buf[96];
+            std::snprintf(buf, sizeof buf,
+                          "ReserveGranule(0x%llx) VirtualAlloc failed winerr=%lu got=%p",
+                          static_cast<unsigned long long>(g),
+                          static_cast<unsigned long>(e), p);
+            *err = buf;
+        }
         return false;
     }
     g_reservedGranules.insert(g);
@@ -60,25 +69,48 @@ void ReleaseGranules() {
 // Host pages AT the guest vaddr (the guest is non-PIE: its code embeds
 // absolute addresses). Fails honestly when the address is not mappable
 // (e.g. below the platform's minimum address).
-uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot) {
+uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err) {
 #ifdef _WIN32
+    // Windows rule (observed winerr=487): MEM_COMMIT must lie within ONE
+    // reserved region — a commit spanning several granule reservations
+    // fails. Reserve per 64KB granule (adjacent mappings share granules),
+    // then commit the range one granule at a time.
     const DWORD flProtect =
         prot == Prot::ReadWriteExecute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
     for (uint64_t g = vaddr & ~(kGranule - 1); g < vaddr + size; g += kGranule) {
-        if (!ReserveGranule(g)) return nullptr;
+        if (!ReserveGranule(g, err)) return nullptr;
     }
-    void* p = VirtualAlloc(reinterpret_cast<void*>(vaddr), static_cast<SIZE_T>(size),
-                           MEM_COMMIT, flProtect);
-    return (p != nullptr && reinterpret_cast<uint64_t>(p) == vaddr) ? static_cast<uint8_t*>(p)
-                                                                    : nullptr;
+    for (uint64_t g = vaddr & ~(kGranule - 1); g < vaddr + size; g += kGranule) {
+        const uint64_t lo = g > vaddr ? g : vaddr;
+        const uint64_t hi = (g + kGranule) < vaddr + size ? g + kGranule : vaddr + size;
+        void* p = VirtualAlloc(reinterpret_cast<void*>(lo), static_cast<SIZE_T>(hi - lo),
+                               MEM_COMMIT, flProtect);
+        if (p == nullptr || reinterpret_cast<uint64_t>(p) != lo) {
+            const DWORD e = GetLastError();
+            if (p != nullptr) VirtualFree(p, 0, MEM_RELEASE);
+            if (err != nullptr) {
+                char buf[96];
+                std::snprintf(buf, sizeof buf,
+                              "MEM_COMMIT(0x%llx,+0x%llx) failed winerr=%lu got=%p",
+                              static_cast<unsigned long long>(lo),
+                              static_cast<unsigned long long>(hi - lo),
+                              static_cast<unsigned long>(e), p);
+                *err = buf;
+            }
+            return nullptr;
+        }
+    }
+    return reinterpret_cast<uint8_t*>(vaddr);
 #else
     int p = PROT_READ | PROT_WRITE;
     if (prot == Prot::ReadWriteExecute) p |= PROT_EXEC;
     void* p2 = mmap(reinterpret_cast<void*>(vaddr), static_cast<size_t>(size), p,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    return (p2 != MAP_FAILED && reinterpret_cast<uint64_t>(p2) == vaddr)
-               ? static_cast<uint8_t*>(p2)
-               : nullptr;
+    if (p2 == MAP_FAILED || reinterpret_cast<uint64_t>(p2) != vaddr) {
+        if (err != nullptr) *err = "mmap MAP_FIXED_NOREPLACE failed";
+        return nullptr;
+    }
+    return static_cast<uint8_t*>(p2);
 #endif
 }
 
@@ -103,7 +135,7 @@ AddressSpace::~AddressSpace() {
 #endif
 }
 
-bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot) {
+bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot, std::string* err) {
     if (size == 0) return false;
     const uint64_t rounded = RoundUpToPage(size);
     const uint64_t end = vaddr + rounded;
@@ -118,7 +150,7 @@ bool AddressSpace::Commit(uint64_t vaddr, uint64_t size, Prot prot) {
         if (prev->second.vaddr + prev->second.size > vaddr) return false;
     }
 
-    uint8_t* host = AllocHostAt(vaddr, rounded, prot);
+    uint8_t* host = AllocHostAt(vaddr, rounded, prot, err);
     if (host == nullptr) return false;
     mappings_[vaddr] = Mapping{vaddr, rounded, host, prot};
     total_ += rounded;
