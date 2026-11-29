@@ -5,6 +5,7 @@
 #include "base/sysv.h"
 #include "hle/guest_sync.h"
 #include "hle/kernel_errors.h"
+#include "loader/tls_template.h"
 #include "nids/nid_derive.h"
 
 namespace fl::hle {
@@ -67,7 +68,13 @@ uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout* attr, En
     if (name != nullptr) t->name = name;
     RegisterThread(t);
     const bool detached = attr != nullptr && attr->detachState == 1;
-    t->Start(fn, arg, detached);
+    // The spawned thread must establish its own TLS block before the first
+    // guest instruction (the game's workers read fs:[N]; evidence: the
+    // work-dispatch crash with fsbase=0 on a worker).
+    fl::loader::SpawnedEntry entry = fn;
+    void* entryArg = arg;
+    fl::loader::MakeTlsEntry(fn, arg, &entry, &entryArg);
+    t->Start(entry, entryArg, detached);
     *out = reinterpret_cast<uint64_t>(t);
     return 0;
 }

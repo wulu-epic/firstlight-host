@@ -33,6 +33,7 @@ add_library(fl_host STATIC
   src/loader/process_image.cpp
   src/loader/bootstrap.cpp
   src/loader/self_bringup.cpp
+  src/loader/tls_template.cpp
   src/loader/sce_relocs.cpp
   src/hle/libkernel_time.cpp
   src/hle/libkernel_sync.cpp
@@ -116,6 +117,7 @@ add_executable(fl_tests
   tests/mspace_test.cpp
   tests/libc_math_test.cpp
   tests/host_tp_test.cpp
+  tests/tls_template_test.cpp
   tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
   tests/nid_derive_test.cpp

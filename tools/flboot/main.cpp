@@ -43,6 +43,7 @@
 #include "host/tp.h"
 #include "loader/bootstrap.h"
 #include "loader/self_bringup.h"
+#include "loader/tls_template.h"
 #include "mem/address_space.h"
 #include "nids/import_registry.h"
 #include "nids/nid_db.h"
@@ -176,6 +177,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "flboot: TLS: %s\n", err.c_str());
         return 1;
     }
+    fl::loader::SetTlsTemplate(templateBytes, tlsMem, tlsAlign);
     g_tlsTcb = reinterpret_cast<uint64_t>(tls.tcbHost);
     fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb);  // after the TCB exists
     if (!fl::host::SetThreadPointer(tls.tcbHost)) {
