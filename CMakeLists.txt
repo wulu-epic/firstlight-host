@@ -31,6 +31,7 @@ add_library(fl_host STATIC
   src/nids/worklist.cpp
   src/loader/process_image.cpp
   src/loader/bootstrap.cpp
+  src/loader/self_bringup.cpp
   src/hle/libkernel_time.cpp
   src/host/tp.cpp
   src/pkg/blob_source.cpp
@@ -78,6 +79,7 @@ add_executable(fl_tests
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
   tests/bootstrap_test.cpp
+  tests/self_bringup_test.cpp
   tests/hle_stub_framework_test.cpp
   tests/pkg_file_test.cpp
   tests/param_sfo_test.cpp
