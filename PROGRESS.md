@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 17 — boot surface cleared; frontier = job-dispatch wake path)
+· **Last updated:** 2026-11-29 (session 18 — stall fully decoded: task-queue producers never enqueue; GNM-submit gate identified)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -63,14 +63,16 @@ VideoOut color family) + sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. JOB-DISPATCH WAKE PATH (the current stall): the drain poll (guest
-   0x388330) waits for jobs to complete while 3 workers stay parked on
-   CondWait. Trace who should wake them: the kick dispatcher (0x38bec0)
-   job-type jump table -> which sync primitive posts -> which of our
-   stubs must signal. Method: return-address probes in the wait/signal
-   stub family (session-17 proven), then pin the queue/post ABI from
-   call sites. Suspects: a cond-signal variant that never fires, or
-   jobs queued through a path our stubs accept but drop.
+1. PRODUCER SIDE (the decoded stall): find who fills the workload list
+   the drain poll waits on ([rbx+0x48], fn at 0x386000 / poll caller
+   0x386f59) and why the task-queue enqueue+broadcast family
+   (0x29f575 cluster) never runs. Then either make the producers run
+   (a stub returning wrong state is the prime suspect) or complete the
+   GNM path: the poll's wake is sceGnmSubmitDone gated on
+   [r15+0x90]==1 ("submits in flight") — pin that gate's setter and
+   the submit call shapes from these exact call sites (ADR-006), then
+   ADR-015 completion stubs. Method: targeted probes + veneer-inclusive
+   call maps (session-18 rules).
 2. Present path / first pixels: once jobs run, the flip-status poll
    (0x2379c0) becomes the next gate — wire VideoOut flip completion +
    a Vulkan clear/blit (Phase 3 minimal, shadPS4-derived ADR-001), or
@@ -82,6 +84,42 @@ VideoOut color family) + sscanf/Json2.
    dialogs, color family) as the game demands them.
 
 ## Recent Log
+- **2026-11-29 (session 18 — wake-path investigation, no code, pure
+  evidence):** THE STALL IS FULLY DECODED. Runtime truth (probes):
+  CondBroadcast/SignalSema/TriggerUserEvent are NEVER called (0 in
+  every run) — the wake never happens at all; 5 workers park on ONE
+  cond (guest 0x1F51170/mutex 0x1F51168). Park site pinned by a
+  live-stack slot scan from inside the wrapped stub (sp[21]=0x2AFD58 =
+  call 0x29fd53 + load bias): `task_take` (0x29fcd0) waits while the
+  task-queue head (state+0x280) is empty; shutdown flag at +0x260.
+  `task_pool_shutdown` (0x29f510) = set flag + CondBroadcast (0x29f575)
+  + 1kHz wait for worker exit bits (+0x70 bit2) + join/destroy — never
+  ran (its broadcast would have been probed). The drain poll (0x388330,
+  second 1kHz loop) waits on [rbx+0x48] (a workload list the kick never
+  drains) while kicking the dispatcher 0x38bec0 (entry states 0-4:
+  find-by-hash 0x38b6c0 / remove+free 0x3863c0 / free 0x69dce0 /
+  range-register 0x62770; tail decrements entry refcounts + zeroes the
+  entry count). The poll's conditional wake = **sceGnmSubmitDone**
+  (veneer 0x71d710 -> thunk 0xa6a8c0 -> slot 0xe97fb8), gated on
+  [r15+0x90]==1 ('submits in flight') — never reached. The surrounding
+  veneers = the GNM submit family (AreSubmitsAllowed,
+  RequestFlipAndSubmitDone(+ForWorkload), SetGsRingSizes, tess ring,
+  MipStats, TriggerCapture, Razor). The job module also holds the
+  libSceVideodec splash pipeline (park loops 0x2f7b61/0x2f7dc5;
+  CreateDecoder/Decode/Flush/QueryResourceInfo/Reset sites) +
+  sceSysmoduleLoadModule — never started (0 traps).
+  EVIDENCE-METHOD findings: (1) `jmp thunk` VENEERS hide imports from
+  direct call-thunk scans — the GNM submit family was invisible until
+  the veneer decode; import maps must include E8->(jmp thunk).
+  (2) watchdog stack reads beyond ~512B perturb the boot (2KB reads
+  produced a 0xC00000FD crash in ucrtbased with fsbase=0 at ~12s; 64
+  slots clean — 1 run each, suggestive). Kept 64 slots.
+  FRONTIER: the producer side — who fills the drain list (+0x48) and
+  why the task-queue enqueue+broadcast (0x29f575 family) never runs;
+  candidates: the workload-driver fn at 0x386000 (poll caller
+  0x386f59) and the GNM submit-in-flight gate [r15+0x90].
+  Commits: none (analysis-only; probes reverted). 269 tests verified
+  green before wrap.
 - **2026-11-29 (session 17):** The 9-import boot surface CLEARED and the
   boot's next stall root-caused at the machine level. Evidence pass (all
   call-site-pinned per the established method): attr-first shapes, the
