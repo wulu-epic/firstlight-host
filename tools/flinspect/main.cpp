@@ -123,7 +123,7 @@ void ReportSelf(const fl::elf::SelfImage& self) {
 // equals the owning PHDR index.
 void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& data,
                        const fl::elf::SelfImage& self, const std::string& worklistPath,
-                       uint64_t slotFilter) {
+                       uint64_t slotFilter, const std::string& findNid11) {
     const fl::elf::Phdr* pDyn = nullptr;
     const fl::elf::Phdr* pDl = nullptr;
     for (const auto& p : img.phdrs) {
@@ -202,6 +202,21 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
         }
         return "?";
     };
+    if (!findNid11.empty()) {
+        size_t hits = 0;
+        for (const auto& r : recs) {
+            fl::nids::NidEntryName e;
+            if (!fl::nids::ParseNidEntryName(r.name, &e) || e.nid != findNid11) continue;
+            ++hits;
+            std::printf("nid %s: slot 0x%04llx  %s  lib=%s mod=%s bind=%u\n", e.nid.c_str(),
+                        static_cast<unsigned long long>(r.relOffset), r.name.c_str(),
+                        nameById(info.importLibs, e.libIndex).c_str(),
+                        nameById(info.neededModules, e.moduleIndex).c_str(),
+                        static_cast<unsigned>(r.bind));
+        }
+        if (hits == 0) std::printf("nid %s: no import record\n", findNid11.c_str());
+        return;
+    }
     if (slotFilter != 0) {
         const fl::elf::ImportRecord* r = fl::elf::FindImportBySlot(recs, slotFilter);
         if (r == nullptr) {
@@ -290,19 +305,24 @@ void Report(const fl::elf::Image& img, bool showImports) {
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::printf("flinspect %s — First Light Host inspection tool\n", fl::version());
-        std::printf("usage: flinspect <path> [--imports] [--slot <hex>] [--worklist <out.json>]\n");
+        std::printf("usage: flinspect <path> [--imports] [--slot <hex>] [--find <nid11>] "
+                    "[--worklist <out.json>]\n");
         return 1;
     }
     std::string path;
     bool showImports = false;
     std::string worklistPath;
     uint64_t slotFilter = 0;
+    std::string findNid11;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--imports") {
             showImports = true;
         } else if (a == "--slot" && i + 1 < argc) {
             slotFilter = std::strtoull(argv[++i], nullptr, 0);
+            showImports = true;
+        } else if (a == "--find" && i + 1 < argc) {
+            findNid11 = argv[++i];
             showImports = true;
         } else if (a == "--worklist" && i + 1 < argc) {
             worklistPath = argv[++i];
@@ -348,7 +368,7 @@ int main(int argc, char** argv) {
         }
         Report(img, false);
         if (showImports || !worklistPath.empty())
-            ReportSelfImports(img, data, self, worklistPath, slotFilter);
+            ReportSelfImports(img, data, self, worklistPath, slotFilter, findNid11);
         return 0;
     }
 
