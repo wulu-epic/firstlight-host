@@ -268,11 +268,13 @@ Structures per shadPS4 GPL (ADR-001) `src/core/loader/elf.h` +
   GLOBAL(1)/WEAK(2) is an import; its name is `dynstr + st_name`.
   LOCAL-bound and RELATIVE/DTPMOD64 relocations are internal.
   Real eboot: **950 import records** (500 PLT JUMP_SLOT + GLOB_DAT/64).
-- Stored symbol names have the form `"<11-char base64 NID>#<c1>#<c2>"`
-  (e.g. `"Ou3iL1abvng#g#T"`). 31 distinct `#c1#c2` suffixes over 512
-  symbols, mostly consecutive-letter pairs (`M#N`, `K#L`, `h#h`).
-  Suffix semantics are **UNVERIFIED** (version-range is an EXPECTED
-  hypothesis only).
+- Stored symbol names have the form `"<11-char NID>#<libChar>#<modChar>"`
+  (e.g. `"Ou3iL1abvng#g#T"`, 15 chars + NUL = the 0x10-byte NID table
+  entries). The two chars are **library and module indexes** into the
+  DT_SCE_IMPORT_LIB / DT_SCE_NEEDED_MODULE lists (libraries from 0,
+  modules from 1), encoded with the same alphabet as NID strings,
+  `A` = 0. VERIFIED against the OpenOrbis wiki worked example
+  (`1jfXLRVzisc#A#B` = sceKernelUsleep, libkernel: lib A=0, mod B=1).
 - DT_NEEDED (33, classic offsets) and the low 32 bits of
   DT_SCE_NEEDED_MODULE (33) / DT_SCE_IMPORT_LIB (34) values index the
   same dynstr: `.prx` module names and short names such as
@@ -283,18 +285,30 @@ Implementations: `src/elf/dynlib_import.{h,cpp}` (ParseDynamic,
 CollectImports). CLI: `flinspect <eboot.bin> --imports` decodes this off a
 real SELF (segment-table mapping included).
 
-## NIDs (encoding VERIFIED, derivation UNKNOWN)
+## NIDs (VERIFIED)
 
-NID display strings are the 11-char base64 strings above (custom alphabet
-`A-Za-z0-9+-`, decoded 66 bits; community convention truncates to 64).
-**Name → NID derivation is UNKNOWN** (night session 5 negative result): no
-truncation/endianness of SHA-1/SHA-256/MD5/SHA-512 of any common name form
-(bare, `_`-prefixed, `sce`-prefixed, `sceKernelX` CamelCase, nul-suffixed)
-matches the known community pairs. Community tooling resolves NID → name
-via curated databases (e.g. openOrbis/ps4libdoc, shadPS4 `AeroLib`), not an
-algorithm; naming the worklist requires such a database. Do not treat any
-derivation formula as authoritative until a trusted (name, NID) pair proves
-it.
+NID display strings are 11 chars over the alphabet
+`ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-`
+(base64 std with `/` rendered as `-`, trailing `=` stripped; 66 encoded
+bits, low 2 of the last char unused).
+
+**Derivation (name → NID), VERIFIED** (`src/nids/nid_derive.cpp`):
+
+```
+sha1  = SHA1(name_bytes || 518D64A635DED8C1E6B039B1C3E55230)  // 16-byte suffix key
+bytes = byte_swap_u64(sha1[0:8])
+nid   = base64_std(bytes), '=' stripped, '/' -> '-'
+```
+
+Source: OpenOrbis `create-fself` (GPL-3.0) `pkg/oelf/OELFGenDynlibData.go`
+(`nidSuffixKey`, `calculateNID`) + the OpenOrbis-PS4-Toolchain wiki
+"PS4 ELF Specification - Dynlib Data"; verified against the wiki's seven
+worked name→NID pairs (tests/nid_derive_test.cpp) and against derived
+pairs (e.g. `sceKernelOpen` → `1G3lF1Gg1k8`). The suffix key is shared
+platform configuration, not a retail secret (ADR-007 precedent).
+
+NID → *name* is not invertible; community tooling resolves names via
+curated databases (e.g. OpenOrbis/ps4libdoc, shadPS4 `AeroLib`).
 
 ## Audio (Phase 4)
 

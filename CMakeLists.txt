@@ -25,6 +25,7 @@ add_library(fl_host STATIC
   src/elf/container_id.cpp
   src/mem/address_space.cpp
   src/nids/import_registry.cpp
+  src/nids/nid_derive.cpp
   src/nids/worklist.cpp
   src/loader/process_image.cpp
   src/pkg/blob_source.cpp
@@ -41,6 +42,7 @@ add_library(fl_host STATIC
   src/pfs/pfs_extract.cpp
   third_party/puff/puff.c
   src/crypto/sha256.cpp
+  src/crypto/sha1.cpp
   src/crypto/aes_block_bcrypt.cpp
   src/crypto/xts_engine.cpp
   src/crypto/rsa_private.cpp
@@ -65,12 +67,14 @@ add_executable(fl_tests
   tests/container_id_test.cpp
   tests/address_space_test.cpp
   tests/import_registry_test.cpp
+  tests/nid_derive_test.cpp
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
   tests/hle_stub_framework_test.cpp
   tests/pkg_file_test.cpp
   tests/param_sfo_test.cpp
   tests/sha256_test.cpp
+  tests/sha1_test.cpp
   tests/hmac_sha256_test.cpp
   tests/aes_xts_test.cpp
   tests/rsa_private_test.cpp
