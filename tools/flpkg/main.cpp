@@ -5,6 +5,7 @@
 //   flpkg extract <pkg> <outdir>  extract unencrypted entries (PFS/encrypted
 //                                 content lands with the Phase 2 decryptor)
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,8 @@ int CmdExtract(const fl::pkg::BlobSource& src, const std::string& outdir) {
             return 1;
         }
         const std::string outPath = outdir + "/" + name;
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(outPath).parent_path(), ec);
         std::FILE* f = std::fopen(outPath.c_str(), "wb");
         if (f == nullptr) {
             std::fprintf(stderr, "error: cannot write %s (missing directory?)\n", outPath.c_str());

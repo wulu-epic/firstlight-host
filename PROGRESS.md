@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (Phase 1 complete — session 1)
+· **Last updated:** 2026-11-29 (session 2 — dump arrived, PKG layer done)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -21,7 +21,9 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 7 | Loader bring-up (load→resolve→execute) | ✅ Done | Executes generated x86-64 fixture in-process |
 | 8 | `flinspect` CLI (identify/inspect) | ✅ Done | Container sniffing + ELF report |
 | 9 | HLE stub framework seed | ✅ Done | `FL_STUB` macro + registration; no libs yet |
-| 10 | Real dump fingerprinting + version pin | ⛔ Blocked | **Needs: user's dump in `dump/`** |
+| 10 | Real dump fingerprinting + version pin | ✅ Done | **CUSA00575 base + v1.04 update pinned** (SHA-256 in docs/formats.md) |
+| 10a | PKG parsing (header/entries/names) + param.sfo | ✅ Done | `flpkg list/sfo/extract`; layout verified vs both pkgs |
+| 10b | PFS decryption + full extraction (eboot.bin) | 🚧 In progress | recipe documented in docs/formats.md; crypto layer next |
 | 11 | Orbis HLE: libkernel, FS/PFS, saves | 📋 Phase 2 | Worklist from real dump drives it |
 | 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001 |
 | 13 | GCN → SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
@@ -33,25 +35,37 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 1 — Loader + stub runtime scaffold: ✅ COMPLETE** (2026-11-29).
-All 7 tasks from `docs/plans/2026-11-29-first-light-phase1-scaffold.md` done:
-33 unit tests + 3 CLI tests, green on both MSVC (`build.bat`) and clang-cl
-(`build-clang.bat`). The loader executes generated x86-64 code in-process
-through the full load→resolve→run path — the core "native, not emulation"
-claim is now proven by test.
+**Phase 2 kickoff — extraction pipeline.** Dump present and pinned. PKG
+layer complete (TDD, 40+ unit tests green on MSVC + clang-cl). In flight:
+PFS decryptor (EKPFS via fake mount-image key → HMAC key derivation →
+AES-XTS) → extract eboot.bin → real Orbis import worklist → Phase 2 HLE.
 
 ## Next Actions (in order)
 
-1. `[needs user]` Drop dump in `dump/` (base + latest update pkg, .iso, or
-   folder dump — see `dump/README.md`).
-2. `flinspect dump/<file>` → container identify + fingerprint → pin version
-   in `docs/formats.md` and record hashes.
-3. `flinspect <eboot.bin> --imports` → real worklist → commit under
-   `docs/worklists/`.
-4. Write Phase 2 plan (HLE: libkernel, FS/PFS, saves, video out, pad) driven
-   by that worklist. Use clang-cl toolchain (`build-clang.bat`) from here on.
+1. PFS decryptor in `flpkg` (recipe in docs/formats.md): RSA image-key
+   decrypt (fake mount-image key, public in fpkg tooling), HMAC-SHA256 key
+   derivation from seed at image+0x370, AES-XTS from block 2, PFSC v2
+   inflate → inner PFS → eboot.bin.
+2. `flinspect <extracted eboot.bin>` → container + segments + sections →
+   record real Orbis import encoding in docs/formats.md (VERIFIED).
+3. Orbis import decoder → `docs/worklists/CUSA00575-v1.04.json` (the master
+   HLE task list).
+4. Write Phase 2 HLE plan from that worklist (clang-cl toolchain).
 
 ## Recent Log
+
+- **2026-11-29 (session 2):** User delivered both pkgs (CUSA00575 USA base
+  9.3 GB + update v1.04 2.5 GB). flinspect learned 64-bit file offsets +
+  windowed reads (9.3 GB files). Reverse-engineered and VERIFIED the PKG
+  layout against both files (big-endian header, 0x20 file entries, name
+  table = NUL+cstrings with byte-offset names, param.sfo id 0x1000,
+  image key id 0x0020 key-index-3). Built flpkg (blob-source abstraction:
+  range reads for 10 GB files, in-memory for tests) + param.sfo reader +
+  synthetic PKG fixture generator. Decoded real metadata: TITLE=inFAMOUS
+  First Light™, TITLE_ID=CUSA00575, APP_VER=01.04. Located game data:
+  outer PFS image at body_offset+body_size in both pkgs (superblock
+  unencrypted, seed at +0x370). SHA-256 pin recorded. TDD caught 3 bugs
+  (dangling table pointer, SFO key_off semantics, generator miscount).
 
 - **2026-11-29 (session 1):** Project founded. Design spec + Phase 1 plan
   written and approved by user. Decisions: GPL (ADR-001), Windows-first,
