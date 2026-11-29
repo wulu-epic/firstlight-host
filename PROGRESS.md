@@ -65,6 +65,25 @@ mapping), and sscanf/Json2.
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 13):** the mutexattr assert resolved end-to-end and
+  the boot advanced into thread spawn. Chain: `flinspect --slot` (new;
+  `elf::FindImportBySlot`, tested) resolved the asserted call's GOT slots to
+  unnamed libScePosix NIDs, and the VERIFIED NID derivation matched the
+  assert-named functions exactly (SHA1(name||suffix)): `dQHWEsJtoE4` =
+  pthread_mutexattr_init, `mDmgMOGVUqg` = pthread_mutexattr_settype — names
+  as FACTS. Implemented (+tests) and the game's Havok assert passes.
+  Then: (a) crash-filter self-fault fixed (the TP-heal dereferenced a NULL
+  Rip from a call-through-null and masked the real crash with a nested
+  fault — now all rip-derefs are guarded); (b) per-thread TLS blocks
+  (`loader/tls_template`: BuildThreadTls with layout parity pinned to
+  BuildTlsBlock, MakeTlsEntry wired through scePthreadCreate) — workers
+  ran with fsbase=0 (FACT from crash evidence). Commits `55dbc10`,
+  `7c86661`. OPEN (next): the work-dispatch crash = the game spawns a
+  worker whose work function slot is NULL — the spawn-site disassembly
+  pins the object {threadHandle, workFn, workArg, name} and workFn is an
+  ARGUMENT to the spawn function; trace one level up to see who passes
+  null (hypotheses: stale table read vs. stub-returned null vs. game race).
+
 - **2026-11-29 (session 12):** AGENTS.md compliance audit + wake-up
   protocol fix: the catch-up reading list now includes the smart-debugging
   skill as a mandatory every-wake-up read (continuation turns had skipped
