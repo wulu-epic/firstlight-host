@@ -482,3 +482,12 @@ commit hashes and test names are the right currency.
 | 2026-11-29 | Candidate "ownership-lifetime checklist for crash hypotheses" evaluated and NOT adopted. | Failed the Revision-log bar: no real investigation outcome was changed by it (the use-after-move it would target was caught by ordinary inspection of the failing frame); recording the rejection here per procedure. | session 5-6 |
 | 2026-11-29 | Value-less errors cost instrumented builds: raise-site errors must carry observed values (addresses, OS error codes, translations). | The bare "import slot write failed" / "cannot map LOAD segment" strings forced instrument-build-rebuild cycles to discover winerr=487 and the exact failing slot (0xe972a8); adding the observed values made every subsequent failure single-trip. Same class as the `0x10000 >> 48` miss; §7.4 extended in practice. | session 7 |
 | 2026-11-29 | The test that fails can be measuring the wrong range: suspect the assertion's own arithmetic before the code under test. | The 14MB mapping test asserted Translate(0xdc0fff) while the commit provably ended at 0xdbb000; the failure masqueraded as a mapping bug and was test arithmetic (§6 fixture-suspect principle applied to assertions). | session 7 |
+- 2026-11-29 (session 8): a `movaps` store to a stack local #GP'ing is a stack ALIGNMENT
+  contract violation upstream — the crashing spill is the messenger; the misaligned CALLER
+  is the culprit. (The first real-eboot smoke died inside a `std::string` ctor with an
+  "address -1" read; disassembly at the exact faulting rip showed `movaps %xmm0, -0x40(%rbp)`
+  — the value-less-register theory was wrong, the instruction class was the evidence.
+  Root cause: the guest entry rsp was 8 off the ABI, so EVERY game->HLE call arrived
+  misaligned.) Verdict: `movaps`-to-stack fault => audit the entry/call alignment contract
+  before suspecting the data. Verified by a dedicated entry-alignment regression + the
+  smoke advancing past the fault.
