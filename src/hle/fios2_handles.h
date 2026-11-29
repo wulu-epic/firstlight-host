@@ -1,0 +1,37 @@
+#pragma once
+// The file-handle (FH) family and the completed-op layer of libSceFios2.
+// Host files behind 32-bit handles; async submits complete synchronously
+// and return completed op records (the game fetches results via
+// sceFiosOpGetActualCount and waits via sceFiosOpWait).
+#include <cstdint>
+
+#include "hle/fios2_types.h"
+
+namespace fl::hle {
+
+// Synchronous family (attr-first ABI). Returns 0 / bytes / offset on
+// success, negative Fios2 error otherwise.
+int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
+                        const void* params);
+int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size);
+int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t size);
+int64_t Fios2FHSeek(const void* attr, Fios2Fh fh, int64_t offset, int32_t whence);
+int64_t Fios2FHTell(const void* attr, Fios2Fh fh);
+int64_t Fios2FHGetSize(const void* attr, Fios2Fh fh);
+int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh);
+
+// Async submits run synchronously and return a completed op handle.
+Fios2Op Fios2SubmitOpen(const void* attr, Fios2Fh* outFh, const char* path,
+                        const void* params);
+Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh);
+
+// Op layer over completed records.
+int32_t Fios2OpWait(const void* attr, Fios2Op op, uint64_t timeout);
+int32_t Fios2OpDelete(Fios2Op op);
+int64_t Fios2OpGetActualCount(Fios2Op op);
+int32_t Fios2OpCancel(Fios2Op op);
+
+// Drops all handle/op state (test hook, see fios2_core.h).
+void Fios2HandlesReset();
+
+}  // namespace fl::hle

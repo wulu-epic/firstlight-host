@@ -38,6 +38,10 @@
 #include "hle/libpad.h"
 #include "hle/libposix.h"
 #include "hle/libvideo_out.h"
+#include "hle/libfios2.h"
+#include "hle/libc_ctype.h"
+#include "hle/fios2_core.h"
+#include "hle/fios2_mount.h"
 #include "hle/service_error_stubs.h"
 #include "crash_diag.h"
 #include "host/tp.h"
@@ -68,6 +72,8 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibkernelMemory(reg);
     fl::hle::InstallLibkernelPthread(reg);
     fl::hle::InstallLibposix(reg);
+    fl::hle::InstallLibFios2(reg);
+    fl::hle::InstallLibcCtype(reg);
     fl::hle::InstallLibcString(reg);
     fl::hle::InstallLibcStdio(reg);
     fl::hle::InstallLibcMspace(reg);
@@ -88,11 +94,32 @@ int main(int argc, char** argv) {
     // the tail is lost on process death — cost an instrumented round).
     setvbuf(stderr, nullptr, _IONBF, 0);
     if (argc < 2) {
-        std::fprintf(stderr, "usage: flboot <path-to-eboot.bin> [--max-traps N]\n");
+        std::fprintf(stderr,
+                     "usage: flboot <path-to-eboot.bin> [--max-traps N] "
+                     "[--game-root <updateDir;baseDir>]\n");
         return 2;
     }
+    std::string gameRoot;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--max-traps") g_trapBudget = std::strtoull(argv[i + 1], nullptr, 10);
+        if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
+    }
+    if (!gameRoot.empty()) {
+        // ';'-separated layers, highest priority first (update over base).
+        fl::hle::Fios2Mount mount;
+        size_t pos = 0;
+        while (pos <= gameRoot.size()) {
+            const size_t next = gameRoot.find(';', pos);
+            const std::string layer = gameRoot.substr(
+                pos, next == std::string::npos ? next : next - pos);
+            if (!layer.empty() && !mount.AddLayer(layer)) {
+                std::fprintf(stderr, "game-root layer not a directory: %s\n", layer.c_str());
+                return 2;
+            }
+            if (next == std::string::npos) break;
+            pos = next + 1;
+        }
+        fl::hle::Fios2SetMount(mount);
     }
     std::ifstream f(argv[1], std::ios::binary);
     if (!f) { std::fprintf(stderr, "cannot open %s\n", argv[1]); return 2; }

@@ -1,0 +1,82 @@
+// Tests for hle/fios2_core.h — context init/terminate and the time family.
+// Time units are host-internal and only need mutual consistency (deadlines
+// are computed as now + interval); pinned here.
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "hle/fios2_core.h"
+#include "hle/fios2_handles.h"
+#include "test_harness.h"
+#include "base/sysv.h"
+
+namespace {
+
+TEST(fios2_time_units_are_consistent) {
+    // Interval conversions must be monotonic and match the clock unit so
+    // that now + interval is meaningful (the game builds deadlines exactly
+    // this way at the observed call sites).
+    CHECK(fl::hle::Fios2TimeIntervalFromNs(0) == 0);
+    CHECK(fl::hle::Fios2TimeIntervalFromNs(1'000'000'000ull) >
+          fl::hle::Fios2TimeIntervalFromNs(200'000ull));
+    const uint64_t now1 = fl::hle::Fios2TimeGetCurrent();
+    const uint64_t now2 = fl::hle::Fios2TimeGetCurrent();
+    CHECK(now2 >= now1);  // monotonic
+    const uint64_t oneMs = fl::hle::Fios2TimeIntervalFromNs(1'000'000ull);
+    CHECK(oneMs > 0);
+}
+
+TEST(fios2_context_init_terminate_lifecycle) {
+    CHECK(fl::hle::Fios2IsInitialized() == false);
+    CHECK_EQ(fl::hle::Fios2Init(nullptr), 0);
+    CHECK(fl::hle::Fios2IsInitialized() == true);
+    // Double init is rejected the way the real runtime rejects it.
+    CHECK(fl::hle::Fios2Init(nullptr) != 0);
+    fl::hle::Fios2Terminate();
+    CHECK(fl::hle::Fios2IsInitialized() == false);
+    fl::hle::Fios2Terminate();  // idempotent
+}
+
+TEST(fios2_handle_family_roundtrips_a_file) {
+    fl::hle::Fios2ResetForTest();
+    fl::hle::Fios2Mount mount;  // empty mount: relative paths resolve to CWD-less fail
+    // Mount the temp dir the test writes.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "fios2_core_test";
+    fs::create_directories(dir / "art");
+    {
+        std::ofstream f(dir / "art" / "x.bin", std::ios::binary);
+        f << "hello world";
+    }
+    CHECK(mount.AddLayer(dir.string()));
+    fl::hle::Fios2SetMount(mount);
+    CHECK_EQ(fl::hle::Fios2Init(nullptr), 0);
+
+    // Synchronous handle API (attr-first ABI, pinned by call-site disasm).
+    // SceFiosFH is 32-bit wide (pinned: the game loads it with a DWORD
+    // read at its FHReadSync call site) � never write past 4 guest bytes.
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
+    CHECK(fh != 0);
+    char buf[16] = {};
+    const int32_t got = fl::hle::Fios2FHReadSync(nullptr, fh, buf, 5);
+    CHECK_EQ(got, 5);
+    CHECK(std::string(buf, 5) == "hello");
+    const int64_t off = fl::hle::Fios2FHSeek(nullptr, fh, 6, 0);  // SEEK_SET
+    CHECK_EQ(off, (int64_t)6);
+    const int64_t sz = fl::hle::Fios2FHGetSize(nullptr, fh);
+    CHECK_EQ(sz, (int64_t)11);
+    CHECK_EQ(fl::hle::Fios2FHCloseSync(nullptr, fh), 0);
+    // Missing file fails with an error return, never fake success.
+    uint32_t fh2 = 0;
+    CHECK(fl::hle::Fios2FHOpenSync(nullptr, &fh2, "art/none.bin", nullptr) != 0);
+    CHECK_EQ(fh2, (uint32_t)0);
+    // Bad handle is rejected, not crashed on.
+    CHECK(fl::hle::Fios2FHReadSync(nullptr, fh, buf, 4) != 0);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+}  // namespace

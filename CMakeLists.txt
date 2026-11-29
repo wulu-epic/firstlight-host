@@ -59,6 +59,11 @@ add_library(fl_host STATIC
   src/hle/libvideo_out.cpp
   src/hle/video_out_state.cpp
   src/hle/libposix.cpp
+  src/hle/fios2_mount.cpp
+  src/hle/fios2_core.cpp
+  src/hle/fios2_handles.cpp
+  src/hle/libfios2.cpp
+  src/hle/libc_ctype.cpp
   src/mem/direct_memory.cpp
   src/hle/sync_objects.cpp
   src/hle/equeue.cpp
@@ -146,6 +151,9 @@ add_executable(fl_tests
   tests/pfs_volume_test.cpp
   tests/pfs_walk_test.cpp
   tests/pfs_extract_test.cpp
+  tests/fios2_mount_test.cpp
+  tests/fios2_core_test.cpp
+  tests/libc_ctype_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
