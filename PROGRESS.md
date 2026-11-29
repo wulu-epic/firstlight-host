@@ -36,24 +36,35 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 kickoff COMPLETE.** The master HLE task list exists:
-`docs/worklists/CUSA00575-v1.04.json` — 510 unique imports (472 named),
-sized per library (libc 99, libSceGnmDriver 85, libkernel 58,
-libSceFios2 41, …). NID derivation is VERIFIED (OpenOrbis algorithm),
-imports are decoded, named, and attributed (library/module IDs from the
-DT tag packing). 147 tests, both toolchains green.
+**Phase 2 (HLE core) IN PROGRESS.** Plan:
+`docs/plans/2026-11-29-first-light-phase2-hle.md` (worklist-driven,
+P2.1–P2.9). P2.1 done: typed FL_SYSV_ABI registration + the libkernel
+time tranche (usleep/gettimeofday/TscFrequency/IsNeoMode) with
+worklist-cross-checked NID keys. Worklist now 483/510 named (POSIX
+supplement). 155 tests, both toolchains green.
 
 ## Next Actions (in order)
 
-1. Write the Phase 2 HLE plan from the worklist (libkernel, FS/PFS,
-   saves, video out, pad; clang-cl toolchain) — the worklist is sized.
-2. Optional: `gen_nid_names.py` extra-names input (user-supplied
-   ps4libdoc `known_names.txt`, ADR-004 pattern) to name the 38
-   remaining unnamed NIDs.
-3. Runtime import plumbing (Loader → ImportRegistry → Worklist) once
-   Phase 2 stubs start landing.
+1. P2.2 process bootstrap: stack/TLS/procparam → entry invocation of the
+   real eboot (first real-code milestone; synthetic fixture first).
+2. P2.3 libkernel sync + equeue (semas, event flags, user events).
+3. P2.4 threads (scePthread* + libScePosix pthreads, `__error` errno
+   slot).
 
 ## Recent Log
+
+- **2026-11-29 (session 7):** POSIX name supplement (11 names verified
+  by derivation — pthread_mutex_*, clock_gettime, gettimeofday, __error):
+  worklist 483/510 named (94.7%). Phase 2 HLE plan written
+  (docs/plans/, worklist-driven, stub-policy triage, P2.1–P2.9). P2.1
+  implemented TDD: Registry::RegisterFn typed FL_SYSV_ABI registration;
+  libkernel_time (sceKernelUsleep, sceKernelGettimeofday,
+  sceKernelGetTscFrequency, sceKernelIsNeoMode); kernel error constants
+  (OpenOrbis errors.h). Tests cross-check DeriveNid/NidValue against the
+  pinned worklist keys (derivation x worklist consistency). Note:
+  SceKernelTimeval layout recorded EXPECTED (FreeBSD timeval) pending
+  caller-disasm verification. 155 tests, MSVC + clang-cl green.
+  Commits ff280a4, 34d3a35, 8fffb60.
 
 - **2026-11-29 (session 6, night continued):** NID derivation CRACKED
   (supersedes session 5's UNKNOWN): `base64(swap64(SHA1(name ||
