@@ -223,15 +223,78 @@ FIRSTLIGHTSHIP00.
   @vaddr 0x20000 exercises memSize>fileSize zero-fill.
 - Import records (fixture contract, 40 bytes each):
   `{ uint64 nid; char module[16]; char library[16] }` in section `.flimports`;
-  matching 8-byte slots in `.flgot` (order = record order). The REAL Orbis
-  import mechanism (NID encoding in .dynsym etc.) gets recorded here from the
-  first real `eboot.bin` — that inspection is the Phase 2 kickoff.
+  matching 8-byte slots in `.flgot` (order = record order). The real Orbis
+  import mechanism was decoded for the target on night session 5 — see the
+  next section (VERIFIED).
 
-## NIDs (Expected)
+## Imports (SCE_DYNLIBDATA) — VERIFIED on the CUSA00575 v1.04 eboot
 
-Orbis library imports are identified by 64-bit NIDs (hash-derived). Public
-NID databases exist in the homebrew community (e.g. openOrbis/ps4libdoc).
-Verify actual encoding against the real dump before building the decoder.
+Structures per shadPS4 GPL (ADR-001) `src/core/loader/elf.h` +
+`src/core/linker.cpp`; every boundary below measured on the target eboot.
+
+- PT_SCE_DYNLIBDATA (0x61000000) is one blob holding **all** dynamic
+  tables. The DYNAMIC segment (p_type 2) nests inside it (its logical
+  p_offset range is a subrange of the dynlibdata range), so both map to
+  physical bytes through the segment-table entry whose `id` equals the
+  owning PHDR index (see the SELF section above).
+- DYNAMIC = `{i64 tag, u64 val}` pairs terminated by DT_NULL (real eboot:
+  164 tags). Table values are offsets **relative to the dynlibdata blob
+  start**. DT tag values (VERIFIED):
+
+  | tag | name | tag | name |
+  |---|---|---|---|
+  | 0x61000007 | FINGERPRINT | 0x6100002f | RELA |
+  | 0x61000009 | ORIGINAL_FILENAME | 0x61000031 | RELASZ |
+  | 0x6100000d | MODULE_INFO | 0x61000033 | RELAENT |
+  | 0x6100000f | NEEDED_MODULE | 0x61000035 | STRTAB |
+  | 0x61000011 | MODULE_ATTR | 0x61000037 | STRSZ |
+  | 0x61000013 | EXPORT_LIB | 0x61000039 | SYMTAB |
+  | 0x61000015 | IMPORT_LIB | 0x6100003b | SYMENT |
+  | 0x61000019 | IMPORT_LIB_ATTR | 0x6100003d | HASHSZ |
+  | 0x61000025 | HASH | 0x6100003f | SYMTABSZ |
+  | 0x61000027 | PLTGOT | 0x61000029 | JMPREL |
+  | 0x6100002b | PLTREL | 0x6100002d | PLTRELSZ |
+
+- Real dynlibdata layout chain (every boundary exact): strtab @0x18
+  (0x2471) → symtab @0x2490 (0x3000 = 512 × 24 B) → jmprel @0x5490
+  (0x2f40 = 500 PLT relocs) → rela @0x83d0 (0x23fb80) → hash @0x247f50
+  (0xa08) → DYNAMIC tags @0x248958.
+- `elf_symbol` (24 B): st_name u32, st_info u8 (bind = >>4, type = &0xf),
+  st_other u8, st_shndx u16, st_value u64, st_size u64.
+- `elf_relocation` (24 B): rel_offset u64, rel_info u64 (symbol = >>32,
+  type = low 32), rel_addend i64. Types: 1 = R_X86_64_64,
+  6 = GLOB_DAT, 7 = JUMP_SLOT, 8 = RELATIVE, 16 = DTPMOD64.
+- **Import rule**: a relocation of type 1/6/7 whose symbol binds
+  GLOBAL(1)/WEAK(2) is an import; its name is `dynstr + st_name`.
+  LOCAL-bound and RELATIVE/DTPMOD64 relocations are internal.
+  Real eboot: **950 import records** (500 PLT JUMP_SLOT + GLOB_DAT/64).
+- Stored symbol names have the form `"<11-char base64 NID>#<c1>#<c2>"`
+  (e.g. `"Ou3iL1abvng#g#T"`). 31 distinct `#c1#c2` suffixes over 512
+  symbols, mostly consecutive-letter pairs (`M#N`, `K#L`, `h#h`).
+  Suffix semantics are **UNVERIFIED** (version-range is an EXPECTED
+  hypothesis only).
+- DT_NEEDED (33, classic offsets) and the low 32 bits of
+  DT_SCE_NEEDED_MODULE (33) / DT_SCE_IMPORT_LIB (34) values index the
+  same dynstr: `.prx` module names and short names such as
+  `libSceGnmDriver`, `libSceVideoOut`, `libScePad`, `libkernel`, `libc`.
+  These 33 + 34 names are the HLE surface list of the target.
+
+Implementations: `src/elf/dynlib_import.{h,cpp}` (ParseDynamic,
+CollectImports). CLI: `flinspect <eboot.bin> --imports` decodes this off a
+real SELF (segment-table mapping included).
+
+## NIDs (encoding VERIFIED, derivation UNKNOWN)
+
+NID display strings are the 11-char base64 strings above (custom alphabet
+`A-Za-z0-9+-`, decoded 66 bits; community convention truncates to 64).
+**Name → NID derivation is UNKNOWN** (night session 5 negative result): no
+truncation/endianness of SHA-1/SHA-256/MD5/SHA-512 of any common name form
+(bare, `_`-prefixed, `sce`-prefixed, `sceKernelX` CamelCase, nul-suffixed)
+matches the known community pairs. Community tooling resolves NID → name
+via curated databases (e.g. openOrbis/ps4libdoc, shadPS4 `AeroLib`), not an
+algorithm; naming the worklist requires such a database. Do not treat any
+derivation formula as authoritative until a trusted (name, NID) pair proves
+it.
 
 ## Audio (Phase 4)
 

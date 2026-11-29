@@ -78,13 +78,21 @@ bool ParseElf64(std::span<const uint8_t> data, Image* out, std::string* err) {
 
     for (uint16_t i = 0; i < phnum; ++i) {
         const uint8_t* p = h + phoff + static_cast<size_t>(i) * kPhdrSize;
-        if (ReadU32(p) != kPtLoad) continue;
+        Phdr raw;
+        raw.index = i;
+        raw.type = ReadU32(p);
+        raw.offset = ReadU64(p + 8);
+        raw.vaddr = ReadU64(p + 16);
+        raw.fileSize = ReadU64(p + 32);
+        raw.memSize = ReadU64(p + 40);
+        img.phdrs.push_back(raw);
+        if (raw.type != kPtLoad) continue;
         Segment seg;
         seg.flags = ReadU32(p + 4);
-        seg.fileOff = ReadU64(p + 8);
-        seg.vaddr = ReadU64(p + 16);
-        seg.fileSize = ReadU64(p + 32);
-        seg.memSize = ReadU64(p + 40);
+        seg.fileOff = raw.offset;
+        seg.vaddr = raw.vaddr;
+        seg.fileSize = raw.fileSize;
+        seg.memSize = raw.memSize;
         if (seg.fileSize > data.size() - seg.fileOff) return Fail(err, "segment file range out of bounds");
         if (seg.memSize < seg.fileSize) return Fail(err, "segment memSize < fileSize");
         img.segments.push_back(seg);

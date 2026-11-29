@@ -1,6 +1,7 @@
 // flinspect — dump/fixture inspection CLI.
 //   flinspect <path>            container sniff + full report
-//   flinspect <path> --imports  also dump .flimports records (fixture contract)
+//   flinspect <path> --imports  fixture records; on SELF, decode real
+//                              SCE_DYNLIBDATA imports (docs/formats.md)
 // Exit codes: 0 ok, 1 unparseable/missing file.
 #include <cstdio>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include "base/version.h"
 #include "elf/container_id.h"
 #include "elf/elf_image.h"
+#include "elf/dynlib_import.h"
 #include "elf/self_image.h"
 
 namespace {
@@ -110,6 +112,75 @@ void ReportSelf(const fl::elf::SelfImage& self) {
     }
 }
 
+// SELF imports: the DYNAMIC segment nests inside the PT_SCE_DYNLIBDATA
+// blob, which the segment table stores 1:1 at its own file offset
+// (docs/formats.md). Map logical -> physical through the entry whose id
+// equals the owning PHDR index.
+void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& data,
+                       const fl::elf::SelfImage& self) {
+    const fl::elf::Phdr* pDyn = nullptr;
+    const fl::elf::Phdr* pDl = nullptr;
+    for (const auto& p : img.phdrs) {
+        if (p.type == 2) pDyn = &p;
+        if (p.type == 0x61000000) pDl = &p;
+    }
+    const fl::elf::SelfSegment* entry = nullptr;
+    if (pDl) {
+        for (size_t i = 0; i < self.segments.size(); ++i) {
+            if (self.segments[i].id() == pDl->index) entry = &self.segments[i];
+        }
+    }
+    const bool nested =
+        pDyn && pDl && pDyn->offset >= pDl->offset &&
+        pDyn->offset + pDyn->fileSize <= pDl->offset + pDl->fileSize;
+    if (!entry || !nested || entry->fileOffset + entry->fileSize > data.size()) {
+        std::printf("imports:  cannot map DYNAMIC through the segment table\n");
+        return;
+    }
+    const uint8_t* blob = data.data() + entry->fileOffset;
+    const size_t blobSize = static_cast<size_t>(entry->fileSize);
+    const size_t dynAt = static_cast<size_t>(pDyn->offset - pDl->offset);
+    fl::elf::DynamicInfo info;
+    std::string err;
+    if (!fl::elf::ParseDynamic({blob + dynAt, static_cast<size_t>(pDyn->fileSize)}, &info,
+                               &err)) {
+        std::printf("imports:  DYNAMIC parse failed: %s\n", err.c_str());
+        return;
+    }
+    const auto nameAt = [&](uint64_t strOff) -> std::string {
+        if (info.strtab + strOff >= blobSize) return "?";
+        const uint8_t* p = blob + info.strtab + strOff;
+        size_t len = 0;
+        while (info.strtab + strOff + len < blobSize && p[len]) ++len;
+        return std::string(reinterpret_cast<const char*>(p), len);
+    };
+    std::printf(
+        "DYNAMIC:  %zu tags (strtab=0x%llx strsz=0x%llx symtab=0x%llx symtabsz=0x%llx)\n",
+        info.tagCount, static_cast<unsigned long long>(info.strtab),
+        static_cast<unsigned long long>(info.strsz), static_cast<unsigned long long>(info.symtab),
+        static_cast<unsigned long long>(info.symtabsz));
+    std::printf("modules:  %zu needed, %zu import libs\n", info.neededModules.size(),
+                info.importLibs.size());
+    for (size_t i = 0; i < info.neededModules.size(); ++i) {
+        std::printf("  need %s\n", nameAt(info.neededModules[i] & 0xFFFFFFFFu).c_str());
+    }
+    for (size_t i = 0; i < info.importLibs.size() && i < 10; ++i) {
+        std::printf("  lib  %s\n", nameAt(info.importLibs[i] & 0xFFFFFFFFu).c_str());
+    }
+    std::vector<fl::elf::ImportRecord> recs;
+    if (!fl::elf::CollectImports(info, {blob, blobSize}, &recs, &err)) {
+        std::printf("imports:  collection failed: %s\n", err.c_str());
+        return;
+    }
+    std::printf("imports:  %zu records\n", recs.size());
+    for (size_t i = 0; i < recs.size() && i < 15; ++i) {
+        const auto& r = recs[i];
+        std::printf("  [%zu] '%s' %s %s reloc=@0x%llx\n", i, r.name.c_str(),
+                    r.symType == 2 ? "fun" : r.symType == 1 ? "obj" : "?",
+                    r.bind == 2 ? "weak" : "global", static_cast<unsigned long long>(r.relOffset));
+    }
+}
+
 void Report(const fl::elf::Image& img, bool showImports) {
     std::printf("format:   ELF64 type=%u machine=0x%04x\n", img.type, img.machine);
     std::printf("entry=0x%llx\n", static_cast<unsigned long long>(img.entry));
@@ -176,7 +247,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "error: embedded ELF parse failed: %s\n", perr.c_str());
             return 1;
         }
-        Report(img, showImports);
+        Report(img, false);
+        if (showImports) ReportSelfImports(img, data, self);
         return 0;
     }
 

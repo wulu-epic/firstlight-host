@@ -21,6 +21,7 @@ add_library(fl_host STATIC
   src/base/version.cpp
   src/elf/elf_image.cpp
   src/elf/self_image.cpp
+  src/elf/dynlib_import.cpp
   src/elf/container_id.cpp
   src/mem/address_space.cpp
   src/nids/import_registry.cpp
@@ -60,6 +61,7 @@ add_executable(fl_tests
   tests/smoke_test.cpp
   tests/elf_image_test.cpp
   tests/self_image_test.cpp
+  tests/dynlib_import_test.cpp
   tests/container_id_test.cpp
   tests/address_space_test.cpp
   tests/import_registry_test.cpp

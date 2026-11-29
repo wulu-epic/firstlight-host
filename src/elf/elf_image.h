@@ -25,11 +25,23 @@ struct Section {
     uint64_t size = 0;
 };
 
+// Raw program header (all types, no bounds interpretation — Orbis SELFs
+// carry logical p_offsets that need not fit the file; see docs/formats.md).
+struct Phdr {
+    uint16_t index = 0;
+    uint32_t type = 0;
+    uint64_t offset = 0;
+    uint64_t vaddr = 0;
+    uint64_t fileSize = 0;
+    uint64_t memSize = 0;
+};
+
 struct Image {
     uint64_t entry = 0;
     uint16_t type = 0;
     uint16_t machine = 0;
-    std::vector<Segment> segments;
+    std::vector<Segment> segments;  // PT_LOAD only (guest mapping view)
+    std::vector<Phdr> phdrs;        // every program header, as declared
     std::vector<Section> sections;
     std::vector<uint8_t> bytes;
 
