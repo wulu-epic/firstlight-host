@@ -64,6 +64,8 @@ add_library(fl_host STATIC
   src/hle/fios2_handles.cpp
   src/hle/libfios2.cpp
   src/hle/libc_ctype.cpp
+  src/hle/video_out_configure.cpp
+  src/hle/libgnm_boot.cpp
   src/mem/direct_memory.cpp
   src/hle/sync_objects.cpp
   src/hle/equeue.cpp
@@ -154,6 +156,9 @@ add_executable(fl_tests
   tests/fios2_mount_test.cpp
   tests/fios2_core_test.cpp
   tests/libc_ctype_test.cpp
+  tests/libkernel_services_test.cpp
+  tests/video_out_configure_test.cpp
+  tests/libgnm_boot_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
@@ -173,6 +178,7 @@ target_link_libraries(flpkg PRIVATE fl_host)
 add_executable(flboot
   tools/flboot/main.cpp
   tools/flboot/crash_diag.cpp
+  tools/flboot/thread_dump.cpp
 )
 target_link_libraries(flboot PRIVATE fl_host)
 

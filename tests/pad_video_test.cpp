@@ -106,7 +106,9 @@ TEST(video_out_buffers_and_flip_status) {
 
 TEST(unverified_video_shapes_stay_unregistered) {
     MediaFixture f;
-    CHECK(f.Fn("libSceVideoOut", "sceVideoOutSetBufferAttribute") == nullptr);
+    // Session 17 pinned SetBufferAttribute/ConfigureOutputMode_/ModeSetAny_/
+    // GetDeviceCapabilityInfo_ from call sites and registered them; the
+    // color-family shapes below remain unverified and stay trapped.
     CHECK(f.Fn("libSceVideoOut", "sceVideoOutAdjustColor_") == nullptr);
-    CHECK(f.Fn("libSceVideoOut", "sceVideoOutConfigureOutputMode_") == nullptr);
+    CHECK(f.Fn("libSceVideoOut", "sceVideoOutColorSettingsSetGamma_") == nullptr);
 }

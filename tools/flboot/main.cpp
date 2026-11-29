@@ -40,10 +40,13 @@
 #include "hle/libvideo_out.h"
 #include "hle/libfios2.h"
 #include "hle/libc_ctype.h"
+#include "hle/libgnm_boot.h"
+#include "hle/video_out_configure.h"
 #include "hle/fios2_core.h"
 #include "hle/fios2_mount.h"
 #include "hle/service_error_stubs.h"
 #include "crash_diag.h"
+#include "thread_dump.h"
 #include "host/tp.h"
 #include "loader/bootstrap.h"
 #include "loader/self_bringup.h"
@@ -74,6 +77,8 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibposix(reg);
     fl::hle::InstallLibFios2(reg);
     fl::hle::InstallLibcCtype(reg);
+    fl::hle::InstallVideoOutConfigure(reg);
+    fl::hle::InstallLibGnmBoot(reg);
     fl::hle::InstallLibcString(reg);
     fl::hle::InstallLibcStdio(reg);
     fl::hle::InstallLibcMspace(reg);
@@ -100,9 +105,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::string gameRoot;
+    unsigned watchdogSeconds = 0;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--max-traps") g_trapBudget = std::strtoull(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
+        if (std::string(argv[i]) == "--watchdog-seconds")
+            watchdogSeconds = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
     }
     if (!gameRoot.empty()) {
         // ';'-separated layers, highest priority first (update over base).
@@ -145,6 +153,7 @@ int main(int argc, char** argv) {
     fl::nids::Registry reg;
     g_reg = &reg;
     InstallAll(&reg);
+    fl::bootdiag::StartWatchdog(&reg, watchdogSeconds);
     fl::nids::Worklist wl;
 
     // Load bias: the image is PIE-less but fully relocatable (97810

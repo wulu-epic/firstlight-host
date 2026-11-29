@@ -76,6 +76,4 @@ TEST(unverified_shapes_stay_unregistered) {
     CHECK(f.Fn("libSceRtc", "libSceRtc", "sceRtcSetTick") == nullptr);
     CHECK(f.Fn("libSceSystemService", "libSceSystemService",
                "sceSystemServiceGetStatus") == nullptr);
-    CHECK(f.Fn("libSceUserService", "libSceUserService",
-               "sceUserServiceGetLoginUserIdList") == nullptr);
 }
