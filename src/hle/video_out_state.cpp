@@ -1,0 +1,75 @@
+#include "hle/video_out_state.h"
+
+#include <cstring>
+
+namespace fl::hle {
+
+int32_t VideoOutService::Open(int32_t /*userId*/, int32_t /*busType*/) {
+    const int32_t handle = nextHandle_++;
+    ports_.emplace(handle, Port{});
+    return handle;
+}
+
+int32_t VideoOutService::Close(int32_t handle) {
+    return ports_.erase(handle) == 1 ? 0 : -1;
+}
+
+bool VideoOutService::IsValid(int32_t handle) const {
+    return ports_.find(handle) != ports_.end();
+}
+
+int32_t VideoOutService::RegisterBuffers(int32_t handle, int32_t startIndex,
+                                         void* const* addresses, int32_t count) {
+    auto it = ports_.find(handle);
+    if (it == ports_.end() || addresses == nullptr || count < 0) return -1;
+    auto& buffers = it->second.buffers;
+    if (buffers.size() < static_cast<size_t>(startIndex) + count) {
+        buffers.resize(static_cast<size_t>(startIndex) + count, nullptr);
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        buffers[static_cast<size_t>(startIndex + i)] = addresses[i];
+    }
+    return 0;
+}
+
+int32_t VideoOutService::UnregisterBuffers(int32_t handle, int32_t startIndex) {
+    auto it = ports_.find(handle);
+    if (it == ports_.end() || startIndex < 0) return -1;
+    auto& buffers = it->second.buffers;
+    if (static_cast<size_t>(startIndex) < buffers.size()) {
+        buffers[static_cast<size_t>(startIndex)] = nullptr;
+    }
+    return 0;
+}
+
+int32_t VideoOutService::SetFlipRate(int32_t handle, int32_t rate) {
+    auto it = ports_.find(handle);
+    if (it == ports_.end()) return -1;
+    it->second.flipRate = rate;
+    return 0;
+}
+
+int32_t VideoOutService::GetFlipStatus(int32_t handle, GuestFlipStatus* out) {
+    auto it = ports_.find(handle);
+    if (it == ports_.end() || out == nullptr) return -1;
+    std::memset(out, 0, sizeof(*out));
+    out->num = it->second.flips;   // completed flips (Phase 3 wires the counter)
+    out->currentBuffer = -1;       // no buffer current until the first flip
+    return 0;
+}
+
+int32_t VideoOutService::IsFlipPending(int32_t handle) const {
+    return ports_.find(handle) == ports_.end() ? -1 : 0;
+}
+
+const std::vector<void*>& VideoOutService::Buffers(int32_t handle) const {
+    auto it = ports_.find(handle);
+    return it == ports_.end() ? empty_ : it->second.buffers;
+}
+
+VideoOutService& GlobalVideoOutService() {
+    static VideoOutService service;
+    return service;
+}
+
+}  // namespace fl::hle
