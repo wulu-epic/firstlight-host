@@ -320,6 +320,33 @@ shadPS4 `AeroLib`) can extend coverage but are not vendored (ps4libdoc
 ships without a license); a user-supplied database loader can be added
 on the ADR-004 pattern if needed.
 
+## Process bootstrap (entry contract)
+
+- **Entry transfer (VERIFIED via fixture)**: the kernel jumps to the
+  entry point with `rsp % 16 == 8`, `[rsp]` = EntryParams' first qword
+  (`argc` + pad), `[rsp+8]` = second qword (`argv[0]`), `rdi` =
+  &EntryParams, `rsi` = the exit function. A second `sub $8` makes the
+  stack deliberately misaligned before the two pushes (real games'
+  videoout code expects this). Contract source: shadPS4 GPL
+  `RunMainEntry` trampoline (ADR-001); exercised end-to-end by the
+  synthetic fixture (tests/bootstrap_test.cpp).
+- `EntryParams { i32 argc; u32 pad; char* argv[33]; u64 entry_addr; }`
+  (280 bytes) — layout mirrors shadPS4 GPL src/core/linker.h.
+- **TCB**: `{ tcb* self; dtv*; thread*; spare[2]; u64 canary; fiber* }`
+  (0x38 bytes), self-pointer at offset 0. VERIFIED usage on the target
+  eboot: its code contains `mov rax, fs:[0x0]` TCB self-reads (FreeBSD
+  convention: thread pointer in FS). Layout mirrors shadPS4 GPL
+  src/core/tls.h.
+- **TLS block (Variant II, EXPECTED)**: `[template filesz][zero-fill to
+  memSize][pad to align][Tcb]`, thread pointer = Tcb, TLS data at
+  `tp - roundUp(memSize, align) + offset`. Fixture-verified
+  (`loader::BuildTlsBlock`); real-eboot smoke is the remaining
+  verification (P2.2).
+- Host FS base: WRFSBASE (Windows 11 + FSGSBASE CPU) or
+  `arch_prctl(ARCH_SET_FS)` (Linux) — `src/host/tp.h`. When the host
+  lacks the capability the bootstrap fails loudly, never silently
+  (ADR-006).
+
 ## HLE structs (Phase 2, pinned as they land)
 
 - `SceKernelTimeval` (sceKernelGettimeofday): FreeBSD `struct timeval` on

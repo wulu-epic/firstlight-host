@@ -7,14 +7,16 @@ Run: python tests/fixtures/make_fixture_elf.py
 Fixture layout (file offsets = vaddr - 0x10000 within segment 0):
   0x00-0x3F  ELF header
   0x40-0xAF  2 x program headers
-  0xC0-0xCC  x86-64 code: call [rip+rel]->got[0]; call [rip+rel]->got[1]; ret
-  0xE0-0x12F .flimports: 2 records {u64 nid, char module[16], char library[16]}
-  0x140-0x14F .flgot: 2 x 8-byte slots (patched by the loader)
-  0x160-0x17C .shstrtab
-  0x180-0x27F section headers (null, .shstrtab, .flimports, .flgot)
-  0x280-0x28F segment 1 file content ("SEGMENT1DATA!!!!")
+  0xC0-0xE4  x86-64 entry code: capture the kernel-style entry contract
+             (params, argc, [rsp], [rsp+8], exitFn) into stub[2], then
+             call stub[0], stub[1] via [rip+rel] GOT slots; `add rsp,16; ret`
+  0x100-0x177 .flimports: 3 records {u64 nid, char module[16], char library[16]}
+  0x180-0x197 .flgot: 3 x 8-byte slots (patched by the loader)
+  0x1A0-0x1BC .shstrtab
+  0x1C0-0x2BF section headers (null, .shstrtab, .flimports, .flgot)
+  0x2C0-0x2CF segment 1 file content ("SEGMENT1DATA!!!!")
 
-Segment 0: vaddr 0x10000, file 0x280 bytes, mem 0x300 (exercises zero-fill).
+Segment 0: vaddr 0x10000, file 0x2C0 bytes, mem 0x300 (exercises zero-fill).
 Segment 1: vaddr 0x20000, file 0x10 bytes, mem 0x100 (zero-fill too).
 """
 import struct
@@ -23,27 +25,28 @@ from pathlib import Path
 OUT_DIR = Path(__file__).parent
 
 SEG0_VADDR = 0x10000
-SEG0_FILE_SIZE = 0x280
+SEG0_FILE_SIZE = 0x2C0
 SEG0_MEM_SIZE = 0x300
 SEG1_VADDR = 0x20000
-SEG1_FILE_OFF = 0x280
+SEG1_FILE_OFF = 0x2C0
 SEG1_FILE_SIZE = 0x10
 SEG1_MEM_SIZE = 0x100
 
 ENTRY = SEG0_VADDR + 0xC0
 CODE_OFF = 0xC0
-GOT_VADDR = SEG0_VADDR + 0x140
-IMPORTS_OFF = 0xE0
+GOT_VADDR = SEG0_VADDR + 0x180
+IMPORTS_OFF = 0x100
 IMPORT_REC_SIZE = 40
 IMPORTS = [
     (0x1122334455667788, b"libA", b"libA"),
     (0xA1B2C3D4E5F60718, b"libB", b"libB"),
+    (0x0F1E2D3C4B5A6978, b"libC", b"libC"),
 ]
 SEG1_CONTENT = b"SEGMENT1DATA!!!!"
 
 SHSTRTAB = b"\0.shstrtab\0.flimports\0.flgot\0"
-SHSTR_OFF = 0x160
-SHDR_OFF = 0x180
+SHSTR_OFF = 0x1A0
+SHDR_OFF = 0x1C0
 SHDR_SIZE = 64
 SHNUM = 4  # null, .shstrtab, .flimports, .flgot
 SHSTRTAB_IDX = 1
@@ -95,15 +98,25 @@ def build() -> bytes:
     phdr(0x40, 1, SEG0_VADDR, 0, SEG0_FILE_SIZE, SEG0_MEM_SIZE, 5)  # R+X
     phdr(0x78, 1, SEG1_VADDR, SEG1_FILE_OFF, SEG1_FILE_SIZE, SEG1_MEM_SIZE, 6)  # R+W
 
-    # --- x86-64 code: call [rip+rel32] x2, ret ---
+    # --- x86-64 entry code ---
+    # Captures the kernel-style entry contract into stub[2]:
+    #   void stub2(void* params, uint32_t argc, u64 stack_q0, u64 stack_q1, void* exitFn)
+    # then calls stub[0], stub[1] through [rip+rel] GOT slots and returns
+    # across the kernel-style stack (`add rsp, 16; ret`).
     def call_rel(code_off, target_vaddr):
         next_rip = SEG0_VADDR + code_off + 6
         disp = target_vaddr - next_rip
         return b"\xff\x15" + struct.pack("<i", disp)
 
-    code = call_rel(CODE_OFF, GOT_VADDR)          # -> got[0]
-    code += call_rel(CODE_OFF + 6, GOT_VADDR + 8)  # -> got[1]
-    code += b"\xc3"                                # ret
+    code = b"\x48\x8b\x14\x24"          # mov rdx, [rsp]      ; stack qword0 (argc)
+    code += b"\x48\x8b\x4c\x24\x08"     # mov rcx, [rsp+8]    ; stack qword1 (argv[0])
+    code += b"\x49\x89\xf0"             # mov r8, rsi         ; exit function
+    code += b"\x8b\x37"                 # mov esi, [rdi]      ; params->argc
+    code += call_rel(CODE_OFF + 14, GOT_VADDR + 16)  # -> got[2] (contract stub)
+    code += call_rel(CODE_OFF + 20, GOT_VADDR)       # -> got[0]
+    code += call_rel(CODE_OFF + 26, GOT_VADDR + 8)   # -> got[1]
+    code += b"\x48\x83\xc4\x10"         # add rsp, 16         ; drop the pushed qwords
+    code += b"\xc3"                     # ret
     img[CODE_OFF:CODE_OFF + len(code)] = code
 
     # --- .flimports records ---
@@ -128,8 +141,8 @@ def build() -> bytes:
 
     shdr(1, NAME_SHSTRTAB, 3, 0, SHSTR_OFF, len(SHSTRTAB))            # SHT_STRTAB
     shdr(2, NAME_FLIMPORTS, 1, SEG0_VADDR + IMPORTS_OFF, IMPORTS_OFF,
-         2 * IMPORT_REC_SIZE)                                        # SHT_PROGBITS
-    shdr(3, NAME_FLGOT, 1, GOT_VADDR, 0x140, 16)                     # SHT_PROGBITS
+         len(IMPORTS) * IMPORT_REC_SIZE)                            # SHT_PROGBITS
+    shdr(3, NAME_FLGOT, 1, GOT_VADDR, 0x180, len(IMPORTS) * 8)      # SHT_PROGBITS
 
     # --- segment 1 content ---
     img[SEG1_FILE_OFF:SEG1_FILE_OFF + SEG1_FILE_SIZE] = SEG1_CONTENT
@@ -155,6 +168,8 @@ def write_outputs():
         f"inline constexpr uint64_t kFixtureSeg1Vaddr = {SEG1_VADDR:#x};",
         f"inline constexpr uint64_t kFixtureSeg1MemSize = {SEG1_MEM_SIZE:#x};",
         f"inline constexpr uint64_t kFixtureGotVaddr = {GOT_VADDR:#x};",
+        f"inline constexpr uint64_t kFixtureImportsVaddr = {SEG0_VADDR + IMPORTS_OFF:#x};",
+        f"inline constexpr size_t kFixtureImportRecSize = {IMPORT_REC_SIZE};",
         f"inline constexpr size_t kFixtureImportCount = {len(IMPORTS)};",
     ]
     for i, (nid, module, library) in enumerate(IMPORTS):

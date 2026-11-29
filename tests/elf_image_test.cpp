@@ -31,10 +31,11 @@ TEST(elf_section_lookup) {
     fl::elf::Image img;
     std::string err;
     CHECK(fl::elf::ParseElf64({kFixtureElf, kFixtureElfSize}, &img, &err));
-    CHECK_EQ(img.SectionBytes(".flimports").size(), 2 * 40u);
-    CHECK_EQ(img.SectionBytes(".flgot").size(), 16u);
+    CHECK_EQ(img.SectionBytes(".flimports").size(),
+             kFixtureImportCount * kFixtureImportRecSize);
+    CHECK_EQ(img.SectionBytes(".flgot").size(), kFixtureImportCount * 8u);
     CHECK_EQ(img.FindSection(".flgot")->addr, kFixtureGotVaddr);
-    CHECK_EQ(img.FindSection(".flimports")->addr, kFixtureSeg0Vaddr + 0xe0);
+    CHECK_EQ(img.FindSection(".flimports")->addr, kFixtureImportsVaddr);
     CHECK_EQ(img.SectionBytes(".nope").size(), 0u);
     CHECK(img.FindSection(".nope") == nullptr);
 }

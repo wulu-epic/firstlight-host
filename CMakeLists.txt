@@ -30,7 +30,9 @@ add_library(fl_host STATIC
   src/nids/nid_db.cpp
   src/nids/worklist.cpp
   src/loader/process_image.cpp
+  src/loader/bootstrap.cpp
   src/hle/libkernel_time.cpp
+  src/host/tp.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
@@ -75,6 +77,7 @@ add_executable(fl_tests
   tests/nid_db_test.cpp
   tests/worklist_test.cpp
   tests/loader_integration_test.cpp
+  tests/bootstrap_test.cpp
   tests/hle_stub_framework_test.cpp
   tests/pkg_file_test.cpp
   tests/param_sfo_test.cpp
