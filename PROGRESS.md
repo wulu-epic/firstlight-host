@@ -65,6 +65,26 @@ mapping), and sscanf/Json2.
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 12):** AGENTS.md compliance audit. Extracted the
+  flboot crash forensics into `tools/flboot/crash_diag` and the TP-heal
+  policy into testable `src/host/tp_heal` (+tests), fixing the untested
+  heal logic and the >250-line tool file. Regression caught during the
+  split (the filter was registered BOTH vectored and unhandled; dropping
+  the vectored pass silenced crash forensics) — restored, behavior
+  re-verified against the smoke.
+
+- **2026-11-29 (session 11):** TP survival root cause + fix (commit
+  `2344e9b`, docs `fddcca7`). `tests/host_tp_test.cpp` pins the host
+  hazard: waitable transitions destroy a wrfsbase-set FS.base. Fix = two
+  layers: `nids/tp_shim` (signature-transparent guest-call shim restoring
+  the TP around every stub) + flboot self-healing fault recovery
+  (FS-prefixed fault -> restore TP + retry). CRT math family
+  (_FSin/_FLog/... float-flavor decoded from call sites) implemented;
+  trap log upgraded to evidence grade (return addresses + xmm args).
+  flboot now reaches the game's own assert: Havok hkPosixCriticalSection
+  -> `pthread_mutexattr_init(&attr)` returned nonzero (slot 0xE98008's
+  NID is the next thing to resolve). ADR-013.
+
 
 - **2026-11-29 (session 10):** P2.3-P2.9 + the first native execution of
   the real game binary. Commits: `5b40be3` (P2.3 sync/equeue), `868a8d1`
@@ -82,7 +102,7 @@ mapping), and sscanf/Json2.
   evidence. smart-debugging: 2 revision-log entries (value-less errors;
   assertion arithmetic as a suspect).
 
-## Recent Log
+
 
 - **2026-11-29 (session 9):** P2.2 completion + memory consolidation.
   Fixed-address `AddressSpace::Commit` (host pages AT guest vaddrs â€”
