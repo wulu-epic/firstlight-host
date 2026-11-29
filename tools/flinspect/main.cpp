@@ -122,7 +122,8 @@ void ReportSelf(const fl::elf::SelfImage& self) {
 // (docs/formats.md). Map logical -> physical through the entry whose id
 // equals the owning PHDR index.
 void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& data,
-                       const fl::elf::SelfImage& self, const std::string& worklistPath) {
+                       const fl::elf::SelfImage& self, const std::string& worklistPath,
+                       uint64_t slotFilter) {
     const fl::elf::Phdr* pDyn = nullptr;
     const fl::elf::Phdr* pDl = nullptr;
     for (const auto& p : img.phdrs) {
@@ -201,6 +202,25 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
         }
         return "?";
     };
+    if (slotFilter != 0) {
+        const fl::elf::ImportRecord* r = fl::elf::FindImportBySlot(recs, slotFilter);
+        if (r == nullptr) {
+            std::printf("slot 0x%04llx: no import record\n",
+                        static_cast<unsigned long long>(slotFilter));
+            return;
+        }
+        fl::nids::NidEntryName e;
+        const bool ok = fl::nids::ParseNidEntryName(r->name, &e);
+        const char* name = ok ? fl::nids::NidDb::FindName(e.nid) : nullptr;
+        std::printf("slot 0x%04llx: %s  nid=%s  name=%s  %s  lib=%s mod=%s bind=%u\n",
+                    static_cast<unsigned long long>(r->relOffset), r->name.c_str(),
+                    ok ? e.nid.c_str() : "?", name ? name : "(unnamed)",
+                    r->symType == 2 ? "fun" : r->symType == 1 ? "obj" : "?",
+                    ok ? nameById(info.importLibs, e.libIndex).c_str() : "?",
+                    ok ? nameById(info.neededModules, e.moduleIndex).c_str() : "?",
+                    static_cast<unsigned>(r->bind));
+        return;
+    }
     for (size_t i = 0; i < recs.size() && i < 15; ++i) {
         const auto& r = recs[i];
         fl::nids::NidEntryName e;
@@ -208,7 +228,9 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
         const char* name = ok ? fl::nids::NidDb::FindName(e.nid) : nullptr;
         const auto libName = ok ? nameById(info.importLibs, e.libIndex) : std::string("?");
         const auto modName = ok ? nameById(info.neededModules, e.moduleIndex) : std::string("?");
-        std::printf("  [%zu] %-32s %s (%s) lib=%s mod=%s\n", i, name ? name : r.name.c_str(),
+        std::printf("  [%zu] slot=0x%04llx %-32s %s (%s) lib=%s mod=%s\n", i,
+                    static_cast<unsigned long long>(r.relOffset),
+                    name ? name : r.name.c_str(),
                     r.symType == 2 ? "fun" : r.symType == 1 ? "obj" : "?",
                     ok ? e.nid.c_str() : "?", libName.c_str(), modName.c_str());
     }
@@ -268,15 +290,19 @@ void Report(const fl::elf::Image& img, bool showImports) {
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::printf("flinspect %s — First Light Host inspection tool\n", fl::version());
-        std::printf("usage: flinspect <path> [--imports] [--worklist <out.json>]\n");
+        std::printf("usage: flinspect <path> [--imports] [--slot <hex>] [--worklist <out.json>]\n");
         return 1;
     }
     std::string path;
     bool showImports = false;
     std::string worklistPath;
+    uint64_t slotFilter = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--imports") {
+            showImports = true;
+        } else if (a == "--slot" && i + 1 < argc) {
+            slotFilter = std::strtoull(argv[++i], nullptr, 0);
             showImports = true;
         } else if (a == "--worklist" && i + 1 < argc) {
             worklistPath = argv[++i];
@@ -321,7 +347,8 @@ int main(int argc, char** argv) {
             return 1;
         }
         Report(img, false);
-        if (showImports || !worklistPath.empty()) ReportSelfImports(img, data, self, worklistPath);
+        if (showImports || !worklistPath.empty())
+            ReportSelfImports(img, data, self, worklistPath, slotFilter);
         return 0;
     }
 

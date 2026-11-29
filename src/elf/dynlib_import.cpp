@@ -152,4 +152,12 @@ bool CollectImports(const DynamicInfo& info, std::span<const uint8_t> dynlibData
     return true;
 }
 
+const ImportRecord* FindImportBySlot(const std::vector<ImportRecord>& recs,
+                                     uint64_t relOffset) {
+    for (const auto& r : recs) {
+        if (r.relOffset == relOffset) return &r;
+    }
+    return nullptr;
+}
+
 }  // namespace fl::elf

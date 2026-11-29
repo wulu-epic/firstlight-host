@@ -57,4 +57,10 @@ bool ParseDynamic(std::span<const uint8_t> dynBytes, DynamicInfo* out, std::stri
 bool CollectImports(const DynamicInfo& info, std::span<const uint8_t> dynlibData,
                     std::vector<ImportRecord>* out, std::string* err);
 
+// First import whose relocation target (GOT slot, module-relative) equals
+// relOffset, or nullptr. The lookup behind `flinspect --slot` (call-site
+// evidence: thunk -> slot -> NID).
+const ImportRecord* FindImportBySlot(const std::vector<ImportRecord>& recs,
+                                     uint64_t relOffset);
+
 }  // namespace fl::elf

@@ -63,8 +63,14 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     // even though every HLE call is shim-restored (nids/tp_shim). When the
     // faulting instruction is FS-prefixed and we own a TCB, re-establish
     // the thread pointer and retry: the fault is spurious by construction.
+    // Guard: a NULL/unmapped Rip means the fault is a bad jump target — the
+    // code bytes are unreadable and dereferencing them here would replace
+    // the real crash with a nested fault in this filter (learned the hard
+    // way: a call through a null pointer once masked itself this way).
+    const auto ripVal = static_cast<uint64_t>(c->Rip);
+    const bool ripReadable = ripVal >= 0x10000 && ripVal < 0x800000000000ull;
     if (ex->ExceptionRecord->ExceptionCode == 0xC0000005ul && g_tlsTcb != 0 &&
-        g_tlsTcb < 0x800000000000ull) {
+        ripReadable) {
         const auto* healCode = reinterpret_cast<const unsigned char*>(c->Rip);
         const bool fsPrefixed = fl::host::IsFsPrefixedCode(healCode);
         if (fsPrefixed) {
@@ -99,10 +105,12 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<const void*>(c->Rip), &mbi, sizeof mbi) != 0 &&
             mbi.State == MEM_COMMIT) {
+        if (ripReadable) {
             std::fprintf(stderr, "flboot: code@rip:");
             const auto* code = reinterpret_cast<const unsigned char*>(c->Rip);
             for (int i = -8; i < 8; ++i) std::fprintf(stderr, " %02x", code[i]);
             std::fprintf(stderr, "\n");
+        }
         }
     }
     std::fprintf(stderr, "flboot: fsbase now=%016llx tcb=%016llx tid=%lu\n",

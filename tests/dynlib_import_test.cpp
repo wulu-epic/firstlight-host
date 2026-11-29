@@ -12,6 +12,7 @@ namespace {
 
 using fl::elf::CollectImports;
 using fl::elf::DynamicInfo;
+using fl::elf::FindImportBySlot;
 using fl::elf::ImportRecord;
 using fl::elf::ParseDynamic;
 
@@ -184,6 +185,22 @@ TEST(dyn_collect_rejects_table_past_blob) {
     std::string err;
     CHECK_FALSE(CollectImports(d.info, d.bytes, &recs, &err));
     CHECK_FALSE(err.empty());
+}
+
+TEST(dyn_find_import_by_slot_matches_exact_offset) {
+    std::vector<ImportRecord> recs(2);
+    recs[0].relOffset = 0xE97000;
+    recs[1].relOffset = 0xE98008;
+    const ImportRecord* hit = FindImportBySlot(recs, 0xE98008);
+    CHECK(hit == &recs[1]);
+    CHECK(FindImportBySlot(recs, 0xE97000) == &recs[0]);
+}
+
+TEST(dyn_find_import_by_slot_miss_returns_null) {
+    std::vector<ImportRecord> recs(1);
+    recs[0].relOffset = 0xE97000;
+    CHECK(FindImportBySlot(recs, 0xdeadbeef) == nullptr);
+    CHECK(FindImportBySlot({}, 0xE97000) == nullptr);
 }
 
 }  // namespace

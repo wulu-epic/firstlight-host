@@ -273,3 +273,26 @@ TEST(libkernel_pthread_registration_complete) {
                         "pthread_self", "pthread_join", "clock_gettime", "gettimeofday"};
     for (const char* n : px) CHECK(f.Posix(n) != nullptr);
 }
+
+// Call-site-pinned ABI (ADR-006): the real eboot's Havok critical-section
+// init calls these with one pointer arg (attr object) and checks == 0; the
+// settype call site passes (attr, 2). Names confirmed via the verified NID
+// derivation against flinspect --slot records (slots 0xe98008/0xe98010).
+TEST(libposix_mutexattr_family_call_site_abi) {
+    ThreadFixture f;
+    using AttrFn = int32_t(FL_SYSV_ABI*)(void*);
+    using SetTypeFn = int32_t(FL_SYSV_ABI*)(void*, int32_t);
+    auto init = As<AttrFn>(f.Posix("pthread_mutexattr_init"));
+    auto settype = As<SetTypeFn>(f.Posix("pthread_mutexattr_settype"));
+    auto destroy = As<AttrFn>(f.Posix("pthread_mutexattr_destroy"));
+    CHECK(init != nullptr);
+    CHECK(settype != nullptr);
+    CHECK(destroy != nullptr);
+
+    uint8_t attr[8];
+    for (auto& b : attr) b = 0xff;  // game passes uninitialized stack memory
+    CHECK_EQ(init(attr), 0);
+    CHECK_EQ(settype(attr, 2), 0);  // observed call-site type value
+    CHECK_EQ(*reinterpret_cast<int32_t*>(attr), 2);
+    CHECK_EQ(destroy(attr), 0);
+}

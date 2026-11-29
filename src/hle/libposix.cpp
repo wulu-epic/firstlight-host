@@ -69,6 +69,22 @@ int32_t FL_SYSV_ABI PxMutexUnlock(void* mutex) {
     return 0;
 }
 
+// POSIX mutex attrs (guest object: int32 type at offset 0, same convention
+// as the scePthread* siblings). Call-site verified on the pinned target:
+// init/destroy take (attr), settype takes (attr, type) with observed
+// type=2; success returns 0 (the game assert-checks == 0).
+int32_t FL_SYSV_ABI PxMutexattrInit(void* attr) {
+    if (attr == nullptr) return EINVAL;
+    *static_cast<int32_t*>(attr) = 0;
+    return 0;
+}
+int32_t FL_SYSV_ABI PxMutexattrSettype(void* attr, int32_t type) {
+    if (attr == nullptr || type < 0 || type > 4) return EINVAL;
+    *static_cast<int32_t*>(attr) = type;
+    return 0;
+}
+int32_t FL_SYSV_ABI PxMutexattrDestroy(void*) { return 0; }
+
 uint64_t FL_SYSV_ABI PxSelf() { return CurrentThreadHandle(); }
 
 int32_t FL_SYSV_ABI PxJoin(uint64_t thread, void** result) {
@@ -118,6 +134,9 @@ void InstallLibposix(fl::nids::Registry* reg) {
     r("pthread_mutex_lock", &PxMutexLock);
     r("pthread_mutex_trylock", &PxMutexTrylock);
     r("pthread_mutex_unlock", &PxMutexUnlock);
+    r("pthread_mutexattr_init", &PxMutexattrInit);
+    r("pthread_mutexattr_settype", &PxMutexattrSettype);
+    r("pthread_mutexattr_destroy", &PxMutexattrDestroy);
     r("pthread_self", &PxSelf);
     r("pthread_join", &PxJoin);
     r("clock_gettime", &PxClockGettime);
