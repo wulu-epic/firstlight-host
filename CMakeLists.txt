@@ -31,6 +31,8 @@ add_library(fl_host STATIC
   src/crypto/sha256.cpp
   src/crypto/aes_block_bcrypt.cpp
   src/crypto/xts_engine.cpp
+  src/crypto/rsa_private.cpp
+  src/crypto/fake_keyset_data.cpp
 )
 target_include_directories(fl_host PUBLIC src)
 
@@ -55,6 +57,7 @@ add_executable(fl_tests
   tests/sha256_test.cpp
   tests/hmac_sha256_test.cpp
   tests/aes_xts_test.cpp
+  tests/rsa_private_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
