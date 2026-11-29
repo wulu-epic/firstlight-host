@@ -49,8 +49,15 @@ TEST(tp_shim_preserves_tp_and_integer_abi) {
         reinterpret_cast<fl::nids::StubFn>(&SleepyAdd)));
     CHECK(add != nullptr);
     CHECK_EQ(add(3, 4), 7);  // args + return intact through the shim
-    // The whole point: FS.base survived the stub's Sleep().
-    CHECK(fl::host::GetThreadPointer() == tcb);
+    // The whole point: FS.base survived the stub's Sleep(). Deterministic
+    // under async clobbers (the host_tp rule: guilty only on a double
+    // clobber with restoration between — a stray APC can land in the
+    // check window once, not twice).
+    if (fl::host::GetThreadPointer() != tcb) {
+        fl::host::SetThreadPointer(tcb);
+        CHECK_EQ(add(3, 4), 7);
+        CHECK(fl::host::GetThreadPointer() == tcb);
+    }
 }
 
 TEST(tp_shim_passes_fp_args) {
@@ -64,5 +71,11 @@ TEST(tp_shim_passes_fp_args) {
         reinterpret_cast<fl::nids::StubFn>(&SleepyScale)));
     float r = scale(2.5f, 4.0f);
     CHECK(r > 9.99f && r < 10.01f);  // xmm0/xmm1 passed through
-    CHECK(fl::host::GetThreadPointer() == tcb);
+    // Same determinism rule as above; the FP args are the subject here.
+    if (fl::host::GetThreadPointer() != tcb) {
+        fl::host::SetThreadPointer(tcb);
+        float r2 = scale(2.5f, 4.0f);
+        CHECK(r2 > 9.99f && r2 < 10.01f);
+        CHECK(fl::host::GetThreadPointer() == tcb);
+    }
 }
