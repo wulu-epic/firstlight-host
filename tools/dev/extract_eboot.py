@@ -2,10 +2,10 @@
 """Exploration reference for the extraction chain (see PROGRESS.md session 3).
 
 Walks: decrypted outer PFS image -> pfs_image.dat (PFSC v2) -> inner PFS ->
-eboot.bin. This is the REFERENCE for the C++ port in flpkg (to be TDD'd
-against synthetic fixtures); keep it behaviorally in sync until the port
-lands. Layouts: docs/formats.md (all VERIFIED). Needs dump/extracted/
-update_pfs_image.dec from `flpkg pfs decrypt`.
+eboot.bin. SUPERSEDED by the C++ port (src/pfs/ + `flpkg pfs extract`,
+byte-identical output verified 2026-11-29). Kept as a readable layout
+commentary for docs/formats.md archaeology; not run in CI.
+Layouts: docs/formats.md (all VERIFIED).
 """
 import struct, zlib, os, sys
 

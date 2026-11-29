@@ -98,7 +98,7 @@ XTS chain (PfsGenEncKey, flatz `XtsDecryptReader`):
 
 Measured: update image 2,557,804,544 B decrypts in ~31 s (batched ECB).
 
-## PFS filesystem structures (VERIFIED — pending C++ port)
+## PFS filesystem structures (VERIFIED — ported to `src/pfs/`)
 
 - Dinode top (0x60): mode u16@0, link u16@2, flags u32@4, size u64@8,
   size_uncompressed u64@0x10, 4×time u64, 4×nsec u32, uid/gid u32,
@@ -118,7 +118,12 @@ Measured: update image 2,557,804,544 B decrypts in ~31 s (batched ECB).
   uroot = {pfs_image.dat}. Inner PFS (mode 0x8): uroot = {art, sce_module,
   sce_sys, eboot.bin, playgo.pgm, sce_discmap.plt, sce_discmap_patch.plt}.
 
-## PFSC v2 (`pfs_image.dat`) (VERIFIED — LibOrbisPkg PFSCReader)
+## PFSC v2 (`pfs_image.dat`) (VERIFIED — LibOrbisPkg PFSCReader; `src/pfs/pfsc_reader.cpp`)
+
+Real header fields (update pkg): u1=0, u2=2, blockSize=0x10000,
+align=0x10000, u3=0, table@0x400, data@0x80000, rounded=4,245,684,224
+(= 64,784 chunks exactly; map has chunkCount+1 entries, last = end
+sentinel = file size).
 
 Header: magic "PFSC"@0, block_size@0xC, block_table_offset@0x18,
 block_data_offset@0x20, rounded_file_size@0x28 (uncompressed size).
@@ -132,6 +137,11 @@ decompresses to block_size bytes:
 Update pkg: 64,784 chunks × 64 KiB ≈ 3.96 GiB uncompressed.
 
 ## eboot.bin (VERIFIED — update pkg, 18,185,397 bytes)
+
+Tooling: `flpkg pfs extract <image.dec> <outDir> [--file <path>]` runs the
+full chain (outer PFS → pfs_image.dat → PFSC → inner PFS → tree rooted at
+`uroot`). Verified byte-identical to the python reference (SHA-256
+693dc18504f30ae106bcd33cbb0c1d29a3dbbdb330754ee9dc2194ca6b56e240).
 
 Fake-signed PS4 **SELF** (magic 0x1D3D154F); ELF at offset 0x160:
 x86-64 (EM_X86_64), e_type 0xFE10 (SCE executable), OS/ABI 9 (FreeBSD),

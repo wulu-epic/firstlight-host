@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 3 — full extraction chain solved; eboot.bin in hand)
+· **Last updated:** 2026-11-29 (session 4 — extraction chain fully ported to C++, byte-verified)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -24,6 +24,7 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 10 | Real dump fingerprinting + version pin | ✅ Done | **CUSA00575 base + v1.04 update pinned** (SHA-256 in docs/formats.md) |
 | 10a | PKG parsing (header/entries/names) + param.sfo | ✅ Done | `flpkg list/sfo/extract`; layout verified vs both pkgs |
 | 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ✅ Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
+| 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ✅ Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
 | 11 | Orbis HLE: libkernel, FS/PFS, saves | 📋 Phase 2 | Worklist from real dump drives it |
 | 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001 |
 | 13 | GCN → SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
@@ -35,28 +36,42 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 kickoff — import decoding.** The complete extraction chain is
-solved and verified end-to-end on the real update pkg: PKG → EKPFS chain
-(dk3 RSA → AES-CBC → RSA, both digest oracles pass) → PFS XTS (4 KiB
-sectors) → outer PFS → pfs_image.dat (PFSC v2) → inner PFS → **eboot.bin**
-(18,185,397 B fake SELF, ELF @0x160, x86-64, 11 PHDRs incl. SCE_DYNLIBDATA
-2.4 MB). All structures in docs/formats.md (VERIFIED). Crypto stack is
-TDD'd in C++ (SHA-256/HMAC/AES-XTS/RSA-2048, KAT-verified, 60+ tests); the
-PFS/PFSC/dir walking exists as an exploration script (tools/ next).
+**Phase 2 kickoff — import decoding.** The whole extraction stack is now
+C++ and verified byte-identical to the python reference on the real update
+image: `flpkg pfs extract` walks outer PFS → pfs_image.dat (PFSC v2) →
+inner PFS → game tree (`--file eboot.bin` = single file). Library:
+`src/pfs/{pfs_dirent,pfs_dinode,pfs_fmap,inflate_raw,pfsc_reader,pfs_volume,
+pfs_extract}` + vendored `third_party/puff` (zlib license). 122 tests.
+Next: SELF unwrap + the real Orbis import decoder.
 
 ## Next Actions (in order)
 
-1. Port the PFS/PFSC/dir extraction chain to C++ in `flpkg` (TDD with
-   synthetic fixtures) — python exploration script is the reference.
-2. SELF unwrap in flinspect (FSELF header → embedded ELF) + Orbis import
-   decoder (DT_SCE_* in DYNAMIC + SCE_DYNLIBDATA tables) → record the real
-   import encoding in docs/formats.md (VERIFIED).
-3. Generate `docs/worklists/CUSA00575-v1.04.json` (the master HLE task
+1. SELF unwrap in flinspect (FSELF header → embedded ELF) + Orbis import
+   decoder (DT_SCE_NEEDED_MODULE pairs in DYNAMIC + SCE_DYNLIBDATA tables)
+   → record the real import encoding in docs/formats.md (VERIFIED).
+2. Generate `docs/worklists/CUSA00575-v1.04.json` (the master HLE task
    list) from the decoded imports.
-4. Write Phase 2 HLE plan from that worklist (libkernel, FS/PFS, saves,
+3. Write Phase 2 HLE plan from that worklist (libkernel, FS/PFS, saves,
    video out, pad; clang-cl toolchain).
 
 ## Recent Log
+
+- **2026-11-29 (session 4):** Ported the full extraction chain to C++,
+  TDD, one responsibility per file (122 tests total): pfs_dirent (dirent
+  walking, hostile-input stops), pfs_dinode (4 map formats + super-root
+  block_sig64), pfs_fmap (direct/indirect/double-indirect/contiguous
+  resolution), inflate_raw (vendored puff.c from zlib contrib, zlib
+  license; python-zlib KAT vectors, generated via checked-in script),
+  pfsc_reader (stored/sparse/2+deflate chunk rules as a BlobSource),
+  pfs_volume (dinode table, file/dir reads, path lookup, streaming),
+  pfs_extract (recursive tree extraction), `flpkg pfs extract` CLI.
+  VERIFIED byte-identical to the python reference on the real update
+  image (eboot.bin SHA-256 693dc185… matches). Debug notes: a use-after-
+  move null deref in PfscReader::Open (caught by instrumented bracketing)
+  and a test-data collision with the length-driven chunk rules (deflate
+  payload must be < blockSize) — neither rose to smart-debugging-skill
+  level per its improvement bar (noted here, not in the skill). Synthetic
+  fixture builders added (tests/pfs_synth.h, tests/pfs_image_builder.h).
 
 - **2026-11-29 (session 3, tooling):** Adopted the user-supplied
   `smart-debugging` skill as the project's debugging methodology of record
