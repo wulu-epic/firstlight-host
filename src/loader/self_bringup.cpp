@@ -5,6 +5,7 @@
 #include "loader/sce_relocs.h"
 #include "elf/self_image.h"
 #include "nids/nid_derive.h"
+#include "nids/tp_shim.h"
 
 namespace fl::loader {
 namespace {
@@ -76,7 +77,7 @@ bool PatchSceImports(const fl::elf::DynamicInfo& info, std::span<const uint8_t> 
         const fl::nids::ImportKey key{
             NameById(blob, info, info.neededModules, e.moduleIndex),
             NameById(blob, info, info.importLibs, e.libIndex), nid};
-        auto fn = reg.Resolve(key);
+        auto fn = fl::nids::TpShimPool::Wrap(reg.Resolve(key));
         if (fn == nullptr) {
             wl.Record(key, 0);
             unresolved->push_back(key);

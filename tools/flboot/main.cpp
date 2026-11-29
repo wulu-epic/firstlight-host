@@ -28,6 +28,7 @@
 #include "elf/elf_image.h"
 #include "elf/self_image.h"
 #include "hle/libc_all.h"
+#include "hle/libc_internal_math.h"
 #include "hle/libc_mspace.h"
 #include "hle/libkernel_equeue.h"
 #include "hle/libkernel_memory.h"
@@ -62,6 +63,7 @@ void FL_SYSV_ABI GameExit() { longjmp(g_exitJmp, 1); }
 // faults such as stack overflows. Identifies WHICH HLE stub faulted by
 // matching the faulting address against the registry.
 const fl::nids::Registry* g_reg = nullptr;
+uint64_t g_tlsTcb = 0;
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     const CONTEXT* c = ex->ContextRecord;
@@ -95,20 +97,69 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
             }
         }
     }
+    // SELF-HEALING TP RECOVERY: waitable transitions (and likely APC/user
+    // callbacks) destroy a wrfsbase-set FS.base on Windows asynchronously,
+    // so guest TLS reads (fs:[N]) can fault with a linear address near 0
+    // even though every HLE call is shim-restored (nids/tp_shim). When the
+    // faulting instruction is FS-prefixed and we own a TCB, re-establish
+    // the thread pointer and retry: the fault is spurious by construction.
+    if (ex->ExceptionRecord->ExceptionCode == 0xC0000005ul && g_tlsTcb != 0 &&
+        g_tlsTcb < 0x800000000000ull) {
+        const auto* healCode = reinterpret_cast<const unsigned char*>(c->Rip);
+        bool fsPrefixed = false;
+        for (int i = 0; i < 4; ++i) {
+            const unsigned char b = healCode[i];
+            if (b == 0x64) {
+                fsPrefixed = true;
+                break;
+            }
+            const bool isPrefix = (b >= 0x40 && b <= 0x4f) || b == 0x66 ||
+                                  b == 0xf2 || b == 0xf3;
+            if (!isPrefix) break;
+        }
+        if (fsPrefixed) {
+            static unsigned long heals = 0;
+            heals += 1;
+            std::fprintf(stderr,
+                         "flboot: [tp-heal #%lu] fs access fault at rip=%016llx "
+                         "access=%p; restoring tp\n",
+                         heals, static_cast<unsigned long long>(c->Rip), accessAddr);
+            fl::host::SetThreadPointer(reinterpret_cast<void*>(g_tlsTcb));
+            return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+        }
+    }
     std::fprintf(stderr,
                  "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx "
-                 "rsp=%016llx rax=%016llx rdi=%016llx rsi=%016llx rdx=%016llx "
+                 "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
+                 "rdi=%016llx rsi=%016llx rdx=%016llx "
                  "stub=%s in=%s off=0x%llx access=%s%p\n",
                  ex->ExceptionRecord->ExceptionCode,
                  ex->ExceptionRecord->ExceptionAddress,
                  static_cast<unsigned long long>(c->Rip),
                  static_cast<unsigned long long>(c->Rsp),
                  static_cast<unsigned long long>(c->Rax),
+                 static_cast<unsigned long long>(c->Rbx),
+                 static_cast<unsigned long long>(c->Rcx),
                  static_cast<unsigned long long>(c->Rdi),
                  static_cast<unsigned long long>(c->Rsi),
                  static_cast<unsigned long long>(c->Rdx), stub, moduleName,
                  static_cast<unsigned long long>(c->Rip - modBase),
                  accessWrite == 1 ? "write " : "read ", accessAddr);
+    {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(c->Rip), &mbi, sizeof mbi) != 0 &&
+            mbi.State == MEM_COMMIT) {
+            std::fprintf(stderr, "flboot: code@rip:");
+            const auto* code = reinterpret_cast<const unsigned char*>(c->Rip);
+            for (int i = -8; i < 8; ++i) std::fprintf(stderr, " %02x", code[i]);
+            std::fprintf(stderr, "\n");
+        }
+    }
+    std::fprintf(stderr, "flboot: fsbase now=%016llx tcb=%016llx tid=%lu\n",
+                 static_cast<unsigned long long>(
+                     reinterpret_cast<uint64_t>(fl::host::GetThreadPointer())),
+                 static_cast<unsigned long long>(g_tlsTcb),
+                 static_cast<unsigned long>(GetCurrentThreadId()));
     std::fprintf(stderr, "flboot: stack slots:");
     const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
     for (int i = 0; i < 24; ++i) {
@@ -158,6 +209,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibcString(reg);
     fl::hle::InstallLibcStdio(reg);
     fl::hle::InstallLibcMspace(reg);
+    fl::hle::InstallLibcInternalMath(reg);
     fl::hle::InstallLibcStdlib(reg);
     fl::hle::InstallLibcTimeMath(reg);
     fl::hle::InstallServiceErrorStubs(reg);
@@ -267,6 +319,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "flboot: TLS: %s\n", err.c_str());
         return 1;
     }
+    g_tlsTcb = reinterpret_cast<uint64_t>(tls.tcbHost);
     if (!fl::host::SetThreadPointer(tls.tcbHost)) {
         std::fprintf(stderr, "flboot: cannot set thread pointer\n");
         return 1;

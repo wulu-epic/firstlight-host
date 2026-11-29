@@ -36,9 +36,13 @@ class TrapMap {
     size_t used_ = 0;
 
   public:
-    // Internal: called from the generated trap stubs.
-    static uint64_t Record(uint64_t id, uint64_t a1, uint64_t a2, uint64_t a3,
-                           uint64_t a4, uint64_t a5, uint64_t a6);
+    // Internal: called from the generated trap stubs. `ret` is the guest
+    // return address (the exact call site); `xa`/`xb` are the caller's first
+    // two FP registers (raw bits) - FP arguments live there, invisible to
+    // the integer capture. 0 for either means "not captured" (MSVC).
+    static uint64_t Record(uint64_t id, uint64_t ret, uint64_t xa, uint64_t xb,
+                           uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                           uint64_t a5, uint64_t a6);
     static TrapMap* live_;  // the map receiving Record() calls
 };
 

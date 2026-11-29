@@ -89,6 +89,12 @@ bool NidValueFrom11(std::string_view nid, uint64_t* out) {
     return true;
 }
 
+std::string NidString11(uint64_t value) {
+    uint8_t bytes[8];
+    for (int i = 0; i < 8; ++i) bytes[i] = static_cast<uint8_t>(value >> (8 * i));
+    return EncodeNidString(bytes);
+}
+
 bool ParseNidEntryName(std::string_view entry, NidEntryName* out) {
     // "<11-char nid>#<libChar>#<modChar>" = 15 chars.
     if (entry.size() != 15 || entry[11] != '#' || entry[13] != '#') return false;

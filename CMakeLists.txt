@@ -51,6 +51,8 @@ add_library(fl_host STATIC
   src/hle/alloc_guard.cpp
   src/hle/mspace.cpp
   src/hle/libc_mspace.cpp
+  src/hle/libc_internal_math.cpp
+  src/nids/tp_shim.cpp
   src/hle/libpad.cpp
   src/hle/pad_state.cpp
   src/hle/libvideo_out.cpp
@@ -111,6 +113,9 @@ add_executable(fl_tests
   tests/pad_video_test.cpp
   tests/alloc_guard_test.cpp
   tests/mspace_test.cpp
+  tests/libc_math_test.cpp
+  tests/host_tp_test.cpp
+  tests/tp_shim_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
   tests/worklist_test.cpp

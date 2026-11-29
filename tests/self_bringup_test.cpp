@@ -11,6 +11,7 @@
 #include "fixtures/fixture_min.h"
 #include "loader/self_bringup.h"
 #include "nids/nid_derive.h"
+#include "nids/tp_shim.h"
 #include "test_harness.h"
 
 namespace {
@@ -181,7 +182,11 @@ TEST(patch_sce_imports_writes_stub_addresses) {
     CHECK_EQ(wl.Count(), 0u);
     uint64_t slot = 0;
     std::memcpy(&slot, as.Translate(0x40000 + 0x500), 8);
-    CHECK_EQ(slot, reinterpret_cast<uint64_t>(&typedStub));
+    // The slot holds the TP-preserving shim of the stub (identity only on
+    // hosts without FS-base control); Wrap is idempotent so the address
+    // is stable and comparable.
+    CHECK_EQ(slot, reinterpret_cast<uint64_t>(
+                       fl::nids::TpShimPool::Wrap(reinterpret_cast<fl::nids::StubFn>(&typedStub))));
 }
 
 TEST(patch_sce_imports_records_unresolved_without_stubbing) {

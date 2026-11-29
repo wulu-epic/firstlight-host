@@ -29,6 +29,10 @@ std::string EncodeNidString(const uint8_t h8[8]);
 uint64_t NidValue(std::string_view symbolName);
 bool NidValueFrom11(std::string_view nid, uint64_t* out);
 
+// Inverse of NidValueFrom11: the 11-char NID string for a u64 NID
+// (value = LE read of the decoded bytes; VERIFIED round-trip).
+std::string NidString11(uint64_t value);
+
 // A dynstr import entry is "<nid>#<libIndexChar>#<moduleIndexChar>"
 // (docs/formats.md). Indexes are encoded with the same alphabet, 'A' = 0;
 // library indexes start at 0, module indexes at 1 (OpenOrbis wiki).
