@@ -65,6 +65,21 @@ structs, SystemService status, dialog events, VideoOut SetBufferAttribute mappin
    libSceGnmDriver imports are all traps today).
 
 ## Recent Log
+- **2026-11-29 (session 14):** THE WORK-DISPATCH CRASH RESOLVED and the
+  game REACHED FIOS2. Root cause: the real scePthreadAttr_t is 8 bytes
+  (compiler cookie placement proves it); our 32-byte attr overlay zeroed
+  the game's stack canary -> __stack_chk_fail (identified via
+  `flinspect --find`: Ou3iL1abvng = slot 0xe972a8 = the compiler's
+  stack-smasher handler, 8010 call sites) -> abort tail dereferenced
+  stale registers -> the misleading NULL-call crash. Attr family now uses
+  an 8-byte opaque handle (host config block), regression-tested at the
+  byte level. flboot now runs past thread spawn, work dispatch, and into
+  Fios2 file I/O: the trap log shows sceFiosFHOpen/sceFiosTime* call
+  shapes and the game HANGS there (timeout, no crash) — P2.7's exact
+  entry point. Tooling: flinspect --find (NID->slot). Skill +1
+  (cookie-placement reveals guest type sizes). Commits `9a27361`,
+  `0c957ef`, `312bd94`.
+
 - **2026-11-29 (session 13):** the mutexattr assert resolved end-to-end and
   the boot advanced into thread spawn. Chain: `flinspect --slot` (new;
   `elf::FindImportBySlot`, tested) resolved the asserted call's GOT slots to
