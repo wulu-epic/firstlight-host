@@ -8,6 +8,43 @@
 namespace fl::pfs {
 namespace {
 
+// BlobSource view of a file inside a PFS volume: maps file offsets to the
+// file's own blocks in the underlying image (used to read the PFSC stream
+// without extracting it). ReadAt honors the exact-read contract.
+class VolumeFileSource : public fl::pkg::BlobSource {
+public:
+    VolumeFileSource(std::shared_ptr<const fl::pkg::BlobSource> src,
+                     std::vector<int64_t> blocks, uint64_t size, uint32_t blockSize)
+        : src_(std::move(src)), blocks_(std::move(blocks)), size_(size), blockSize_(blockSize) {}
+
+    uint64_t Size() const override { return size_; }
+
+    bool ReadAt(uint64_t off, std::span<uint8_t> out) const override {
+        if (out.size() > size_ || off > size_ - out.size()) return false;
+        size_t done = 0;
+        while (done < out.size()) {
+            const uint64_t pos = off + done;
+            const uint64_t blockIdx = pos / blockSize_;
+            const size_t inBlock = static_cast<size_t>(pos % blockSize_);
+            if (blockIdx >= blocks_.size()) return false;
+            const size_t take = std::min<size_t>(out.size() - done, blockSize_ - inBlock);
+            const uint64_t imgOff = static_cast<uint64_t>(blocks_[blockIdx]) * blockSize_;
+            if (!src_->ReadAt(imgOff + inBlock, out.subspan(done, take))) return false;
+            done += take;
+        }
+        return true;
+    }
+
+private:
+    std::shared_ptr<const fl::pkg::BlobSource> src_;
+    std::vector<int64_t> blocks_;
+    uint64_t size_ = 0;
+    uint32_t blockSize_ = 0;
+};
+
+}  // namespace
+namespace {
+
 uint64_t Rd64(const uint8_t* p) {
     uint64_t v = 0;
     for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
@@ -119,6 +156,49 @@ bool PfsVolume::FeedFile(uint64_t ino,
         left -= take;
         if (left == 0) break;
     }
+    return true;
+}
+
+bool PfsVolume::FileSize(uint64_t ino, uint64_t* size, std::string* err) const {
+    if (size == nullptr) {
+        if (err != nullptr) *err = "FileSize: null size out";
+        return false;
+    }
+    std::vector<int64_t> blocks;
+    return FileBlocks(ino, &blocks, size, err);
+}
+
+bool PfsVolume::ReadPrefix(uint64_t ino, uint64_t maxn, std::vector<uint8_t>* out,
+                           std::string* err) const {
+    out->clear();
+    std::vector<int64_t> blocks;
+    uint64_t size = 0;
+    if (!FileBlocks(ino, &blocks, &size, err)) return false;
+    const uint64_t want = std::min<uint64_t>(maxn, size);
+    std::vector<uint8_t> buf(sb_.blockSize);
+    for (int64_t no : blocks) {
+        if (out->size() >= want) break;
+        if (!src_->ReadAt(static_cast<uint64_t>(no) * sb_.blockSize, buf)) {
+            *err = "PFS file block unreadable";
+            return false;
+        }
+        const size_t take =
+            static_cast<size_t>(std::min<uint64_t>(want - out->size(), buf.size()));
+        out->insert(out->end(), buf.begin(), buf.begin() + take);
+    }
+    return true;
+}
+
+bool PfsVolume::OpenFileSource(uint64_t ino, std::shared_ptr<fl::pkg::BlobSource>* out,
+                               std::string* err) const {
+    if (out == nullptr) {
+        if (err != nullptr) *err = "OpenFileSource: null out";
+        return false;
+    }
+    std::vector<int64_t> blocks;
+    uint64_t size = 0;
+    if (!FileBlocks(ino, &blocks, &size, err)) return false;
+    *out = std::make_shared<VolumeFileSource>(src_, std::move(blocks), size, sb_.blockSize);
     return true;
 }
 

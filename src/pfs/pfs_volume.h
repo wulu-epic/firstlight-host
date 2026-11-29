@@ -32,6 +32,18 @@ public:
     // Whole-file read into memory (capped at 512 MiB — use StreamFileTo for
     // container-sized files like pfs_image.dat).
     bool ReadFile(uint64_t ino, std::vector<uint8_t>* out, std::string* err) const;
+    // File size in bytes (from the dinode map).
+    bool FileSize(uint64_t ino, uint64_t* size, std::string* err) const;
+    // Head of a file, at most maxn bytes — bounded reads for magic sniffing
+    // on container-sized files (reads only the leading blocks).
+    bool ReadPrefix(uint64_t ino, uint64_t maxn, std::vector<uint8_t>* out,
+                    std::string* err) const;
+    // Random-access read-only view of one file as a BlobSource — e.g. the
+    // PFSC pfs_image.dat inside this volume (no intermediate extraction).
+    // The view captures the block map at open time; the volume and its
+    // underlying source must outlive it.
+    bool OpenFileSource(uint64_t ino, std::shared_ptr<fl::pkg::BlobSource>* out,
+                        std::string* err) const;
     // Block-streamed file copy with bounded memory; *written (optional)
     // receives the byte count.
     bool StreamFileTo(uint64_t ino, std::FILE* out, uint64_t* written,

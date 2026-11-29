@@ -181,4 +181,61 @@ TEST(pfs_volume_over_pfsc_full_stack) {
     CHECK(data == hello);
 }
 
+TEST(pfs_volume_file_size_matches_content) {
+    std::vector<uint8_t> hello;
+    const auto img = MakePfsImage(0x0, 4096, Tree(&hello));
+    std::shared_ptr<MemoryBlobSource> src;
+    auto vol = OpenVolume(img, &src);
+    std::string err;
+    uint64_t size = 0;
+    CHECK(vol->FileSize(3, &size, &err));  // hello.bin = 5000 B
+    CHECK_EQ(size, (uint64_t)5000);
+    CHECK(vol->FileSize(5, &size, &err));  // deep.txt = 4 B
+    CHECK_EQ(size, (uint64_t)4);
+    CHECK(!vol->FileSize(999, &size, &err));
+    CHECK(!err.empty());
+}
+
+TEST(pfs_volume_read_prefix_returns_head_bytes) {
+    std::vector<uint8_t> hello;
+    const auto img = MakePfsImage(0x0, 4096, Tree(&hello));
+    std::shared_ptr<MemoryBlobSource> src;
+    auto vol = OpenVolume(img, &src);
+    std::string err;
+    std::vector<uint8_t> out;
+    CHECK(vol->ReadPrefix(3, 4, &out, &err));  // hello.bin head
+    CHECK_EQ(out.size(), (size_t)4);
+    for (size_t i = 0; i < 4; ++i) CHECK_EQ(out[i], hello[i]);
+    // Prefix longer than the file returns the whole file.
+    CHECK(vol->ReadPrefix(5, 64, &out, &err));
+    CHECK_EQ(out.size(), (size_t)4);
+    CHECK_EQ(out[0], (uint8_t)'d');
+}
+
+TEST(pfs_volume_file_source_random_access_across_blocks) {
+    std::vector<uint8_t> hello;
+    const auto img = MakePfsImage(0x0, 4096, Tree(&hello));
+    std::shared_ptr<MemoryBlobSource> src;
+    auto vol = OpenVolume(img, &src);
+    std::string err;
+    std::shared_ptr<fl::pkg::BlobSource> file;
+    CHECK(vol->OpenFileSource(3, &file, &err));  // hello.bin = 5000 B over 2 blocks
+    CHECK(file != nullptr);
+    CHECK_EQ(file->Size(), (uint64_t)5000);
+    // Whole content matches.
+    std::vector<uint8_t> out;
+    CHECK(file->ReadAtVec(0, 5000, &out));
+    CHECK(out == hello);
+    // A read CROSSELS the 4096-byte block boundary and still matches.
+    CHECK(file->ReadAtVec(4090, 20, &out));
+    for (size_t i = 0; i < 20; ++i) CHECK_EQ(out[i], hello[4090 + i]);
+    // Out-of-range reads fail (BlobSource contract).
+    CHECK(!file->ReadAtVec(4990, 20, &out));
+    CHECK(!file->ReadAtVec(0, 5001, &out));
+    // Unknown inode fails.
+    std::shared_ptr<fl::pkg::BlobSource> bad;
+    CHECK(!vol->OpenFileSource(999, &bad, &err));
+    CHECK(!err.empty());
+}
+
 }  // namespace
