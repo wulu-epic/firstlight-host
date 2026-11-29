@@ -43,6 +43,9 @@ add_library(fl_host STATIC
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
   src/hle/printf_engine.cpp
+  src/hle/service_error_stubs.cpp
+  src/hle/service_error_data.cpp
+  src/hle/libkernel_services.cpp
   src/hle/libposix.cpp
   src/mem/direct_memory.cpp
   src/hle/sync_objects.cpp
@@ -94,6 +97,7 @@ add_executable(fl_tests
   tests/libkernel_pthread_test.cpp
   tests/libkernel_memory_test.cpp
   tests/libc_test.cpp
+  tests/service_stubs_test.cpp
   tests/nid_derive_test.cpp
   tests/nid_db_test.cpp
   tests/worklist_test.cpp
