@@ -382,6 +382,41 @@ from its audio headers when the dump arrives.
   (R8G8B8A8-as-depth), BC-block views on 1D images, image metadata
   (HTILE/CMASK/DBUF). Second Son hits all of these in shadPS4 today.
 
+## Real eboot memory map and PHDR facts (VERIFIED, CUSA00575 v1.04 eboot)
+
+Captured by `flboot` (prints the PHDR table) and pinned by the smoke.
+
+PHDR table (index, type, file offset, vaddr, filesz, memsz):
+
+    [0]  1          0x004000  0x000000  0xdba370  0xdba370   PT_LOAD RX code
+    [1]  0x61000010 0xdc0000  0xdbc000  0x0dc268  0x00e0000  SCE reloc/GOT
+    [2]  1          0xea0000  0xe9c000  0x06e9e0  0x7399d4f  PT_LOAD RW data+bss
+    [3]  0x61000001 0xea0000  0xe9c000  0x000048  0x0000048  SCE procparam
+    [4]  2          0x1157338 0x000000  0x000a40  0x0000a40  PT_DYNAMIC (nested in dynlibdata)
+    [5]  3          0x004000  0x000000  0x000015  0x0000015  PT_INTERP
+    [6]  7          0xea0060  0xe9c060  0x000004  0x0000030  PT_TLS
+    [7]  0x6474e550 0xd6319c  0xd5f19c  0x05b1d4  0x05b1d4   GNU_EH_FRAME
+    [8]  0x61000000 0xf0e9e0  0x000000  0x249398  0x0       SCE_DYNLIBDATA
+    [9]  0x70000000 0x1157d80 0x000000  0x000034  0x0       SCE comment
+    [10] 0x70000001 0x1157db4 0x000000  0x000551  0x0       SCE comment
+
+Rules derived (each crash-coupled to a flboot failure, then fixed):
+
+- **PHDR 0x61000010 (SCE reloc/GOT) carries guest memory** and must be
+  mapped (writable). The import slots live there (observed slot 0xe972a8).
+  Mapping only PT_LOADs left every slot in it unmappable.
+- **PT_TLS has no SELF chain piece of its own**: its template bytes are
+  sliced from the containing PT_LOAD's data (delta of p_offsets). TLS:
+  filesz 4, memsz 0x30, at vaddr 0xe9c060.
+- **SELF chain ids repeat**: signed metadata blobs share ids with data
+  pieces (id 1 matches a 28KB blob and the 890KB data piece). The data
+  piece is the one whose fileSize == the PHDR's p_filesz.
+- **Windows MEM_COMMIT must lie within one reserved region** (winerr=487
+  otherwise): our 64KB granule reservations commit one granule at a time.
+- Entry point 0x6ffd70 executes natively; the first trapped imports carry
+  a call shaped like `catchReturnFromMain(&EntryParams, entry)` — the
+  libc init path's ABI confirmed by call-site evidence.
+
 ## Version pinning
 
 One release + one region + base + latest update. The pin (file hashes of

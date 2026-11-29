@@ -36,24 +36,50 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 (HLE core) IN PROGRESS — P2.2 COMPLETE.** P2.1 done (libkernel
-time tranche, typed `Registry::RegisterFn`). P2.2 done: kernel-style entry
-transfer (verified end-to-end under clang-cl), Variant II TLS blocks,
-fixed-address memory mapping (non-PIE guest contract, `7f9add0`),
-`BringUpSelf` SELF segment-chain loading + SCE import slot patching
-(`11742bb`). 167 tests, both toolchains green (MSVC = capability-limited
-branch, ADR-003); CTest 5/5. Remaining P2.2: the dev-only real-eboot
-smoke (records where the game stops; needs P2.3+ stubs to get far).
+**Phase 2 (HLE core) NEARLY COMPLETE — real eboot EXECUTING.**
+P2.3-P2.9 all landed this session (see Recent Log): sync/equeue, threads
++ POSIX, direct memory + PRT apertures, libc (72/99 fns), documented-error
+service stubs (147 across 19 libraries), pad + video-out services, and
+the dev-only smoke **tools/flboot, through which the real game's x86-64
+entry (0x6ffd70) now executes natively on Windows** with call-site trap
+evidence being collected. 207 tests (MSVC) / 208 (clang-cl), CTest green.
+
+Remaining surface: Fios2 (41 imports — ABI unverifiable from sources;
+the trap smoke pins it from call sites), the ~20 unverified-shape stubs
+(Rtc structs, SystemService status, dialog events, VideoOut
+SetBufferAttribute mapping), and the triaged-unregistered libc families
+(sscanf, CRT math internals, Json2). The first trap evidence already
+shows the libc init path (a `catchReturnFromMain`-shaped call carrying
+the entry address).
 
 ## Next Actions (in order)
 
-1. P2.3 libkernel sync + equeue (semas, event flags, equeue + user events).
-2. P2.4 threads (scePthread* + libScePosix pthreads, `__error` errno slot).
-3. P2.5 direct memory (7 imports over AddressSpace + budget allocator).
-4. P2.6 libc (99 imports, thin wrappers) + libSceJson2 subset.
-5. P2.7 Fios2 FS (41 imports over host FS + extracted-tree mount).
-6. P2.8 video out + pad; P2.9 services + documented-error stubs (Net/Http/Np).
-7. Dev-only eboot smoke (tools/flboot: trap stubs identify the first gap).
+1. Iterate on flboot trap evidence: implement the trapped imports whose
+   signatures the logs pin (libc init path first), re-run until the game
+   reaches Fios2; pin the Fios2 ABI from its call sites and implement
+   P2.7 over the host FS + extracted-tree mount.
+2. Resolve the remaining unverified shapes from call-site evidence
+   (Rtc, SystemService, dialogs, SetBufferAttribute).
+3. Phase 3: GNM driver + GCN->SPIR-V (the game's next hard stop — 85
+   libSceGnmDriver imports are all traps today).
+
+## Recent Log
+
+- **2026-11-29 (session 10):** P2.3-P2.9 + the first native execution of
+  the real game binary. Commits: `5b40be3` (P2.3 sync/equeue), `868a8d1`
+  (P2.4 pthread+POSIX+guest-handle convention), `bb462d0` (P2.5 direct
+  memory + PRT apertures), `c0a3b2e` (P2.6 libc + shadPS4 printf engine
+  vendored per ADR-008; NID derivation cross-validated against shadPS4's
+  strings), `5313b5d` (P2.9 service stubs + small real services),
+  `0e6e5b4` (P2.8 pad + video out), `299d37c`/`69163d5`/`c950a76`
+  (mapping root-cause fixes + trap map + flboot). Verified real-eboot
+  facts in docs/formats.md (SCE reloc PHDR 0x61000010 must be mapped;
+  chain ids repeat -> exact-size piece match; PT_TLS inside PT_LOAD;
+  Windows per-granule MEM_COMMIT rule). Fios2 decision: ABI unverifiable
+  from any source (OpenOrbis `Fios2.h` is unprototyped `void f()`), so
+  per ADR-006 the family stays unregistered pending trap call-site
+  evidence. smart-debugging: 2 revision-log entries (value-less errors;
+  assertion arithmetic as a suspect).
 
 ## Recent Log
 
