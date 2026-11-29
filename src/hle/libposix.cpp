@@ -22,9 +22,12 @@ struct GuestTimeval {
     int64_t usec = 0;
 };
 
-int32_t FL_SYSV_ABI PxAttrInit(GuestAttrLayout* a) {
+// The real pthread_attr_t is 8 bytes (a pointer; stack-canary stomp
+// regression — see libkernel_pthread.cpp): the slot holds a host config
+// block pointer and must never be over-written past 8 bytes.
+int32_t FL_SYSV_ABI PxAttrInit(GuestAttrLayout** a) {
     if (a == nullptr) return EINVAL;
-    *a = GuestAttrLayout{};
+    *a = new GuestAttrLayout{};
     return 0;
 }
 

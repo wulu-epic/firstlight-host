@@ -253,6 +253,83 @@ TEST(libposix_time_calls_fill_fields) {
     CHECK(tv.usec >= 0 && tv.usec < 1000000);
 }
 
+// REGRESSION (stack-canary stomp, work-dispatch crash root cause): the
+// real scePthreadAttr_t is 8 BYTES (FreeBSD-derived: pthread_attr_t is a
+// pointer; proven by the game's compiler placing the stack cookie at
+// attr+8). A 32-byte overlay write zeroes the caller's canary and the
+// game's __stack_chk_fail fires later. The attr stubs must never write
+// past 8 bytes at the guest's attr pointer.
+TEST(sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes) {
+    ThreadFixture f;
+    using AttrInitFn = uint32_t(FL_SYSV_ABI*)(void*);
+    using AttrSetFn = uint32_t(FL_SYSV_ABI*)(void*, uint64_t);
+    using AttrSetStateFn = uint32_t(FL_SYSV_ABI*)(void*, int32_t);
+    using AttrDestroyFn = uint32_t(FL_SYSV_ABI*)(void*);
+    auto init = As<AttrInitFn>(f.Libk("scePthreadAttrInit"));
+    auto setstack = As<AttrSetFn>(f.Libk("scePthreadAttrSetstacksize"));
+    auto setdetach = As<AttrSetStateFn>(f.Libk("scePthreadAttrSetdetachstate"));
+    auto destroy = As<AttrDestroyFn>(f.Libk("scePthreadAttrDestroy"));
+    CHECK(init != nullptr);
+    CHECK(setstack != nullptr);
+    CHECK(setdetach != nullptr);
+    CHECK(destroy != nullptr);
+
+    uint8_t frame[40];
+    for (auto& b : frame) b = 0xAB;          // all caller memory pristine
+    void* attr = frame + 8;                   // the guest's 8-byte attr slot
+    uint8_t* canary = frame + 16;             // the "cookie" right after it
+    CHECK_EQ(init(attr), 0u);
+    CHECK_EQ(setstack(attr, 0x8000), 0u);
+    CHECK_EQ(setdetach(attr, 1), 0u);
+    for (int i = 0; i < 24; ++i) {            // frame[16..40) must be untouched
+        CHECK_EQ(canary[i], 0xAB);
+    }
+    CHECK_EQ(destroy(attr), 0u);
+}
+
+// Regression probe (work-dispatch crash): the real eboot's spawn passes
+// (out, attr, fn, arg, name) and expects the entry to run ON A NEW THREAD
+// with rdi == arg. The flboot smoke faulted inside the game's thread-entry
+// wrapper with rdi == &attr and the spawn's frame below it, so this pins
+// exactly those two properties at the stub level.
+TEST(sce_pthread_create_entry_receives_arg_on_new_thread) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    CHECK(create != nullptr);
+
+    struct Seen {
+        void* arg = nullptr;
+        const void* callerAttr = nullptr;
+        std::thread::id caller;
+        std::thread::id ranOn;
+        bool ran = false;
+    };
+    static Seen s;
+    s = Seen{};
+    struct Entry {
+        static void* FL_SYSV_ABI Run(void* raw) {
+            s.arg = raw;
+            s.ranOn = std::this_thread::get_id();
+            s.ran = true;
+            return nullptr;
+        }
+    };
+    uint64_t handle = 0;
+    int32_t attrObj[8] = {0};
+    s.callerAttr = attrObj;
+    s.caller = std::this_thread::get_id();
+    void* sentinel = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));
+    CHECK_EQ(create(&handle, attrObj, &Entry::Run, sentinel, "probe"), 0u);
+    CHECK_EQ(join(handle, nullptr), 0u);
+    CHECK(s.ran);
+    CHECK_EQ(s.arg, sentinel);            // the ARG reaches the entry, not &attr
+    CHECK(s.ranOn != s.caller);           // the entry runs on a new thread
+}
+
 TEST(libkernel_pthread_registration_complete) {
     ThreadFixture f;
     const char* libk[] = {

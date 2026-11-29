@@ -13,61 +13,83 @@ namespace {
 
 using EntryFn = void* (FL_SYSV_ABI*)(void*);
 
-// --- attrs (guest-storage overlays) ---
-uint32_t FL_SYSV_ABI AttrInit(GuestAttrLayout* a) {
+// --- attrs ---
+// The real scePthreadAttr_t is 8 BYTES (FreeBSD-derived: pthread_attr_t is
+// a pointer; proven on the target by the game's compiler placing its stack
+// cookie at attr+8). The guest slot holds a HOST pointer to the config
+// block; these stubs must never write past those 8 bytes — a 32-byte
+// overlay zeroed the caller's stack canary and tripped __stack_chk_fail
+// (stack-canary stomp regression, tests/libkernel_pthread_test.cpp).
+GuestAttrLayout* AttrCfg(const void* a) {
+    return a == nullptr ? nullptr : *static_cast<GuestAttrLayout* const*>(a);
+}
+uint32_t FL_SYSV_ABI AttrInit(GuestAttrLayout** a) {
     if (a == nullptr) return kErrorEinval;
-    *a = GuestAttrLayout{};
+    *a = new GuestAttrLayout{};
     return 0;
 }
-uint32_t FL_SYSV_ABI AttrDestroy(GuestAttrLayout*) { return 0; }
-uint32_t FL_SYSV_ABI AttrSetstacksize(GuestAttrLayout* a, uint64_t size) {
-    if (a == nullptr || size == 0) return kErrorEinval;
-    a->stackSize = size;
-    return 0;
-}
-uint32_t FL_SYSV_ABI AttrSetdetachstate(GuestAttrLayout* a, int state) {
-    if (a == nullptr || (state != 0 && state != 1)) return kErrorEinval;
-    a->detachState = state;
-    return 0;
-}
-uint32_t FL_SYSV_ABI AttrSetinheritsched(GuestAttrLayout* a, int v) {
+uint32_t FL_SYSV_ABI AttrDestroy(GuestAttrLayout** a) {
     if (a == nullptr) return kErrorEinval;
-    a->inheritsched = v;
+    delete AttrCfg(a);
+    *a = nullptr;
     return 0;
 }
-uint32_t FL_SYSV_ABI AttrSetschedpolicy(GuestAttrLayout* a, int policy) {
-    if (a == nullptr) return kErrorEinval;
-    a->schedPolicy = policy;
+uint32_t FL_SYSV_ABI AttrSetstacksize(GuestAttrLayout** a, uint64_t size) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr || size == 0) return kErrorEinval;
+    cfg->stackSize = size;
     return 0;
 }
-uint32_t FL_SYSV_ABI AttrSetschedparam(GuestAttrLayout* a, const int32_t* prio) {
-    if (a == nullptr || prio == nullptr) return kErrorEinval;
-    a->prio = *prio;  // struct sched_param { int sched_priority; }
+uint32_t FL_SYSV_ABI AttrSetdetachstate(GuestAttrLayout** a, int state) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr || (state != 0 && state != 1)) return kErrorEinval;
+    cfg->detachState = state;
     return 0;
 }
-uint32_t FL_SYSV_ABI AttrGetschedparam(const GuestAttrLayout* a, int32_t* prio) {
-    if (a == nullptr || prio == nullptr) return kErrorEinval;
-    *prio = a->prio;
+uint32_t FL_SYSV_ABI AttrSetinheritsched(GuestAttrLayout** a, int v) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr) return kErrorEinval;
+    cfg->inheritsched = v;
     return 0;
 }
-uint32_t FL_SYSV_ABI AttrSetaffinity(GuestAttrLayout* a, uint64_t mask) {
-    if (a == nullptr) return kErrorEinval;
-    a->affinity = mask;
+uint32_t FL_SYSV_ABI AttrSetschedpolicy(GuestAttrLayout** a, int policy) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr) return kErrorEinval;
+    cfg->schedPolicy = policy;
+    return 0;
+}
+uint32_t FL_SYSV_ABI AttrSetschedparam(GuestAttrLayout** a, const int32_t* prio) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr || prio == nullptr) return kErrorEinval;
+    cfg->prio = *prio;  // struct sched_param { int sched_priority; }
+    return 0;
+}
+uint32_t FL_SYSV_ABI AttrGetschedparam(GuestAttrLayout** a, int32_t* prio) {
+    const auto* cfg = AttrCfg(a);
+    if (cfg == nullptr || prio == nullptr) return kErrorEinval;
+    *prio = cfg->prio;
+    return 0;
+}
+uint32_t FL_SYSV_ABI AttrSetaffinity(GuestAttrLayout** a, uint64_t mask) {
+    auto* cfg = AttrCfg(a);
+    if (cfg == nullptr) return kErrorEinval;
+    cfg->affinity = mask;
     return 0;
 }
 
 // --- threads ---
-uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout* attr, EntryFn fn,
+uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout** attr, EntryFn fn,
                                   void* arg, const char* name) {
     if (out == nullptr || fn == nullptr) return kErrorEinval;
     auto* t = new HostThread();
-    if (attr != nullptr) {
-        t->prio = attr->prio;
-        t->affinity = attr->affinity;
+    const GuestAttrLayout* cfg = AttrCfg(attr);
+    if (cfg != nullptr) {
+        t->prio = cfg->prio;
+        t->affinity = cfg->affinity;
     }
     if (name != nullptr) t->name = name;
     RegisterThread(t);
-    const bool detached = attr != nullptr && attr->detachState == 1;
+    const bool detached = cfg != nullptr && cfg->detachState == 1;
     // The spawned thread must establish its own TLS block before the first
     // guest instruction (the game's workers read fs:[N]; evidence: the
     // work-dispatch crash with fsbase=0 on a worker).
