@@ -4,6 +4,7 @@
 
 #include <cstring>
 
+#include "hle/kernel_errors.h"
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
 
@@ -49,6 +50,30 @@ int32_t FL_SYSV_ABI SceVideoOutGetDeviceCapabilityInfo_(int32_t /*handle*/, void
     return 0;
 }
 
+int32_t FL_SYSV_ABI SceVideoOutColorSettingsSetGamma_(void* settings, uint32_t size,
+                                         float gamma) {
+    if (settings == nullptr || size < 16) return kErrorEinval;
+    // Documented fill (the game never reads the slot back — it forwards
+    // it to AdjustColor_ — so only the write extent is call-site
+    // verified): gamma at +0, neutral 1.0f in the remaining float slots.
+    auto* f = static_cast<float*>(settings);
+    f[0] = gamma;
+    f[1] = 1.0f;
+    f[2] = 1.0f;
+    f[3] = 1.0f;
+    return 0;
+}
+
+int32_t FL_SYSV_ABI SceVideoOutAdjustColor_(int32_t handle, const void* /*settings*/,
+                               uint32_t size) {
+    if (size < 16) return kErrorEinval;
+    // Return untested at every call site. The game passes -1 before it
+    // owns a handle (the observed boot path): the documented Einval.
+    // A real handle applies nothing yet (ADR-015 boot-advance no-op).
+    if (handle < 0) return kErrorEinval;
+    return 0;
+}
+
 void InstallVideoOutConfigure(fl::nids::Registry* reg) {
     const char* mod = "libSceVideoOut";
     auto r = [reg, mod](const char* name, void* fn) {
@@ -61,6 +86,10 @@ void InstallVideoOutConfigure(fl::nids::Registry* reg) {
       reinterpret_cast<void*>(&SceVideoOutConfigureOutputMode_));
     r("sceVideoOutGetDeviceCapabilityInfo_",
       reinterpret_cast<void*>(&SceVideoOutGetDeviceCapabilityInfo_));
+    r("sceVideoOutColorSettingsSetGamma_",
+      reinterpret_cast<void*>(&SceVideoOutColorSettingsSetGamma_));
+    r("sceVideoOutAdjustColor_",
+      reinterpret_cast<void*>(&SceVideoOutAdjustColor_));
 }
 
 }  // namespace fl::hle

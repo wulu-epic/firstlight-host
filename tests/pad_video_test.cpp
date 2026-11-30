@@ -2,6 +2,7 @@
 #include "hle/libpad.h"
 #include "hle/libvideo_out.h"
 #include "hle/pad_state.h"
+#include "hle/video_out_configure.h"
 #include "hle/video_out_state.h"
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
@@ -19,6 +20,7 @@ struct MediaFixture {
     MediaFixture() {
         fl::hle::InstallPad(&reg);
         fl::hle::InstallVideoOut(&reg);
+        fl::hle::InstallVideoOutConfigure(&reg);
     }
     fl::nids::StubFn Fn(const char* lib, const char* n) {
         return reg.Resolve({lib, lib, fl::nids::NidValue(n)});
@@ -104,11 +106,13 @@ TEST(video_out_buffers_and_flip_status) {
     CHECK(status(999, &fs) != 0);  // invalid handle fails honestly
 }
 
-TEST(unverified_video_shapes_stay_unregistered) {
+TEST(video_out_surface_fully_registered) {
     MediaFixture f;
     // Session 17 pinned SetBufferAttribute/ConfigureOutputMode_/ModeSetAny_/
-    // GetDeviceCapabilityInfo_ from call sites and registered them; the
-    // color-family shapes below remain unverified and stay trapped.
-    CHECK(f.Fn("libSceVideoOut", "sceVideoOutAdjustColor_") == nullptr);
-    CHECK(f.Fn("libSceVideoOut", "sceVideoOutColorSettingsSetGamma_") == nullptr);
+    // GetDeviceCapabilityInfo_; session 19 pinned the color pair from its
+    // four call sites. No unverified libSceVideoOut shapes remain.
+    CHECK(f.Fn("libSceVideoOut", "sceVideoOutAdjustColor_") != nullptr);
+    CHECK(f.Fn("libSceVideoOut", "sceVideoOutColorSettingsSetGamma_") != nullptr);
+    CHECK(f.Fn("libSceVideoOut", "sceVideoOutSetBufferAttribute") != nullptr);
+    CHECK(f.Fn("libSceVideoOut", "sceVideoOutModeSetAny_") != nullptr);
 }

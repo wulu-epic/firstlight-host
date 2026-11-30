@@ -60,4 +60,41 @@ TEST(device_capability_info_writes_eight_bytes) {
     CHECK_EQ(buf[8], 0xAB);  // extent: exactly the size argument
 }
 
+TEST(set_gamma_fills_the_16_byte_settings_slot_only) {
+    // Call-site pinned: (settings*, size=16, gamma in xmm0), paired with
+    // AdjustColor_ at all four call sites; returns untested there.
+    float slot[4 + 2];  // 16-byte slot + canaries
+    for (auto& w : slot) w = -123.0f;
+    using Fn = int32_t(FL_SYSV_ABI*)(void*, uint32_t, float);
+    Fn fn = &fl::hle::SceVideoOutColorSettingsSetGamma_;
+    CHECK_EQ(fn(&slot[1], 16, 0.75f), 0);
+    CHECK(slot[1] == 0.75f);   // documented fill: gamma at +0
+    CHECK(slot[2] == 1.0f);
+    CHECK(slot[3] == 1.0f);
+    CHECK(slot[4] == 1.0f);
+    CHECK(slot[0] == -123.0f);  // extent: exactly `size` bytes
+    CHECK(slot[5] == -123.0f);
+}
+
+TEST(set_gamma_rejects_short_size_without_writes) {
+    float slot[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+    using Fn = int32_t(FL_SYSV_ABI*)(void*, uint32_t, float);
+    Fn fn = &fl::hle::SceVideoOutColorSettingsSetGamma_;
+    CHECK(fn(slot, 8, 0.5f) != 0);
+    CHECK(slot[0] == -1.0f);
+    CHECK(slot[3] == -1.0f);
+}
+
+TEST(adjust_color_documents_invalid_handle_and_noop_applies) {
+    // The game passes -1 before opening a handle (the observed boot
+    // path) and never tests the return at any of the four call sites.
+    float settings[4] = {0.5f, 1.0f, 1.0f, 1.0f};
+    using Fn = int32_t(FL_SYSV_ABI*)(int32_t, const void*, uint32_t);
+    Fn fn = &fl::hle::SceVideoOutAdjustColor_;
+    CHECK(fn(-1, settings, 16) != 0);
+    CHECK_EQ(fn(1, settings, 16), 0);  // valid handle: no-op apply
+    CHECK(settings[0] == 0.5f);        // const: settings untouched
+    CHECK(fn(1, settings, 8) != 0);    // short size rejected
+}
+
 }  // namespace
