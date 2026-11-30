@@ -166,6 +166,28 @@ Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh) {
     return MakeOp(rc == 0 ? 0 : rc, rc == 0 ? 1 : 0);
 }
 
+// sceFiosFHPread is attr-first 5-arg WITH a callback (pinned at the
+// game's own call site 0x20488a: lea rdi,[rsp+0x40] = the attr;
+// esi=[r8+0x78] = the fh; rdx = the buffer; rcx = the size; r8 = the
+// offset). Positional read: the fh cursor must not move (pread
+// semantics). The completion fires exactly once with code == status.
+Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
+                         int32_t size, int64_t offset) {
+    const Completion c{attr};
+    auto it = Table().find(fh);
+    if (it == Table().end() || it->second == nullptr) {
+        return MakeOp(c.Done(kFiosErrorEbadf), 0);
+    }
+    std::FILE* f = it->second;
+    const long cur = std::ftell(f);
+    if (std::fseek(f, static_cast<long>(offset), SEEK_SET) != 0) {
+        return MakeOp(c.Done(kFiosErrorEinval), 0);
+    }
+    const size_t n = std::fread(buf, 1, static_cast<size_t>(size), f);
+    std::fseek(f, cur, SEEK_SET);  // pread semantics: cursor unmoved
+    return MakeOp(c.Done(0), static_cast<int64_t>(n));
+}
+
 int32_t Fios2OpWait(Fios2Op op) {
     // synchronous completion: every op is already done
     auto it = Ops().find(op);

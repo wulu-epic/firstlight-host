@@ -1,10 +1,15 @@
 // Tests for the libSceFios2 completion-callback contract.
 //
-// ABI pinned from the game's own completion trampoline (file-vaddr 0x202ea0):
-//   cb(rdi = attr.userPtr, esi = status, edx = event) -> int32
+// ABI pinned from the game's own completion trampoline (file-vaddr
+// 0x202ea0) AND its end consumer (session 22: the handler writes its
+// 4th argument, rcx, to the op's result code at +0x7c — an argument the
+// trampoline forwards without ever setting it; the wrapper-level pin
+// alone misses it):
+//   cb(rdi = attr.userPtr, esi = status, edx = event, ecx = code) -> int32
 // with event == 1 delivered exactly once when the op completes (the
-// trampoline's `cmp edx, 1` gate ignores every other event), and status =
-// 0 on success / the negative Fios2 error otherwise. The trampoline's
+// trampoline's `cmp edx, 1` gate ignores every other event), status =
+// 0 on success / the negative Fios2 error otherwise, and code == the
+// result recorded into the op. The trampoline
 // arg1 plays the exact role of the game's job object (identical
 // [x+0x18] -> lock inc [+0x10] pattern as the dispatcher at 0x202d33),
 // i.e. arg1 is the attr's userPtr.
@@ -109,6 +114,42 @@ TEST(fios2_callback_null_attr_and_null_callback_are_safe) {
     fl::hle::Fios2OpAttr attr{};  // callback == nullptr
     CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
     CHECK_EQ(g_rec.calls, 0);
+}
+
+TEST(fios2_submit_pread_is_positional_and_fires_the_callback_code) {
+    // Call-site pinned (session 23, guest 0x20488a):
+    //   sceFiosFHPread(attr, fh, buf, size, offset) — attr-first 5-arg,
+    //   the attr carries a callback. Positional: the fh cursor must NOT
+    //   move. Fires the completion callback exactly once with code =
+    //   status (ADR-016's 4th argument).
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
+    g_rec = CallRecord{};
+    char buf[8] = {};
+    const fl::hle::Fios2Op op =
+        fl::hle::Fios2SubmitPread(&attr, fh, buf, 3, 4);
+    CHECK(op > 0);
+    CHECK_EQ(std::string(buf, 3), "o w");  // "hello world" bytes 4..6
+    CHECK_EQ(fl::hle::Fios2FHTell(fh), 0);  // cursor unmoved
+    CHECK_EQ(fl::hle::Fios2OpGetActualCount(op), 3);
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.code, 0);  // the 4th argument carries the result code
+    CHECK_EQ(fl::hle::Fios2OpWait(op), 0);
+}
+
+TEST(fios2_submit_pread_bad_fh_fires_the_error_code) {
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    g_rec = CallRecord{};
+    char buf[8] = {};
+    const fl::hle::Fios2Op op =
+        fl::hle::Fios2SubmitPread(&attr, 999, buf, 3, 0);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.code, fl::hle::kFiosErrorEbadf);  // the callback reports it
+    CHECK_EQ(fl::hle::Fios2OpWait(op), fl::hle::kFiosErrorEbadf);
 }
 
 TEST(fios2_seek_family_is_attr_less_and_never_fires_callbacks) {

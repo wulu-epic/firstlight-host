@@ -62,6 +62,11 @@ int32_t FL_SYSV_ABI SceFiosFHClose(const void* attr, Fios2Fh fh) {
     return Fios2SubmitClose(attr, fh);
 }
 
+Fios2Op FL_SYSV_ABI SceFiosFHPread(const void* attr, Fios2Fh fh, void* buf,
+                                   int32_t size, int64_t offset) {
+    return Fios2SubmitPread(attr, fh, buf, size, offset);
+}
+
 int32_t FL_SYSV_ABI SceFiosFHCloseSync(const void* attr, Fios2Fh fh) {
     return Fios2FHCloseSync(attr, fh);
 }
@@ -120,6 +125,7 @@ void InstallLibFios2(fl::nids::Registry* reg) {
     r("sceFiosFHTell", reinterpret_cast<void*>(&SceFiosFHTell));
     r("sceFiosFHGetSize", reinterpret_cast<void*>(&SceFiosFHGetSize));
     r("sceFiosFHClose", reinterpret_cast<void*>(&SceFiosFHClose));
+    r("sceFiosFHPread", reinterpret_cast<void*>(&SceFiosFHPread));
     r("sceFiosFHCloseSync", reinterpret_cast<void*>(&SceFiosFHCloseSync));
     r("sceFiosOpWait", reinterpret_cast<void*>(&SceFiosOpWait));
     r("sceFiosOpDelete", reinterpret_cast<void*>(&SceFiosOpDelete));
