@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 19 — Fios2 callbacks cracked the asset stall; boot reaches the shader-cache stage)
+· **Last updated:** 2026-11-29 (session 20 — shader-cache crash decoded: the per-thread TLS object at TCB-16 is never initialized before first use)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -39,26 +39,24 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**The boot advances on Fios2 completion callbacks.** Session 19 root-
-caused the asset-stage stall: our Fios2 completed ops synchronously
-(ADR-014) but never fired `SceFiosOpAttr.callback`, so the game's
-workload state machines could never advance and the drain poll (guest
-0x388240) waited forever. The callback ABI is pinned from the game's
-own completion trampoline (`cb(userPtr, status, event=1)`, file-vaddr
-0x202ea0; arg1 matches the dispatcher's job-object deref pattern at
-0x202d33). With the fix the boot cleared the asset stage AND the
-VideoOut color stage (AdjustColor_/SetGamma_ implemented from their
-four call sites) and now reaches the **shader-cache load stage**
-(`all_shaders.xpps`). The current frontier is a NULL-object deref at
-guest 0x85e0f4 in that stage (rdx=0x22953370000 — suspect a 32-vs-64-
-bit value class).
+**The shader-cache-stage crash is fully decoded (mechanism level).** The
+game walks its core per-thread object through the TLS offset table:
+`mov rax, fs:[0]; add rax, [0xe97260] (= -16); mov rax, [rax]` and then
+dispatches a virtual method through the object — with the TLS slot at
+TCB-16 still 0, the walk dereferences NULL (guest 0x84e0f4:
+`mov rdi, [rax+0x58]`, rax=0). The game has a LAZY initializer for this
+slot (guest 0x69d390: `if (*(TCB+off)==0) *slot = create()+init()`), and
+the hot reader at 0x84e0c0 assumes it ran. 1252 code sites share this
+core object; the offset table at vaddr 0xe97250..0xe97270 holds the
+negative TCB offsets (-32/-16/-24/-48). The remaining question is the
+INIT FLOW: which caller passes -16 to the lazy getter first, and why
+that init did not run before the first hot read in our boot.
 
-Also landed: `host::EnsureThreadPointer` (self-healing guest-TP guard
-for host->guest callback paths; tp-heal events #4-6 observed healing
-live), and the pad_video_test fixture fix (its 'unregistered'
-assertions were vacuous — the fixture never installed the configure
-family). 279 tests, CTest green on both toolchains (verified by
-running fl_tests).
+Also landed: crash-diag stack-slot labels (module+off) and
+bias-corrected guest addresses in every crash print — the raw OS rip is
+the HOST address (guest + 0x10000 load bias) and reading it as a guest
+vaddr cost half the session through a misaligned wrong-function decode.
+Both toolchains green; 279 tests unchanged.
 
 Remaining surface: the shader-cache crash, the KCAP `.xpps` shader
 container + the present/flip path (first pixels), GNM submit +
@@ -68,11 +66,15 @@ sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. THE SHADER-CACHE CRASH: NULL-object deref at guest 0x85e0f4 after
-   the all_shaders.xpps open; rdx=0x22953370000 smells like a 32-bit
-   value read as 64-bit (the FH/op-handle class). Decode the fn at
-   0x85e0f4 + the value's source (which stub return feeds it), then
-   fix per the anchor rule.
+1. THE TLS -16 INIT FLOW: find which caller passes -16 to the lazy
+   getter (guest 0x69d390, 374 callers) and why that init did not run
+   before the hot reader (guest 0x84e0c0). Candidates: (a) an
+   early-CRT init gated behind a wrong-returning stub (the Fios2
+   callback class), (b) an init-order issue where our TLS template's
+   layout makes the game see 0 where its writer wrote elsewhere, (c) a
+   per-thread init our spawn wrapper must trigger. Method: decode the
+   -16 getter call sites (rbx/offset source), trace their caller chain,
+   and probe the getter's entry per offset.
 2. The KCAP `.xpps` shader-cache container (docs/formats.md sketch) +
    the present/flip path — first pixels via VideoOut present + a
    Vulkan clear/blit, or the ffmpeg splash (splash_america.bsf).
@@ -83,6 +85,26 @@ sscanf/Json2.
    demands them.
 
 ## Recent Log
+- **2026-11-29 (session 20 — shader-cache crash decoded to the TLS
+  init flow):** The hunt corrected its own footing early: the crash
+  rip printed by the diag is the OS-raw HOST address (guest vaddr +
+  0x10000), and decoding it as a guest address pointed at the wrong
+  function until the runtime code@rip window was byte-anchored against
+  the file (exact match at guest 0x84e0f4). With correct addresses the
+  mechanism is fully decoded: the game walks a core per-thread object
+  via its TLS offset table (slot 0xe97260 = -16; the table holds
+  -32/-16/-24/-48), lazily created by the getter at guest 0x69d390
+  (alloc 0x381000 + init 0x380fb0) and consumed without a null check by
+  the hot reader at 0x84e0c0 (vtable at 0xe87e68), 1252 sites total.
+  In our boot the slot is still 0 at first hot use — the init flow is
+  the remaining frontier. Instruments: fmt/fios probes traced the
+  earlier ntdll manifestation (heap-validator crash during a std::string
+  free — same root cause, one crash variant of two); probe-coverage
+  gaps (LcVfprintf unprobed, entry-vs-exit) twice produced vacuous
+  'no call active' conclusions before the in-progress wws fprintf was
+  caught. Permanent gains committed: crash-diag slot labels +
+  guest-address correction (e8929dc). Probes reverted; 279 tests
+  green both toolchains.
 - **2026-11-29 (session 19 — Fios2 callbacks crack the asset stall):**
   The producer/gate hunt decoded the full workload architecture
   (workload_submit 0x388160 -> driver list +0x48/+0x50; drain poll
