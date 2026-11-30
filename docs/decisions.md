@@ -125,7 +125,10 @@ until evidence demands it).
 
 **Consequences:** The PSARC archive layer (sceFiosArchiveMount +
 IOFilterPsarcDearchiver) stays unregistered until its call shapes are
-pinned (ADR-006); music/data-archive loads will drive that tranche.
+pinned (ADR-006); music/data-archive loads will drive that tranche. The
+deferred callback question (Rationale) is resolved by ADR-016: completion
+fires the op's callback exactly once — without it the game's workload
+state machines never advance (this was the session-19 asset stall).
 
 ## ADR-015: Boot-advance no-op stubs (2026-11-29)
 
@@ -145,3 +148,29 @@ ADR-006. A no-op with a contract-valid, meaningful value ("nothing done
 yet" is a truthful return) advances the boot to reveal the next REAL
 requirement — this is how the job-dispatch wake path, not GNM, was
 revealed as the true frontier after the GNM init calls went quiet.
+
+## ADR-016: HLE->guest callback invocation + guest-entry TP guard (2026-11-29)
+
+**Decision:** An HLE stub may invoke a guest function pointer (Fios2
+completion callbacks are the first family). The callback ABI is
+call-site-pinned before registration (ADR-006): the game's own
+trampoline and its argument dereference patterns supply the evidence —
+Fios2's contract is `cb(userPtr, status, event)`, fired exactly once per
+op with event==1 and status 0 or a negative Fios2 error (game trampoline
+file-vaddr 0x202ea0; arg1 identity matched against the dispatcher's
+job-object deref pattern at 0x202d33). Every host->guest re-entry passes
+`host::EnsureThreadPointer()` first: guest code inside a stub runs after
+host blocking primitives (fopen/fread) that destroy the wrfsbase FS.base
+(ADR-013), and the guard re-applies the recorded TCB before guest entry.
+
+**Rationale:** Without completion callbacks the game's workload state
+machines never advance — the asset-stage drain poll waited forever
+(session 19's root cause). Invoking guest code from inside a stub is a
+new hazard class (host->guest re-entry), and the FS.base destruction is
+observed (NULL writes in ntdll with fsbase=0), not theoretical; the
+EnsureThreadPointer guard + `ClobberThreadPointerForTest()` make it
+testable deterministically.
+
+**Consequences:** Callback-bearing op shapes must be pinned per family
+(only Fios2's is, so far). `tests/fios2_callback_test.cpp` and
+`tests/host_tp_test.cpp` cover both halves.

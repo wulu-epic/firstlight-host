@@ -389,6 +389,11 @@ Tests are evidence instruments too. When a synthetic binary fixture fails,
 the fixture's construction is itself a suspect — the same discipline applies
 to test code and product code. Verified construction pitfalls in this project:
 
+- Negative assertions can pass vacuously: asserting X is "unregistered"
+  proves nothing when the fixture never installs X's family (session 19:
+  two sessions of "stays trapped" truth were trivial until the fixture
+  gained the installer and the flip to `!= nullptr` failed). Verify the
+  fixture wires the code the assertion is about.
 - Integer width: fixture literals must be explicitly 64-bit. `0xAAu << 48`
   silently truncates; `0x10000 >> 48` is undefined (shifts >= the type width
   on a 32-bit literal; MSVC shifts mod 32 and produces a plausible wrong byte).
@@ -407,6 +412,11 @@ to test code and product code. Verified construction pitfalls in this project:
   identical to return addresses; verify the value lands on an
   instruction boundary (e.g. by locating the `call` that would return
   there) before building a caller chain on it.
+- Trap dumps show ALL registers, but only the ones the caller SETS before
+  a call are its arguments — the rest are stale values. Inventing
+  argument shapes from the stale registers is fabrication (session 19:
+  rcx/r8/r9 junk in the trap log nearly produced 6-arg stubs; the
+  call-site decode showed 3 args with the float in xmm0).
 
 # 8. Final Investigation Report (Tier 2 Only)
 
@@ -505,3 +515,4 @@ commit hashes and test names are the right currency.
 | 2026-11-29 | �7.4 extended: guest compiler stack layout reveals true guest-type sizes (cookie placement); never invent overlay-struct sizes for guest objects. | Session 14 work-dispatch crash: the game's cookie sat at attr+8, proving scePthreadAttr_t is 8 bytes; our invented 32-byte overlay zeroed the canary, and the failure surfaced as __stack_chk_fail plus a NULL-call crash several frames away. Regression test sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes pins the write extent. Evidence chain also used flinspect --find (NID -> slot -> thunk -> 8010 compiler-emitted call sites). | session 14 |
 | 2026-11-29 | Anchor rule extended to thread-dump stack slots (body §7.4): a slot value in a code range is not a return address until it lands on an instruction boundary. Also integrated the 2026-11-12 disassembly-anchor rule into the §7.4 body (it had existed only in this log). | Session 17 stuck-boot analysis: two watchdog stack slots (guest+0xe40b0, guest+0x2f0000) were read as caller returns; byte-anchored decoding proved one mid-instruction and the other an object-init leftover. Dropping the stack-archaeology thread and probing wait-stub return addresses instead found the real stall (the job-drain poll) in one run. | session 17 |
 | 2026-11-29 | Import call maps must include jmp-veneers (`call veneer; veneer: jmp thunk`), and wrapped-stub callers are recovered by scanning a small live-stack window from inside the stub. Instruments must also prove non-invasiveness at the depth they run. | Session 18 stall decode: a direct call->thunk scan concluded "SignalSema never called" (true) yet missed the entire GNM submit family behind 0x71d710-style veneers; the veneer decode revealed sceGnmSubmitDone as the poll's gated wake call and reframed the stall as the GPU-workload boundary. The park site was then pinned in one run by a 24-slot scan from inside the tp-wrapped CondWait stub (return addresses were unreachable via __builtin_return_address, which sees only the host shim). Deepening the watchdog's stack read to 2KB crashed the target at ~12s while 512B stayed clean — an instrument that perturbs its target invalidates its own evidence. | session 18 |
+| 2026-11-29 | Trap-dump registers are evidence, but only caller-set registers are arguments — the rest are stale (body §7.4). Negative "stays unregistered" assertions pass vacuously without fixture wiring (body §7.4). Host->guest callback re-entry is a new hazard class needing the TP guard, pinned by the fsbase=0 NULL-write signature. | Session 19 Fios2 callback fix: the trap log's rcx/r8/r9 nearly became invented 6-arg stubs until the call-site decode proved 3 args + xmm0; the pad_video_test fixture lacked the configure-family installer, making its "unverified" assertions trivial for two sessions; and guest code invoked from inside a stub ran after host fopen/fread destroyed the wrfsbase FS.base (NULL writes in ntdll, fsbase=0) — EnsureThreadPointer heals it deterministically. | session 19 |
