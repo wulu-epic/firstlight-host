@@ -49,6 +49,7 @@
 #include "thread_dump.h"
 #include "host/tp.h"
 #include "loader/bootstrap.h"
+#include "hle/fios2_completion.h"
 #include "loader/self_bringup.h"
 #include "loader/tls_template.h"
 #include "mem/address_space.h"
@@ -216,6 +217,9 @@ int main(int argc, char** argv) {
     fl::loader::SetTlsTemplate(templateBytes, tlsMem, tlsAlign);
     g_tlsTcb = reinterpret_cast<uint64_t>(tls.tcbHost);
     fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb, kLoadBias);  // after the TCB exists
+    // ADR-014 revision: fios2 completions are delivered on the runtime
+    // worker thread (the real-hardware async contract).
+    fl::hle::Fios2CompletionStartWorker();
     if (!fl::host::SetThreadPointer(tls.tcbHost)) {
         std::fprintf(stderr, "flboot: cannot set thread pointer\n");
         return 1;

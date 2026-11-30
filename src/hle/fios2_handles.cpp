@@ -5,6 +5,7 @@
 #include <string>
 
 #include "hle/fios2_core.h"
+#include "hle/fios2_completion.h"
 #include "hle/fios2_mount.h"
 #include "host/tp.h"
 
@@ -55,13 +56,12 @@ std::FILE*& Slot(Fios2Fh fh) { return Table()[fh]; }
 void Fios2FireCallback(const void* attr, int32_t status) {
     if (attr == nullptr) return;
     const auto* a = static_cast<const Fios2OpAttr*>(attr);
-    if (a->callback == nullptr) return;
-    // The callback is guest code reached from inside this stub: host
-    // blocking primitives above (fopen/fread) may have destroyed the
-    // thread pointer (the documented Windows waitable-transition class).
-    // Re-establish the guest TCB before the first guest instruction.
-    fl::host::EnsureThreadPointer();
-    a->callback(a->userPtr, status, 1, status);
+    // ADR-014 revision: completion delivery is DEFERRED (the async
+    // contract). The callback is enqueued here and delivered by
+    // Fios2PumpCompletions() at the game's next clock/fios2 entry, so the
+    // engine's per-tick state machine sees the intermediate states exactly
+    // as on real hardware's fios2 worker thread.
+    Fios2EnqueueCompletion(a->callback, a->userPtr, status);
 }
 
 void Fios2HandlesReset() {

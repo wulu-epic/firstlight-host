@@ -5,6 +5,7 @@
 #include "base/log.h"
 #include "base/sysv.h"
 #include "hle/fios2_core.h"
+#include "hle/fios2_completion.h"
 #include "hle/fios2_handles.h"
 #include "hle/fios2_types.h"
 #include "nids/import_registry.h"
@@ -20,7 +21,12 @@ int32_t FL_SYSV_ABI SceFiosInitialize(const void* params) {
 
 void FL_SYSV_ABI SceFiosTerminate() { Fios2Terminate(); }
 
-uint64_t FL_SYSV_ABI SceFiosTimeGetCurrent() { return Fios2TimeGetCurrent(); }
+uint64_t FL_SYSV_ABI SceFiosTimeGetCurrent() {
+    // ADR-014 revision: the per-tick clock entry is a completion-delivery
+    // point - queued fios2 completions land between the engine's ticks.
+    Fios2PumpCompletions();
+    return Fios2TimeGetCurrent();
+}
 
 uint64_t FL_SYSV_ABI SceFiosTimeIntervalFromNanoseconds(uint64_t ns) {
     return Fios2TimeIntervalFromNs(ns);
@@ -28,6 +34,7 @@ uint64_t FL_SYSV_ABI SceFiosTimeIntervalFromNanoseconds(uint64_t ns) {
 
 int32_t FL_SYSV_ABI SceFiosFHOpen(const void* attr, Fios2Fh* outFh, const char* path,
                                   const void* params) {
+    Fios2PumpCompletions();  // deferred-completion delivery point (ADR-014 rev)
     FL_LOG("fios2: open '%s'", path != nullptr ? path : "(null)");
     return Fios2SubmitOpen(attr, outFh, path, params);
 }
@@ -39,6 +46,7 @@ int32_t FL_SYSV_ABI SceFiosFHOpenSync(const void* attr, Fios2Fh* outFh, const ch
 }
 
 int32_t FL_SYSV_ABI SceFiosFHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
+    Fios2PumpCompletions();  // deferred-completion delivery point (ADR-014 rev)
     FL_LOG("fios2: readSync fh=%u size=%d", (unsigned)fh, (int)size);
     return Fios2FHReadSync(attr, fh, buf, size);
 }
@@ -60,11 +68,13 @@ int64_t FL_SYSV_ABI SceFiosFHGetSize(Fios2Fh fh) {
 }
 
 int32_t FL_SYSV_ABI SceFiosFHClose(const void* attr, Fios2Fh fh) {
+    Fios2PumpCompletions();  // deferred-completion delivery point (ADR-014 rev)
     return Fios2SubmitClose(attr, fh);
 }
 
 Fios2Op FL_SYSV_ABI SceFiosFHPread(const void* attr, Fios2Fh fh, void* buf,
                                    int32_t size, int64_t offset) {
+    Fios2PumpCompletions();  // deferred-completion delivery point (ADR-014 rev)
     FL_LOG("fios2: pread fh=%u size=%d off=%lld", (unsigned)fh, (int)size,
            (long long)offset);
     return Fios2SubmitPread(attr, fh, buf, size, offset);
@@ -75,6 +85,9 @@ int32_t FL_SYSV_ABI SceFiosFHCloseSync(const void* attr, Fios2Fh fh) {
 }
 
 int32_t FL_SYSV_ABI SceFiosOpWait(Fios2Op op) {
+    // The natural completion-delivery point: the game waits here, so any
+    // queued completion for this op lands before we answer (ADR-014 rev).
+    Fios2PumpCompletions();
     return Fios2OpWait(op);
 }
 
