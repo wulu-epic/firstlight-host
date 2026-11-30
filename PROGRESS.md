@@ -70,16 +70,47 @@ SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. The resource-registry miss (session 25 decoded the mechanism: the
-   +0x48 item phase never runs because [workload+0xe0] is not attached;
-   see the Open investigation block). Next: probe the attach guard
-   ([sub+0x74]==-1 at 0x391dc6) across states 18-21 - one run splits
-   H4 (the guard) from H5 (the sync-completion clear) - then fix + TDD.
-2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
+1. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
+   layout is decoded - see the session-26 entry) + the present/flip
    path (first pixels).
-3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
+2. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
    + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
    demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
+
+## RESOLVED (session 26) - the resource-registry miss / boot crash
+
+**Status: RESOLVED - the fix landed (commits 941e62e, f814819,
+f231271).** The whole chain, from the crash to the root cause:
+
+1. The dispatcher crashed on the registry lookup of key
+   0x68a09bd572ba7bab (session 24): the container is created by the
+   type-512 item methods (guest 0x604820), dispatched by the +0x48 item
+   phase.
+2. The +0x48 phase runs from the workload's state-21 poll
+   (0x391c50): `[sub+0x6c] != 4` -> state 20 -> the phase. The
+   sub-object's [+0x6c] was 4 ("done"), so the phase was skipped.
+3. [+0x6c] is set to 4 by construction (the recorder passes ecx=4
+   hardcoded at 0x4efc10) and legitimately RESET to 0 (pending) by the
+   attach fn's status-1 case (0x387076) - but only when the attach fn
+   is called during the workload's status-1 window (states 3-15).
+4. On our boot the workload's WHOLE chain (states 0..21) ran inside one
+   submit call (the synchronous fios2 completion, ADR-014 as originally
+   written): the engine's per-tick attach/driver code never observed the
+   intermediate statuses, the reset never ran, the poll skipped the
+   +0x48 phase, and the containers were never created.
+5. The fix (ADR-014 revision): the fios2 completion is DEFERRED
+   (enqueued at Fios2FireCallback, delivered by a runtime worker thread
+   + at the clock/fios2 entries). The chain's steps now interleave with
+   the engine's ticks exactly as on real hardware's fios2 worker.
+6. Supporting fixes found on the way: the guest mutex must tolerate the
+   same-thread re-lock (the callback chain re-enters its own lock scope
+   on the delivery thread; the MSVC debug STL throws on it), and the
+   completion pump's re-entrancy guard is per-thread.
+
+**Verified:** the boot completes the full shader-cache read sequence (the
+8 KCAP preads of all_shaders.xpps), the engine runs its container-
+creation phase, and flboot parks HEALTHY (EXIT=124) with zero guest
+crashes and zero trap aborts. 290 tests green, both toolchains green.
 
 ## Open investigation state (skill §3/§5) - the resource-registry miss
 
@@ -182,6 +213,42 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 26 - the boot crash FIXED: the deferred fios2
+  completion (ADR-014 revision)):** The session-25 investigation's last
+  question (why the +0x48 item phase is skipped) resolved to the root
+  cause in OUR layer: the synchronous fios2 completion collapsed the
+  engine's workload chain into one submit call, so its per-tick
+  attach/driver code never saw the intermediate workload statuses and
+  the sub-object's [sub+0x6c] was never reset from 4 ("done") to 0
+  (pending) - the state-21 poll skipped the +0x48 phase and the shader
+  containers were never created. The full decode chain (each step
+  evidence-anchored, see the RESOLVED block above): the +0x48 phase's
+  creator (0x604820), the state-21 poll's gate ([sub+0x6c]!=4 -> state
+  20), the hardcoded ecx=4 at the recorder (0x4efc10), the attach fn's
+  status-1 reset (0x387076), and the one-call attach trace (status 0,
+  +0x78 guard exiting before the reset). THE FIX: the deferred
+  completion (src/hle/fios2_completion.{h,cpp}: enqueue at
+  Fios2FireCallback, a runtime worker delivers, the pump also runs at
+  the clock/fios2 entries), plus the recursion-tolerant guest mutex
+  (the callback chain re-enters its own lock scope on the delivery
+  thread; the MSVC debug STL throws on it) and the per-thread pump
+  re-entrancy guard. VERIFIED: the boot completes the full shader-cache
+  read sequence (the 8 KCAP preads of all_shaders.xpps: 152 B header,
+  1552 B index, 6 payloads covering the whole file) and flboot parks
+  HEALTHY (EXIT=124) with zero guest crashes and zero trap aborts.
+  Commits 941e62e (the deferred completion), f814819 (the mutex),
+  f231271 (the tests). 290 tests green, both toolchains green.
+  - DIAGNOSTIC UPGRADES (permanent): the fios2 pread/readSync FL_LOG
+    (session 25, commit 8de945d) surfaced the read sequence.
+  - TOOLING NOTES: transient probes (the attach-fn entry, the
+    constructor call sites) reverted before commit. Two probe-infrastructure
+    bugs found and fixed on the way (probe arrays sized below the def
+    list overflowed into the trampoline and crashed flboot; the INT3
+    re-plant is flaky on hot single-call sites - prefer few-shot probes).
+  - REJECTED: the guest-binary force-patch (nop the poll's je at
+    0x391c60) - it proved the mechanism (the forced phase fixes the
+    boot) but is a patch to the user's game data, not an emulator-side
+    fix. The eboot was restored to its original bytes.
 - **2026-11-30 (session 25 - the registry miss mechanism decoded; the
   state machine fully mapped):** The item list is the KCAP file's own
   chunk table (all 67 registered keys are literally in all_shaders.xpps

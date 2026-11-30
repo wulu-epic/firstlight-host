@@ -108,7 +108,17 @@ value so every later EnsureThreadPointer re-applies the wrong one. A
 thread with no recorded TCB is never healed; its fault is real and gets
 reported.
 
-## ADR-014: Fios2 host design - layered mount + synchronous op completion (2026-11-29)
+## ADR-014: Fios2 host design - layered mount + ASYNC completion delivery (2026-11-29, REVISED 2026-11-30 session 26)
+
+**Revision (session 26):** the original SYNCHRONOUS completion contract is
+retired. It collapsed the engine's workload state machine (its whole
+chain ran inside one submit call, skipping a required phase - see
+PROGRESS.md session 26). The contract is now the real-hardware one:
+Fios2FireCallback ENQUEUES the completion; a runtime worker thread (the
+fios2 worker's role) delivers it via Fios2PumpCompletions(). The pump
+also runs at the game's clock/fios2 entries. Tests drive the pump
+explicitly (deterministic). Ops still complete at submit (the data is
+copied); only the CALLBACK DELIVERY is deferred.
 
 **Decision:** The libSceFios2 layer resolves the guest's paths (including
 the PS4 `/app0/...` convention) against a priority list of extracted game
