@@ -18,6 +18,14 @@ Prioritise facts over assumptions, evidence over intuition, and verification ove
 
 The objective is not to perform the most investigation. It is to perform the investigation that produces the greatest increase in certainty.
 
+> **MANDATORY WRITE LOOP (project rule, 2026-11-30):** in a Tier-2
+> investigation, every experiment result is written to `PROGRESS.md`'s
+> investigation block (the §3 hypothesis table + the §5 evidence ledger)
+> BEFORE the next action. The block opens when the investigation starts
+> and closes when it resolves. A result that exists only in the
+> conversation is lost at the next context compaction - an unwritten
+> result did not happen.
+
 # 1. Core Operating Principles
 
 ### 1.1 Epistemic Classification (Facts vs. Theories)
@@ -128,6 +136,17 @@ Escalate from Tier 1 to Tier 2 when the initial explanation proves insufficient.
 
 # 3. Investigation Workflow
 
+**The write loop is part of this workflow, not its report.** The
+investigation's state lives in `PROGRESS.md` (this repo's
+compaction-survival record), not in the session. Open the block (the
+Step 3 hypothesis table + the §5 ledger) when the investigation starts.
+After EVERY experiment result: write one ledger row and update the
+hypothesis table if beliefs changed - before choosing the next
+experiment. The cost is one small edit; the alternative is rebuilding
+the whole evidence chain from memory after a compaction (or, as this
+project proved three times, writing it only at the end and losing the
+live discipline entirely).
+
 ## Step 1: Establish the Failure
 
 Separate observable symptoms from assumptions.
@@ -203,6 +222,10 @@ Examples:
 - Comparing behaviour before and after a relevant change.
 
 Prefer high-information, low-cost experiments.
+
+Every experiment ends with its result written to the investigation
+block (the write loop above). An experiment whose result is unwritten
+has not finished.
 
 Avoid repetitive file inspection, equivalent test runs, and actions that produce no meaningful new evidence.
 
@@ -301,7 +324,9 @@ Use an evidence ledger:
 | Database instability | HYPOTHESIS | No failure observed | Untested |
 | Connection pool exhaustion | SUPPORTED | Connection metrics | Under investigation |
 
-Update the ledger when evidence changes.
+Update the ledger when evidence changes - immediately, before the next
+action (the mandatory write loop in §3; "meaningful checkpoint" means
+every experiment result, not a session-end summary).
 
 Do not repeatedly investigate previously eliminated explanations unless new evidence justifies reopening them.
 
@@ -427,6 +452,12 @@ to test code and product code. Verified construction pitfalls in this project:
   fires. Accept both forms. And when a data slot reads as zero,
   instrument its WRITERS before blaming its readers: zero can be a
   legitimate teardown from an earlier failure (session 21).
+- **A probe def list sizes its own storage:** derive the address/orig
+  arrays from the def list (`std::array` with the def count, or
+  `std::size(defs)`) - never hand-count. A def list longer than its
+  arrays overflowed into the trampoline and crashed the target twice
+  (sessions 25 and 26); a verbal "remember to size it" rule did not
+  prevent the recurrence, a code shape that cannot mis-size did.
 - Trap dumps show ALL registers, but only the ones the caller SETS before
   a call are its arguments - the rest are stale values. Inventing
   argument shapes from the stale registers is fabrication (session 19:
@@ -551,3 +582,4 @@ commit hashes and test names are the right currency.
 | 2026-11-29 | An INT3 in live code may reach a vectored handler with Rip AT the breakpoint byte - accept both Rip forms in probe matching (body §7.4). A NULL data slot can be a legitimate shutdown state: trace the writers before blaming the readers. | Session 21: the setter probe "never fired" until the Rip condition took both forms; its first hit then proved the init HAD run and the slot was zeroed by the engine teardown from main's error path - the real failure sat one gate upstream (a workload result field reading 0 after a successful record). | session 21 |
 | 2026-11-30 | ABI-pin at the END CONSUMER, not just the wrapper - a callback trampoline may forward an argument its own code never sets; and pin EVERY function from its OWN call site, never by family analogy (body §7.4). | Session 22 (commit 13b5ee6): the Fios2 trampoline forwards rcx to the handler (`mov r12d, ecx`) without ever setting it - the wrapper-level pin missed the completion-code argument and the C++ call left host garbage there, aborting the shader workload; separately sceFiosFHSeek/FHTell/FHGetSize were pinned attr-first by analogy while the game calls them FH-first attr-less (the post-open crash: attr = fh = 1 -> EBADF -> the callback fired on the handle value). Both re-pinned from the game's own call sites; the boot then parked healthy past the shader-cache stage (EXIT=124). | session 22 |
 | 2026-11-30 | A pointer field holding a small integer is a leaked SCALAR from a shared slot, not only an overflow (body §7.4): check shared/unioned slots and stale layout constants before hunting the value's writer; allocator invariants (validated frees, static_assert'd layout constants) come first for heap corruption. | Session 23 (commit ffbaef5): the mspace free-list link held 0x30 - the allocator's own back-offset value, because kHeader (32) no longer tracked sizeof(Block) (48) and shared the freeNext slot; Free also linked foreign frees unchecked. The fix + 3 regression tests moved the smoke past the corruption to the next real decode. | session 23 |
+| 2026-11-30 | The evidence/hypothesis write is an event-bound step INSIDE §3's loop (a mandatory write loop, banner in Mission), not a checkpoint niceness in §5; §5's trigger now reads "every experiment result", and the repo carries the enforcement (a standing investigation block in PROGRESS.md; AGENTS.md gates commits on it). Also §7.4: a probe def list sizes its own storage (code shape, not a verbal rule). | The gap this rule exists for recurred in three consecutive Tier-2 sessions (21, 23, 26): the rule sat ~150 lines after the workflow and triggered on "meaningful checkpoints", which defers to session end by design. Session 26's investigation built its full evidence chain (PROGRESS.md "RESOLVED (session 26)") without the required live table and wrote it only retrospectively. The probe-array overflow likewise recurred (sessions 25 and 26) despite the known note. The failure modes were placement, trigger phrasing, and friction; this change attacks all three. | session 26 review |

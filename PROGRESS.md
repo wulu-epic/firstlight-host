@@ -68,6 +68,32 @@ GNM submit + cmdproc (Phase 3), the Fios2 remainder (PSARC archive
 layer, DH/Stat), and the unverified shapes (Rtc,
 SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
+## Open investigation (skill §3/§5) - STANDING BLOCK
+
+**None open.** This block is the mandatory write surface (skill:
+MANDATORY WRITE LOOP). When a Tier-2 investigation starts, open it;
+after EVERY experiment result, write the ledger row and update the
+table BEFORE the next action; close it when the investigation resolves
+(move the final state to a `RESOLVED` record below). A session with an
+open investigation must not commit with this block unfilled.
+
+**Objective:**
+**Status:** (open / blocked / resolving)
+
+**Competing hypotheses (skill §3):**
+
+| # | Proposed cause | Supporting | Contradicting | Test | Expected | Cost |
+|---|---|---|---|---|---|---|
+| - | - | - | - | - | - | - |
+
+**Evidence ledger (skill §5):**
+
+| # | Finding | Classification | Evidence | Status |
+|---|---|---|---|---|
+| - | - | - | - | - |
+
+**Next action (max information gain):**
+
 ## Next Actions (in order)
 
 1. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
@@ -112,7 +138,10 @@ f231271).** The whole chain, from the crash to the root cause:
 creation phase, and flboot parks HEALTHY (EXIT=124) with zero guest
 crashes and zero trap aborts. 290 tests green, both toolchains green.
 
-## Open investigation state (skill §3/§5) - the resource-registry miss
+## CLOSED (session 25) - was: the resource-registry miss (skill §3/§5)
+
+Closed by session 26 (see the RESOLVED record above). Preserved as the
+investigation's evidence history.
 
 **Status: MECHANISM FULLY DECODED (session 25).** The missing
 container (key 0x68a09bd572ba7bab) is created by the type-512 item
@@ -155,7 +184,9 @@ re-run.
 
 ---
 
-## Open investigation state (skill §3/§5) - RESOLVED (session 22)
+## CLOSED (session 22) - was: the shader-workload gate (skill §3/§5)
+
+Closed in session 22. Preserved as the investigation's evidence history.
 
 **RESOLUTION:** the zeroing hunt is closed - all four hypotheses are
 resolved. The gate's record (record=0x11f877ec0, correctly stored) was
@@ -213,6 +244,22 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (docs review + the skill-compliance fix):** Every doc
+  reviewed and refreshed to the session-26 state (README status table,
+  roadmap Phase 2, the KCAP layout in formats.md, architecture's
+  component table + data flows, ADR-014's self-contradiction, testing.md,
+  worklists README, AGENTS Layout; 314 bytes of mojibake repaired;
+  ASCII-only normalized). SMART-DEBUGGING IMPROVED (per its Revision-log
+  protocol): the evidence/hypothesis write is now an event-bound step
+  inside the §3 workflow (MANDATORY WRITE LOOP, banner in Mission), not
+  a checkpoint niceness in §5; this repo carries the enforcement - a
+  standing "Open investigation" block in PROGRESS.md (the template above)
+  and AGENTS.md Hard Rule 7 (a Tier-2 session cannot commit with the
+  block unfilled). Evidence: the gap recurred in sessions 21, 23 AND 26
+  despite the old rule (placement after the workflow + the deferrable
+  "meaningful checkpoints" trigger). §7.4 also gained the probe
+  def-list-sizes-its-storage code shape (the overflow recurred in
+  sessions 25 and 26 despite the verbal note).
 - **2026-11-30 (session 26 - the boot crash FIXED: the deferred fios2
   completion (ADR-014 revision)):** The session-25 investigation's last
   question (why the +0x48 item phase is skipped) resolved to the root

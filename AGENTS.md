@@ -48,6 +48,12 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
    comment saying why.
 6. **Docs travel with code.** Any behavioral or interface change updates the
    relevant `docs/` file in the same commit.
+7. **The investigation block travels with the work (skill MANDATORY WRITE
+   LOOP).** A session that ran a Tier-2 investigation commits only with
+   `PROGRESS.md`'s standing "Open investigation" block filled (the §3
+   hypothesis table + the §5 evidence ledger, updated per experiment, not
+   written retrospectively). An unfilled block is a process violation, the
+   same class as rule 6's missing doc.
 
 ## Standards
 
