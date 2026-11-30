@@ -1,12 +1,12 @@
-# PROGRESS.md — Live Project Status
+# PROGRESS.md - Live Project Status
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 21 — the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
+· **Last updated:** 2026-11-29 (session 21 - the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
-> session — and VERIFY the written result (`git diff`) before committing:
+> session - and VERIFY the written result (`git diff`) before committing:
 > scripted `str.replace` silently no-ops on drifted text (this file's
 > header went stale for 13 sessions that way). Read `AGENTS.md` for
 > standards.
@@ -32,35 +32,29 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001; queue-setup stubs live; next after the boot wake path |
 | 13 | GCN → SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
 | 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | 📋 Phase 4 | |
-| 15 | Engine correctness (Sucker Punch quirks) | 📋 Phase 5 | The real work — Second Son engine only "boots" in shadPS4 |
+| 15 | Engine correctness (Sucker Punch quirks) | 📋 Phase 5 | The real work - Second Son engine only "boots" in shadPS4 |
 | 16 | Ship polish (launcher, FSR/DLSS, settings) | 📋 Phase 6 | |
 
 Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 planned
 
 ## Current Phase
 
-**The shader-cache crash is downstream of an init-stage FAILURE, not a
-missing init.** Session 21 mapped the per-thread allocator lifecycle
-completely: the TCB-16 object is created by init A (guest 0x729b60,
-called from main's early init at 0x30cc81), bound per worker by attach B
-(0x729c80, the task-pool trampolines), and cleared by detach C /
-set_tls(NULL) (0x72c500). An INT3 trace of the setter proved init A DID
-run and stored the object (record=0xf0b6c0 on the main TCB) — and the
-slot's zeroing was the ENGINE SHUTDOWN (0x729cf0, its second clearer at
-0x729da9) running from main's ERROR/CLEANUP path (0x30cb49, after
-task_pool_shutdown). That cleanup runs because init stage 2 (0x30ccd0)
-returns 0: its single gate (0x4ea670) drain-polls a workload and
-requires [state+0x8368] != 0 and the workload's status == 4. The
-workload IS created and recorded (probe: record=0x11f877ec0, correct
-state) and its work runs (fios2 opens all_shaders.xpps) — but the gate
-reads [state+0x8368] == 0 afterward. The zeroing of that field between
-the record and the gate read is the ONE unpinned link (next: probe the
-gate read at 0x4ea6d5 + the recorder tail at 0x4efbe7-0x4efc24 + the
-workload completion path; suspect the sync-completion race or the
-follow-up type-0x1c workload consuming the result).
+**The shader-cache workload gate is CLEARED (sessions 22-23).** The
+boot now completes the workload (state 7 continue path) and advances
+into the game's post-completion dispatch. Three verified fixes got
+there: the fios2 callback's 4th argument (the completion code, pinned
+from the game's own trampoline + handler, `13b5ee6`), the attr-less
+FH-first seek family (same commit), and the sceFiosFHPread positional
+read (`2d97e46`), plus the guest-heap integrity fix (`ffbaef5`:
+mspace kHeader tied to sizeof(Block), frees validated with loud drops).
+
+The boot's CURRENT wall is a resource-registry lookup in the gate's
+result dispatch (guest 0x4eb450): a hash-table walk misses and the
+game derefs the NULL result. See "Open investigation state" below for
+the skill §3/§5 hypothesis table and evidence ledger.
 
 Also fixed (permanent, landed): the crash filter's TP-heal restored the
-BOOT TCB on every thread — workers resumed guest code on the main
+BOOT TCB on every thread - workers resumed guest code on the main
 thread's TLS (both crash variants: the NULL-slot read and the
 string-free/heap-validator cascade), and SetThreadPointer(g_tlsTcb)
 poisoned the worker's remembered TCB. Now heals per-thread
@@ -68,11 +62,11 @@ poisoned the worker's remembered TCB. Now heals per-thread
 tcb); a thread with no recorded TCB is never healed. Crash reports now
 carry tid + the four TLS slot values.
 
-Remaining surface: the shader-cache crash, the KCAP `.xpps` shader
-container + the present/flip path (first pixels), GNM submit +
-cmdproc (Phase 3), the Fios2 remainder (PSARC archive layer, DH/Stat),
-and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs) +
-sscanf/Json2.
+Remaining surface: the resource-registry miss (current, see below), the
+KCAP `.xpps` shader container + the present/flip path (first pixels),
+GNM submit + cmdproc (Phase 3), the Fios2 remainder (PSARC archive
+layer, DH/Stat), and the unverified shapes (Rtc,
+SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Next Actions (in order)
 
@@ -80,7 +74,7 @@ sscanf/Json2.
    post-completion dispatch walks {hash1 0x1a1ae07e, key, obj@+0x10}
    chains for key 0x68a09bd572ba7bab and misses (r12 = 0 → the game
    derefs it). Find the INSERT side of that table (who registers the
-   entry and when) — likely an earlier init the boot skips or an HLE
+   entry and when) - likely an earlier init the boot skips or an HLE
    stub returning early. Candidate instruments: the table at r13
    (count@+0, buckets@+8) watched for writes.
 2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
@@ -89,15 +83,47 @@ sscanf/Json2.
    + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
    demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
 
-## Open investigation state (skill §3/§5) — RESOLVED (session 22)
+## Open investigation state (skill §3/§5) - the resource-registry miss
 
-**RESOLUTION:** the zeroing hunt is closed — all four hypotheses are
+**Objective:** make the gate's post-completion dispatch find its
+registry entry (guest 0x4eb450: the hash-table walk for key
+0x68a09bd572ba7bab misses and the game derefs the NULL result at
+`cmp [r12+0x98], 0`).
+
+**Evidence ledger (skill §5):**
+
+| # | Claim | Status | Evidence |
+|---|---|---|---|
+| 1 | The dispatch walks a hash table: bucket = 0x1a1ae07e % count at [r13], chain entries {hash1@+0, key@+8, obj@+0x10, next@+0x18} | FACT | Decode of guest 0x4eb3fa-0x4eb450 (`div ecx` then the chain walk with two compare constants) |
+| 2 | The lookup key is 0x68a09bd572ba7bab (the movabs immediate); hash1 0x1a1ae07e is runtime-computed in entries | FACT | The immediate at 0x4eb41e; a whole-file byte scan finds 0x1a1ae07e ONLY at the two lookup sites - no literal writer |
+| 3 | The crash is the NOT-FOUND path: the bucket is empty or the chain exhausts -> r12 = 0 -> the deref. The game assumes the entry exists | FACT | `test rax, rax; je 0x4eb44d` falls to `xor r14d, r14d` then the faulting cmp with r12 = 0 |
+| 4 | This runs AFTER the workload completes (state 7 continue) - the gate's result dispatch, not the workload itself | FACT | The guest ret chain includes 0x4ea9b2 (the gate region) and 0x1f642b0 (the fios2 read handler); the session-22/23 fixes put the flow here |
+| 5 | Heap integrity held this run: 0 mspace drops, a clean NULL deref (not corruption) | FACT | The smoke log (grep mspace: = 0) and the fault address 0x98 = [0 + 0x98] |
+| 6 | Who INSERTs entries into this table, and when the (hash1, key) entry should exist | UNKNOWN | No literal writer in the file (claim 2); the insert site is not yet located |
+
+**Competing hypotheses (skill §3):**
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|---|---|---|---|---|---|
+| H1 | The entry is registered by an earlier init stage the boot skips or truncates (a stub returning early / a stage the load path never runs) | The game assumes presence - registration is unconditional on real hw | Zero traps per run: no unregistered import fired before this point | Locate the INSERT side (scan for the bucket-store pattern, or watch writes to the table at r13) and read its caller chain | The insert site's caller is a subsystem init we skip or mis-return | One decode scan (+1 probe run if the caller is opaque) |
+| H2 | The entry is registered by the completion path of ANOTHER workload type (e.g. the type-0x1c follow-up), and our synchronous completion (ADR-014) completes them in the wrong order | The workload engine dispatches multiple types; sync completion changes timing | The state probes showed the normal 3->4->6->7 sequence for the tracked workload | Same insert-site scan; then check which workload type's handler registers the key | The insert runs from a different workload's completion that never fires or fires late | Same scan + one probe run |
+| H3 | The key is an instance hash of a resource (the shader cache object) created by an HLE call we return early from (e.g. a memory-map or surface create) | The key is a 64-bit hash (instance identity) and the lookup is in the result dispatch | No traps fired, so the early return would be a REGISTERED stub returning a plausible-wrong value | Same insert-site scan; if the insert is inside a stub-adjacent flow, audit that stub's return against its call site | The insert is reached only through a stub whose contract we return wrong | Same scan + one stub audit |
+
+**Step 4 (next experiment, chosen by information gain):** locate the
+insert side ONCE - that single finding discriminates H1 vs H2 vs H3
+(all three predict different insert callers). No sequential probing.
+
+---
+
+## Open investigation state (skill §3/§5) - RESOLVED (session 22)
+
+**RESOLUTION:** the zeroing hunt is closed - all four hypotheses are
 resolved. The gate's record (record=0x11f877ec0, correctly stored) was
 consumed downstream by the abort path triggered by TWO WRONG FIOS2 ABIs
 pinned by analogy in session 16-19 and corrected from the game's own
-call sites at `13b5ee6`: (1) the completion callback's 4th argument —
+call sites at `13b5ee6`: (1) the completion callback's 4th argument -
 the result code, forwarded invisibly through the trampoline (the handler
-read `ecx` the wrapper never set) — carried host garbage → the op-reader
+read `ecx` the wrapper never set) - carried host garbage → the op-reader
 returned non-zero → the workload aborted to state 0 → the gate read 0;
 (2) sceFiosFHSeek/FHTell/FHGetSize were attr-first instead of FH-first
 attr-less → attr = fh = 1 → EBADF → the callback fired on the handle
@@ -114,9 +140,9 @@ the shader-cache stage. The full evidence chain:
   FH-first shape; the crash's rdi=1 + rdx=0x80020009 (EBADF) matched
   the shifted-argument pattern exactly.
 
-**Objective:** make init stage 2's gate (guest 0x4ea670) pass — after
+**Objective:** make init stage 2's gate (guest 0x4ea670) pass - after
 the drain poll, [state+0x8368] must hold the completed workload and its
-status must be 4 — so the boot advances past the shader-cache stage.
+status must be 4 - so the boot advances past the shader-cache stage.
 
 **Evidence ledger:**
 
@@ -130,7 +156,7 @@ status must be 4 — so the boot advances past the shader-cache stage.
 | workload work runs after the record (fios2 open all_shaders.xpps) | FACT | log |
 | gate then reads [state+0x8368] == 0 (the status read at 0x4ea6e5 never reached) | FACT | probe (status never fired) |
 | recorder rbx == its rdi == the gate's r14 (same state object) | FACT | prologue 0x4efb04 |
-| WHO zeroes [state+0x8368] in the record→read window | UNKNOWN | — |
+| WHO zeroes [state+0x8368] in the record→read window | UNKNOWN | - |
 
 **Competing hypotheses (the zeroing):**
 
@@ -147,30 +173,30 @@ status must be 4 — so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
-- **2026-11-30 (session 23 — Pread pinned; the guest-heap corruption
+- **2026-11-30 (session 23 - Pread pinned; the guest-heap corruption
   root-caused):** The next demanded import (sceFiosFHPread) was pinned
   from its own call site (guest 0x20488a: attr-first 5-arg with a
-  callback — `lea rdi,[rsp+0x40]` the attr, `esi=[r8+0x78]` the fh,
-  rdx = the buffer, rcx = the size, r8 = the offset; positional — the
+  callback - `lea rdi,[rsp+0x40]` the attr, `esi=[r8+0x78]` the fh,
+  rdx = the buffer, rcx = the size, r8 = the offset; positional - the
   cursor must not move) and implemented TDD (284 tests). The boot then
   exposed a guest-heap free-list corruption: our Mspace crashed in
   UnlinkFree with a free-list link holding 0x30. Root cause (two):
   kHeader was 32 while sizeof(Block) == 48 (the back-offset shared the
-  freeNext slot — 0x30 WAS the leaked back-offset), and Free() trusted
+  freeNext slot - 0x30 WAS the leaked back-offset), and Free() trusted
   the back-offset and linked foreign/double frees over live memory.
   Fixed TDD with a static_assert + validated loud drops (287 tests,
   both toolchains green, commit ffbaef5). The smoke then reached the
   gate's post-completion dispatch and a NEW decode target: a hash-table
   lookup (hash1 0x1a1ae07e % buckets, chain-walk for key
   0x68a09bd572ba7bab) MISSES and the game derefs the NULL result
-  (guest 0x4eb450, `cmp [r12+0x98], 0` with r12 = 0) — the entry was
+  (guest 0x4eb450, `cmp [r12+0x98], 0` with r12 = 0) - the entry was
   never registered; find the insert side next.
-- **2026-11-30 (session 22 — the gate CLEARS; two wrong ABIs were the
+- **2026-11-30 (session 22 - the gate CLEARS; two wrong ABIs were the
   whole story):** Following the session-21 §3/§5 plan's discriminating
   probe run, the investigation moved from the gate's slot to WHAT
   CONSUMED IT, and a data-watch on the op's result field (+0x7c)
   caught the writer live: the guest's callback handler (0x202ec0)
-  records its **4th argument** (rcx = the completion code) — an
+  records its **4th argument** (rcx = the completion code) - an
   argument the callback trampoline forwards invisibly (its own code
   never sets it; the session-19 wrapper-level pin missed it). Our
   C++ call left rcx = host garbage; the recorded "error" made the
@@ -185,11 +211,11 @@ exonerates the others.
   is attr-less and never fires callbacks (regression test added).
   Result: the shader workload completes (state 7 continue) and the
   boot parks healthy PAST the shader-cache stage (EXIT=124). 282 tests,
-  both toolchains green. Skill §7.4 review: two new verified lessons —
+  both toolchains green. Skill §7.4 review: two new verified lessons -
   pin callback ABIs at the END CONSUMER (wrappers can forward
   invisible args) and pin EACH function from its OWN call site
   (sibling functions in one family can carry different shapes).
-- **2026-11-29 (session 21 — the NULL-slot crash is a SHUTDOWN; the
+- **2026-11-29 (session 21 - the NULL-slot crash is a SHUTDOWN; the
   real failure is one gate):** The −16 object's full lifecycle was
   mapped (init A / attach B / detach C / set_tls at guest 0x72c500;
   the −32 getter at 0x69d390 is a sibling lazy init; the offset table
@@ -197,26 +223,26 @@ exonerates the others.
   −16, 1215 for −32). A transient INT3 trace of the setter (log every
   bind/clear with object + fsbase + caller) overturned session 20's
   hypothesis set: init A DID run and store the object; the slot was
-  ZEROED by the engine-shutdown clearer from main's cleanup path —
+  ZEROED by the engine-shutdown clearer from main's cleanup path -
   which runs because init stage 2's gate (0x4ea670) failed its
   workload check ([state+0x8368]==0 at the gate read despite a
-  successful record — the zeroing is the one unpinned link). The
+  successful record - the zeroing is the one unpinned link). The
   session also fixed the crash filter's TP-heal (wrong-TCB class,
   e31cd16/a689a07: HealThreadPointer + per-thread heal + tid/TLS-slot
   instrumentation; 280 tests, both toolchains green). Instrument
   lesson: an INT3 delivered to a vectored handler may report Rip AT
-  the breakpoint byte, not after it (skill §7.4) — accepting both
+  the breakpoint byte, not after it (skill §7.4) - accepting both
   forms took the probe from "never fires" to decisive.
   PROCESS FIX (user-flagged): the session followed the anchor/evidence
 discipline but NOT skill §3's structured hypothesis table or §5's
-evidence ledger — findings were chased reactively (each surprise →
+evidence ledger - findings were chased reactively (each surprise →
 next decode) instead of by discriminating experiments against a
 ranked hypothesis set. Corrected: the §3/§5 state for the open
 investigation now lives in this file (the "Open investigation state"
 block), and AGENTS.md's Debugging section + catch-up protocol enforce
 it at every wake-up. Per the standing rule this is a process fix →
 PROGRESS/commits, not a skill revision.
-- **2026-11-29 (session 20 — shader-cache crash decoded to the TLS
+- **2026-11-29 (session 20 - shader-cache crash decoded to the TLS
   init flow):** The hunt corrected its own footing early: the crash
   rip printed by the diag is the OS-raw HOST address (guest vaddr +
   0x10000), and decoding it as a guest address pointed at the wrong
@@ -227,16 +253,16 @@ PROGRESS/commits, not a skill revision.
   -32/-16/-24/-48), lazily created by the getter at guest 0x69d390
   (alloc 0x381000 + init 0x380fb0) and consumed without a null check by
   the hot reader at 0x84e0c0 (vtable at 0xe87e68), 1252 sites total.
-  In our boot the slot is still 0 at first hot use — the init flow is
+  In our boot the slot is still 0 at first hot use - the init flow is
   the remaining frontier. Instruments: fmt/fios probes traced the
   earlier ntdll manifestation (heap-validator crash during a std::string
-  free — same root cause, one crash variant of two); probe-coverage
+  free - same root cause, one crash variant of two); probe-coverage
   gaps (LcVfprintf unprobed, entry-vs-exit) twice produced vacuous
   'no call active' conclusions before the in-progress wws fprintf was
   caught. Permanent gains committed: crash-diag slot labels +
   guest-address correction (e8929dc). Probes reverted; 279 tests
   green both toolchains.
-- **2026-11-29 (session 19 — Fios2 callbacks crack the asset stall):**
+- **2026-11-29 (session 19 - Fios2 callbacks crack the asset stall):**
   The producer/gate hunt decoded the full workload architecture
   (workload_submit 0x388160 -> driver list +0x48/+0x50; drain poll
   0x388240 + kick 0x38bec0; gate values 1=GPU/3=asset; task_take /
@@ -255,23 +281,23 @@ PROGRESS/commits, not a skill revision.
   color stage in the same session: SetGamma_(settings*, 16, gamma
   /*xmm0*/) + AdjustColor_(handle, settings*, 16) implemented TDD from
   their four identical call sites (returns untested; the trap log's
-  rcx/r8/r9 were stale regs — only rdi/rsi/rdx + xmm0 are real args —
+  rcx/r8/r9 were stale regs - only rdi/rsi/rdx + xmm0 are real args -
   a trap-log reading rule worth keeping). Also fixed the vacuous
   pad_video_test fixture (never installed the configure family).
   Frontier: NULL-object deref at guest 0x85e0f4 in the shader-cache
   stage (all_shaders.xpps; rdx=0x22953370000 = partial-pointer class).
   Commits `326369d`, `e766b45`. 279 tests verified green both
   toolchains.
-- **2026-11-29 (session 18 — wake-path investigation, no code, pure
+- **2026-11-29 (session 18 - wake-path investigation, no code, pure
   evidence):** THE STALL IS FULLY DECODED. Runtime truth (probes):
   CondBroadcast/SignalSema/TriggerUserEvent are NEVER called (0 in
-  every run) — the wake never happens at all; 5 workers park on ONE
+  every run) - the wake never happens at all; 5 workers park on ONE
   cond (guest 0x1F51170/mutex 0x1F51168). Park site pinned by a
   live-stack slot scan from inside the wrapped stub (sp[21]=0x2AFD58 =
   call 0x29fd53 + load bias): `task_take` (0x29fcd0) waits while the
   task-queue head (state+0x280) is empty; shutdown flag at +0x260.
   `task_pool_shutdown` (0x29f510) = set flag + CondBroadcast (0x29f575)
-  + 1kHz wait for worker exit bits (+0x70 bit2) + join/destroy — never
+  + 1kHz wait for worker exit bits (+0x70 bit2) + join/destroy - never
   ran (its broadcast would have been probed). The drain poll (0x388330,
   second 1kHz loop) waits on [rbx+0x48] (a workload list the kick never
   drains) while kicking the dispatcher 0x38bec0 (entry states 0-4:
@@ -279,20 +305,20 @@ PROGRESS/commits, not a skill revision.
   range-register 0x62770; tail decrements entry refcounts + zeroes the
   entry count). The poll's conditional wake = **sceGnmSubmitDone**
   (veneer 0x71d710 -> thunk 0xa6a8c0 -> slot 0xe97fb8), gated on
-  [r15+0x90]==1 ('submits in flight') — never reached. The surrounding
+  [r15+0x90]==1 ('submits in flight') - never reached. The surrounding
   veneers = the GNM submit family (AreSubmitsAllowed,
   RequestFlipAndSubmitDone(+ForWorkload), SetGsRingSizes, tess ring,
   MipStats, TriggerCapture, Razor). The job module also holds the
   libSceVideodec splash pipeline (park loops 0x2f7b61/0x2f7dc5;
   CreateDecoder/Decode/Flush/QueryResourceInfo/Reset sites) +
-  sceSysmoduleLoadModule — never started (0 traps).
+  sceSysmoduleLoadModule - never started (0 traps).
   EVIDENCE-METHOD findings: (1) `jmp thunk` VENEERS hide imports from
-  direct call-thunk scans — the GNM submit family was invisible until
+  direct call-thunk scans - the GNM submit family was invisible until
   the veneer decode; import maps must include E8->(jmp thunk).
   (2) watchdog stack reads beyond ~512B perturb the boot (2KB reads
   produced a 0xC00000FD crash in ucrtbased with fsbase=0 at ~12s; 64
-  slots clean — 1 run each, suggestive). Kept 64 slots.
-  FRONTIER: the producer side — who fills the drain list (+0x48) and
+  slots clean - 1 run each, suggestive). Kept 64 slots.
+  FRONTIER: the producer side - who fills the drain list (+0x48) and
   why the task-queue enqueue+broadcast (0x29f575 family) never runs;
   candidates: the workload-driver fn at 0x386000 (poll caller
   0x386f59) and the GNM submit-in-flight gate [r15+0x90].
@@ -308,19 +334,19 @@ PROGRESS/commits, not a skill revision.
   TDD + the boot-advance GNM stubs; triage tests narrowed to the
   genuinely-unverified color family. flboot gained a stuck-boot watchdog
   (--watchdog-seconds: thread RIP/RSP + stack-slot samples with stub/
-  guest matching) � the instrument that found the stall. Smoke: 0
+  guest matching) - the instrument that found the stall. Smoke: 0
   traps/run (was 334). STALL ROOT-CAUSE (FACT): the game's own job-drain
   poll (guest 0x388330: `usleep(1000)` until job counter [rbx+0x48] hits
   zero, kicking the dispatcher at 0x38bec0 each round) runs forever; 3
   worker threads park on CondWait and never wake. The flip-status poll
   (0x2379c0, usleep(1) until numFlipPending==0) exists but is NOT the
   hot path. NEXT: trace the job-queue wake path (who should signal the
-  parked CondWaits � the kick dispatcher's job types vs our
+  parked CondWaits - the kick dispatcher's job types vs our
   sema/cond/event stubs), then the present path. Also fixed:
   tp_shim TP-survival asserts made deterministic (async-clobber rule;
   flaked 1-in-6). Commits `bc0f779`, `ad620ec`, `3971410`. 269 tests,
   both toolchains green.
-- **2026-11-29 (session 16):** P2.7 FIOS2 LIVE � THE BOOT REACHES GNM.
+- **2026-11-29 (session 16):** P2.7 FIOS2 LIVE - THE BOOT REACHES GNM.
   Evidence-first ABI pinning (skill method): `flinspect --find` + thunk
   scan decoded the game's own call sites (attr-first calls; the fh handle
   loaded with a DWORD read = 32-bit SceFiosFH; the 24-byte OpAttr
@@ -329,7 +355,7 @@ PROGRESS/commits, not a skill revision.
   fios2_mount (layered update-over-base roots, /app0/ convention observed
   at the first real open: /app0/art/cache/all_shaders.xpps),
   fios2_handles (FH family + sync-completed op records), libfios2 stubs
-  incl. IOFilter ids. Then the ctype family (_Getptolower et al) � the
+  incl. IOFilter ids. Then the ctype family (_Getptolower et al) - the
   boot's per-character string-parse loop hit our trap and produced an
   empty-path open (messenger chain #3); table+1 layout fixed the parse.
   flboot --game-root mounts the extracted trees (base tree extracted
@@ -337,16 +363,16 @@ PROGRESS/commits, not a skill revision.
   freed). Smoke now: 9 traps/run (was 334), reaches
   sceVideoOutConfigureOutputMode + sceGnmMapComputeQueue +
   sceGnmDispatchInitDefaultHardwareState before the GNM traps stall it.
-  NEXT: Phase 3 GNM � the exact wall the roadmap forecast. Commits
+  NEXT: Phase 3 GNM - the exact wall the roadmap forecast. Commits
   `d9d448d` + this docs commit. 258 tests green both toolchains.
 
-- **2026-11-29 (session 15):** base-game asset inventory � THE BOOT SPLASH
+- **2026-11-29 (session 15):** base-game asset inventory - THE BOOT SPLASH
   IS A VIDEO. New tooling (TDD): PfsVolume FileSize/ReadPrefix +
-  OpenFileSource (BlobSource view of volume files � the PFSC stream reads
+  OpenFileSource (BlobSource view of volume files - the PFSC stream reads
   without a multi-GB intermediate), pfs_walk::WalkTree, and
   `flpkg pfs ls` (tree listing + 4-byte magic sniff). Base pkg inventory
   (645 files/14 dirs): `splash_america.bsf` is the boot splash and .bsf is
-  a raw H.264 Annex-B stream (x264 SEI visible at the head) � first
+  a raw H.264 Annex-B stream (x264 SEI visible at the head) - first
   pixels need Fios2 + Videodec(ffmpeg) + VideoOut blit, NOT GNM/GCN.
   Also found: `sce_module/libSceFios2.prx` ships in the tree (vendor's own
   Fios2 implementation = P2.7 evidence source). Full inventory in
@@ -362,7 +388,7 @@ PROGRESS/commits, not a skill revision.
   an 8-byte opaque handle (host config block), regression-tested at the
   byte level. flboot now runs past thread spawn, work dispatch, and into
   Fios2 file I/O: the trap log shows sceFiosFHOpen/sceFiosTime* call
-  shapes and the game HANGS there (timeout, no crash) � P2.7's exact
+  shapes and the game HANGS there (timeout, no crash) - P2.7's exact
   entry point. Tooling: flinspect --find (NID->slot). Skill +1
   (cookie-placement reveals guest type sizes). Commits `9a27361`,
   `0c957ef`, `312bd94`.
@@ -372,16 +398,16 @@ PROGRESS/commits, not a skill revision.
   `elf::FindImportBySlot`, tested) resolved the asserted call's GOT slots to
   unnamed libScePosix NIDs, and the VERIFIED NID derivation matched the
   assert-named functions exactly (SHA1(name||suffix)): `dQHWEsJtoE4` =
-  pthread_mutexattr_init, `mDmgMOGVUqg` = pthread_mutexattr_settype � names
+  pthread_mutexattr_init, `mDmgMOGVUqg` = pthread_mutexattr_settype - names
   as FACTS. Implemented (+tests) and the game's Havok assert passes.
   Then: (a) crash-filter self-fault fixed (the TP-heal dereferenced a NULL
   Rip from a call-through-null and masked the real crash with a nested
-  fault � now all rip-derefs are guarded); (b) per-thread TLS blocks
+  fault - now all rip-derefs are guarded); (b) per-thread TLS blocks
   (`loader/tls_template`: BuildThreadTls with layout parity pinned to
-  BuildTlsBlock, MakeTlsEntry wired through scePthreadCreate) � workers
+  BuildTlsBlock, MakeTlsEntry wired through scePthreadCreate) - workers
   ran with fsbase=0 (FACT from crash evidence). Commits `55dbc10`,
   `7c86661`. OPEN (next): the work-dispatch crash = the game spawns a
-  worker whose work function slot is NULL � the spawn-site disassembly
+  worker whose work function slot is NULL - the spawn-site disassembly
   pins the object {threadHandle, workFn, workArg, name} and workFn is an
   ARGUMENT to the spawn function; trace one level up to see who passes
   null (hypotheses: stale table read vs. stub-returned null vs. game race).
@@ -389,16 +415,16 @@ PROGRESS/commits, not a skill revision.
 - **2026-11-29 (session 12):** AGENTS.md compliance audit + wake-up
   protocol fix: the catch-up reading list now includes the smart-debugging
   skill as a mandatory every-wake-up read (continuation turns had skipped
-  it and paid for it � repetitive inspection before the discriminating
+  it and paid for it - repetitive inspection before the discriminating
   experiment, unvalidated disassembly treated as evidence, a hypothesis
-  asserted as fact). One skill revision-log entry: �7.4 disassembly-anchor
+  asserted as fact). One skill revision-log entry: -7.4 disassembly-anchor
   rule (a decode at a computed address is untrusted until anchored).
   Also this session's audit. Extracted the
   flboot crash forensics into `tools/flboot/crash_diag` and the TP-heal
   policy into testable `src/host/tp_heal` (+tests), fixing the untested
   heal logic and the >250-line tool file. Regression caught during the
   split (the filter was registered BOTH vectored and unhandled; dropping
-  the vectored pass silenced crash forensics) � restored, behavior
+  the vectored pass silenced crash forensics) - restored, behavior
   re-verified against the smoke.
 
 - **2026-11-29 (session 11):** TP survival root cause + fix (commit
@@ -433,12 +459,12 @@ PROGRESS/commits, not a skill revision.
 
 
 - **2026-11-29 (session 9):** P2.2 completion + memory consolidation.
-  Fixed-address `AddressSpace::Commit` (host pages AT guest vaddrs —
+  Fixed-address `AddressSpace::Commit` (host pages AT guest vaddrs -
   non-PIE absolute-addressing contract; Windows 64KB-granule reserve +
   exact page commit; unmappable low addresses fail honestly),
   `loader/self_bringup` (`BringUpSelf` maps LOADs via the SELF segment
   chain at exact vaddrs with recorded low holes; `PatchSceImports`
-  patches import slots at moduleBase+rel_offset — ID packing: lib id ==
+  patches import slots at moduleBase+rel_offset - ID packing: lib id ==
   lib char index, module id == module char index + 1). Debug findings
   consolidated into smart-debugging §7.4 (raise-site errors carry
   values; synthetic-fixture construction pitfalls: 64-bit shifts,
@@ -449,7 +475,7 @@ PROGRESS/commits, not a skill revision.
   (shadPS4 GPL): the kernel-style entry contract (EntryParams {argc, pad,
   argv[33], entry_addr}; pushes its first two qwords; rdi=params,
   rsi=exit fn; deliberate 8-byte stack misalignment), the FreeBSD TCB
-  shape (fs:[0] self-pointer — corroborated by `mov rax, fs:[0x0]`
+  shape (fs:[0] self-pointer - corroborated by `mov rax, fs:[0x0]`
   self-reads in the target's own code), and the Windows FS-base reality
   (WRFSBASE on Win11+FSGSBASE CPUs). Implemented loader/bootstrap
   (BuildTlsBlock Variant II + InvokeEntry trampoline), host/tp
@@ -461,9 +487,9 @@ PROGRESS/commits, not a skill revision.
   Commits 7d5ea79.
 
 - **2026-11-29 (session 7):** POSIX name supplement (11 names verified
-  by derivation — pthread_mutex_*, clock_gettime, gettimeofday, __error):
+  by derivation - pthread_mutex_*, clock_gettime, gettimeofday, __error):
   worklist 483/510 named (94.7%). Phase 2 HLE plan written
-  (docs/plans/, worklist-driven, stub-policy triage, P2.1–P2.9). P2.1
+  (docs/plans/, worklist-driven, stub-policy triage, P2.1-P2.9). P2.1
   implemented TDD: Registry::RegisterFn typed FL_SYSV_ABI registration;
   libkernel_time (sceKernelUsleep, sceKernelGettimeofday,
   sceKernelGetTscFrequency, sceKernelIsNeoMode); kernel error constants
@@ -479,7 +505,7 @@ PROGRESS/commits, not a skill revision.
   `pkg/oelf/OELFGenDynlibData.go` (GPL-3.0) + the OpenOrbis wiki; 7/7
   worked-pair KATs VERIFIED. Library/module IDs decode from the DT tag
   packing `(id << 48) | (attr << 32) | nameOff` (libs 0-based, modules
-  1-based) — fixed the lib attribution (memcpy → (libc, libc); libkernel
+  1-based) - fixed the lib attribution (memcpy → (libc, libc); libkernel
   module carries libkernel + libScePosix). NID name DB generated from
   OpenOrbis toolchain headers (GPL-3.0, provenance in file header;
   `tools/dev/gen_nid_names.py`); `nids/nid_db` names 472/510 unique NIDs
@@ -498,7 +524,7 @@ PROGRESS/commits, not a skill revision.
   segment-table chain), embedded ELF at 0x160. flinspect reports SELFs
   and hands the embedded ELF to the existing parser. (2) Section-less ELF
   regression test (real eboot has shoff=0). (3) NID derivation: NEGATIVE
-  RESULT documented — no plain hash truncation (SHA-1/256/512, MD5 ×
+  RESULT documented - no plain hash truncation (SHA-1/256/512, MD5 ×
   name-form variants × encodings) matches known community pairs; names
   resolved via curated databases in the ecosystem, so derivation stays
   UNKNOWN and no speculative SHA-1 code shipped. (4) Import decoder
@@ -524,7 +550,7 @@ PROGRESS/commits, not a skill revision.
   image (eboot.bin SHA-256 693dc185… matches). Debug notes: a use-after-
   move null deref in PfscReader::Open (caught by instrumented bracketing)
   and a test-data collision with the length-driven chunk rules (deflate
-  payload must be < blockSize) — neither rose to smart-debugging-skill
+  payload must be < blockSize) - neither rose to smart-debugging-skill
   level per its improvement bar (noted here, not in the skill). Synthetic
   fixture builders added (tests/pfs_synth.h, tests/pfs_image_builder.h).
 
@@ -536,14 +562,14 @@ PROGRESS/commits, not a skill revision.
 
 - **2026-11-29 (session 3):** Crypto + extraction marathon. Built and
   KAT-verified the crypto stack (SHA-256, HMAC, AES-128 + XTS per IEEE
-  P1619, RSA-2048 private decrypt on BCrypt — the BCrypt blob quirks
+  P1619, RSA-2048 private decrypt on BCrypt - the BCrypt blob quirks
   (`RSA3` magic, PrivateExponent-last layout) were caught by roundtrip
   tests). Public homebrew keysets generated from LibOrbisPkg Keys.cs
   (provenance documented, ADR-007). Then solved the real EKPFS chain by
   cross-reading flatz pkg_pfs_tool + LibOrbisPkg (chain: dk3 RSA-PKCS1 →
   SHA256(meta||dk3) AES-CBC → RSA-PKCS1 → EKPFS, digest-oracle verified).
   A misplaced PKCS#1 shape gate (checked on the RSA *ciphertext* instead
-  of the plaintext) cost a long debug detour — documented in code.
+  of the plaintext) cost a long debug detour - documented in code.
   PFS XTS layer (4 KiB sectors, tweak=LE64 sector index, plaintext first
   64 KiB) decrypts the 2.5 GB update image in 31 s (batched ECB XTS).
   Extracted pfs_image.dat (PFSC v2: raw/zero/2+deflate chunk rules),
@@ -570,7 +596,7 @@ PROGRESS/commits, not a skill revision.
   Phase 1 fully implemented and tested:
   - ELF64 parser (segments, sections, bounds-checked, hostile-input safe) +
     deterministic Python fixture generator (checked-in fixtures).
-  - Address space (RWX pages, overlap refusal) — TDD caught a real
+  - Address space (RWX pages, overlap refusal) - TDD caught a real
     WriteBytes past-mapping underflow bug (fixed in dfdce3f).
   - NID import registry (strict resolve-or-null) + JSON worklist (master
     HLE task list, ADR-006).

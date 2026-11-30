@@ -1,9 +1,9 @@
-# decisions.md — Architecture Decision Records
+# decisions.md - Architecture Decision Records
 
 Short, numbered, append-only. Do not re-litigate decided rows; add a new ADR
 that supersedes if reality changes.
 
-## ADR-001 — GPL-3.0; graphics stack may derive from shadPS4 (2026-11-29)
+## ADR-001 - GPL-3.0; graphics stack may derive from shadPS4 (2026-11-29)
 
 The graphics translation problem (GNM→Vulkan, GCN→SPIR-V) is already solved
 in shadPS4's GPL codebase. Deriving from it saves months and inherits years of
@@ -12,14 +12,14 @@ nothing for a non-commercial fan project that must ship tooling-only anyway.
 User chose GPL over clean-room explicitly. Runtime code in this repo is
 GPL-3.0.
 
-## ADR-002 — Per-game HLE host runtime, not emulation or recompilation (2026-11-29)
+## ADR-002 - Per-game HLE host runtime, not emulation or recompilation (2026-11-29)
 
 PS4's CPU is x86-64: there is nothing to recompile. The game's binary runs
 directly as a native process; imported Orbis functions are answered by HLE
 stubs; GPU work is translated to Vulkan. Proven by bbport/ReCasted/Driveclub
 ports. Full-system emulation excluded by requirement.
 
-## ADR-003 — Windows-first, clang-cl required from Phase 2 (2026-11-29)
+## ADR-003 - Windows-first, clang-cl required from Phase 2 (2026-11-29)
 
 Game code uses the Orbis (SysV-like) x86-64 calling convention. MSVC cannot
 emit `sysv_abi` functions; clang-cl can (`__attribute__((sysv_abi))`). Phase 1
@@ -27,28 +27,28 @@ stubs take zero args so MSVC builds are tolerated (with a CMake warning);
 from Phase 2 every stub uses `FL_SYSV_ABI` and the toolchain must be
 clang-cl. Linux (clang) is second-class until CI exists.
 
-## ADR-004 — Tooling-only distribution; user-supplied dump; hash-pinned (2026-11-29)
+## ADR-004 - Tooling-only distribution; user-supplied dump; hash-pinned (2026-11-29)
 
 No game data, keys, or firmware in the repo, ever (hard rule in AGENTS.md).
 The user supplies their own legally obtained dump (any of: decrypted folder
 dump, .pkg/.fpkg base+update, .iso). Build tooling fingerprints it and pins
 exactly one release+region+update. Sibling projects survive on this posture.
 
-## ADR-005 — Synthetic-fixture TDD; zero game data to build/test (2026-11-29)
+## ADR-005 - Synthetic-fixture TDD; zero game data to build/test (2026-11-29)
 
 All tests run on generated ELF fixtures (tests/fixtures/make_fixture_elf.py),
 checked in so fresh clones build immediately. The loader integration test
 executes generated x86-64 code in-process through the full
 load→resolve→run path. Real dumps are only ever *inspected*, never required.
 
-## ADR-006 — No silent stubs (2026-11-29)
+## ADR-006 - No silent stubs (2026-11-29)
 
-An unimplemented import must never return fake success — that is how corrupt
+An unimplemented import must never return fake success - that is how corrupt
 game state ships. Unresolved imports are recorded to the JSON worklist (with
 caller RIP when known) and are fatal when the game needs the result. The
 worklist is the master task list for HLE development.
 
-## ADR-007 — Public homebrew fpkg keysets in-tree (2026-11-29)
+## ADR-007 - Public homebrew fpkg keysets in-tree (2026-11-29)
 
 **Decision:** The two RSA keysets used for fake-package decryption
 (FakeMountImageKeyset, PkgDerivedKey3Keyset) are committed as generated
@@ -86,7 +86,7 @@ Triage (ADR-006): libc functions with unverifiable signatures (sceLibcMspace*
 family, _Dbl/_Flt/_Sin CRT internals, _Stod family, _Getpctype family,
 _init_env, catchReturnFromMain, sscanf) and all of sce::Json2 stay
 UNREGISTERED until the trap-stub smoke pins their signatures with call-site
-evidence — never guessed. MSVC note (ADR-003): register-capture variadic stubs
+evidence - never guessed. MSVC note (ADR-003): register-capture variadic stubs
 are exercised on clang-cl only; MSVC tests cover the same engine via the v*
 family.
 
@@ -100,7 +100,7 @@ a signature-transparent JIT shim wrapped around every HLE stub that restores the
 the call, and (2) flboot's self-healing vectored handler that restores the TP and retries
 when an FS-prefixed access faults with a live TCB. Both layers are covered by tests/smoke.
 Constraint (session 21, e31cd16/a689a07): the self-heal restores the
-FAULTING thread's own recorded TCB (`host::HealThreadPointer`) — never
+FAULTING thread's own recorded TCB (`host::HealThreadPointer`) - never
 a global boot TCB. Applying the wrong TCB makes guest TLS reads land in
 another thread's data (observed as the NULL-slot crash class), and
 SetThreadPointer with a foreign TCB poisons the thread's remembered
@@ -108,7 +108,7 @@ value so every later EnsureThreadPointer re-applies the wrong one. A
 thread with no recorded TCB is never healed; its fault is real and gets
 reported.
 
-## ADR-014: Fios2 host design � layered mount + synchronous op completion (2026-11-29)
+## ADR-014: Fios2 host design - layered mount + synchronous op completion (2026-11-29)
 
 **Decision:** The libSceFios2 layer resolves the guest's paths (including
 the PS4 `/app0/...` convention) against a priority list of extracted game
@@ -126,8 +126,8 @@ attr-first calls, 24-byte SceFiosOpAttr, DWORD handle loads) and
 cross-checked against public VitaShell/anyps5 prototypes. Synchronous
 completion preserves observable semantics for a single-threaded host
 (the game's own completion paths go through OpWait/OpGetActualCount, both
-of which are satisfied). The alternative � a host I/O thread with real
-async completion � buys nothing until load-time parallelism matters and
+of which are satisfied). The alternative - a host I/O thread with real
+async completion - buys nothing until load-time parallelism matters and
 adds the callback-signature question (attr.callback invocation deferred
 until evidence demands it).
 
@@ -135,7 +135,7 @@ until evidence demands it).
 IOFilterPsarcDearchiver) stays unregistered until its call shapes are
 pinned (ADR-006); music/data-archive loads will drive that tranche. The
 deferred callback question (Rationale) is resolved by ADR-016: completion
-fires the op's callback exactly once — without it the game's workload
+fires the op's callback exactly once - without it the game's workload
 state machines never advance (this was the session-19 asset stall).
 
 ## ADR-015: Boot-advance no-op stubs (2026-11-29)
@@ -154,7 +154,7 @@ by it.
 call and hides the downstream surface; fabricated success data violates
 ADR-006. A no-op with a contract-valid, meaningful value ("nothing done
 yet" is a truthful return) advances the boot to reveal the next REAL
-requirement — this is how the job-dispatch wake path, not GNM, was
+requirement - this is how the job-dispatch wake path, not GNM, was
 revealed as the true frontier after the GNM init calls went quiet.
 
 ## ADR-016: HLE->guest callback invocation + guest-entry TP guard (2026-11-29)
@@ -162,12 +162,12 @@ revealed as the true frontier after the GNM init calls went quiet.
 **Decision:** An HLE stub may invoke a guest function pointer (Fios2
 completion callbacks are the first family). The callback ABI is
 call-site-pinned before registration (ADR-006): the game's own
-trampoline and its argument dereference patterns supply the evidence —
+trampoline and its argument dereference patterns supply the evidence -
 Fios2's contract is `cb(userPtr, status, event, code)`, fired exactly
 once per op with event==1, status 0 or a negative Fios2 error, and
 code == the completion result the guest's own handler records at
 op+0x7c (game trampoline file-vaddr 0x202ea0, which forwards rcx
-through WITHOUT ever setting it — the ground truth is the END CONSUMER
+through WITHOUT ever setting it - the ground truth is the END CONSUMER
 0x202ec0 (`mov r12d, ecx`), not the wrapper; session 22). Every
 host->guest re-entry passes
 `host::EnsureThreadPointer()` first: guest code inside a stub runs after
@@ -175,7 +175,7 @@ host blocking primitives (fopen/fread) that destroy the wrfsbase FS.base
 (ADR-013), and the guard re-applies the recorded TCB before guest entry.
 
 **Rationale:** Without completion callbacks the game's workload state
-machines never advance — the asset-stage drain poll waited forever
+machines never advance - the asset-stage drain poll waited forever
 (session 19's root cause). Invoking guest code from inside a stub is a
 new hazard class (host->guest re-entry), and the FS.base destruction is
 observed (NULL writes in ntdll with fsbase=0), not theoretical; the
@@ -183,8 +183,8 @@ EnsureThreadPointer guard + `ClobberThreadPointerForTest()` make it
 testable deterministically.
 
 **Consequences:** Callback-bearing op shapes must be pinned per family
-(only Fios2's is, so far) — and PIN EACH FUNCTION FROM ITS OWN CALL
+(only Fios2's is, so far) - and PIN EACH FUNCTION FROM ITS OWN CALL
 SITE: sibling functions in one library can carry different argument
 shapes (Fios2: open/read = attr-first, seek/tell/getsize = FH-first
-attr-less — session 22's two crashes). `tests/fios2_callback_test.cpp`
+attr-less - session 22's two crashes). `tests/fios2_callback_test.cpp`
 and `tests/host_tp_test.cpp` cover both halves.

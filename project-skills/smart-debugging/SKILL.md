@@ -7,7 +7,7 @@ description: Evidence-first software debugging and root-cause investigation. Use
 
 > **Project-local methodology of record** (adopted 2026-11-29). `AGENTS.md` 
 > requires consulting this file before non-trivial debugging. It improves only
-> through the verified-improvement protocol in "Revision log" at the bottom —
+> through the verified-improvement protocol in "Revision log" at the bottom -
 > the bar is *really good and verifiable*, nothing else.
 
 ## Mission
@@ -89,7 +89,7 @@ The user's existing work takes precedence over investigative convenience.
 
 Adjust investigative overhead to the complexity and uncertainty of the problem.
 
-### Tier 1 — Trivial / Obvious
+### Tier 1 - Trivial / Obvious
 
 Examples:
 
@@ -110,7 +110,7 @@ Skip formal hypothesis matrices, evidence ledgers, and lengthy reports.
 
 Do not turn straightforward debugging into a bureaucratic exercise.
 
-### Tier 2 — Complex / Uncertain
+### Tier 2 - Complex / Uncertain
 
 Examples:
 
@@ -169,7 +169,7 @@ Every investigation action should have a specific purpose.
 
 For non-trivial problems, consider multiple plausible explanations.
 
-Typically generate 2–5 hypotheses, depending on the complexity and uncertainty of the problem.
+Typically generate 2-5 hypotheses, depending on the complexity and uncertainty of the problem.
 
 Never invent weak explanations merely to satisfy a numerical requirement.
 
@@ -316,7 +316,7 @@ At meaningful checkpoints, summarise:
 5. What investigation actions have already been performed.
 6. The single most informative next action.
 
-For long-running investigations, preserve this state across context changes or session handoffs where possible. In this repo, put the checkpoint in the `PROGRESS.md` "Recent log" entry or the investigation's commit message — an agent waking up after compaction must be able to resume the investigation from repo state alone.
+For long-running investigations, preserve this state across context changes or session handoffs where possible. In this repo, put the checkpoint in the `PROGRESS.md` "Recent log" entry or the investigation's commit message - an agent waking up after compaction must be able to resume the investigation from repo state alone.
 
 # 6. Root-Cause Confirmation
 
@@ -386,7 +386,7 @@ indexes, offsets), not just a prose description. A value-less error forces a
 second instrumented build to see what the first run already knew.
 
 Tests are evidence instruments too. When a synthetic binary fixture fails,
-the fixture's construction is itself a suspect — the same discipline applies
+the fixture's construction is itself a suspect - the same discipline applies
 to test code and product code. Verified construction pitfalls in this project:
 
 - Negative assertions can pass vacuously: asserting X is "unregistered"
@@ -401,9 +401,9 @@ to test code and product code. Verified construction pitfalls in this project:
   append terminators explicitly with `push_back`/`append(len)`.
 - Encoded index pairs and field order must be read from the format
   specification, never assumed (e.g. dynstr import entries are
-  `<nid>#<libChar>#<modChar>` — library first).
+  `<nid>#<libChar>#<modChar>` - library first).
 - Disassembly is an evidence instrument: a decode at a COMPUTED address
-  is untrusted until anchored — a known instruction at a known address,
+  is untrusted until anchored - a known instruction at a known address,
   or a byte-pattern search as ground truth. Linear sweeps from guessed
   offsets desynchronize and produce confident wrong text.
 - The same anchoring applies to thread-dump stack slots: a slot VALUE in
@@ -413,8 +413,8 @@ to test code and product code. Verified construction pitfalls in this project:
   instruction boundary (e.g. by locating the `call` that would return
   there) before building a caller chain on it.
 - Every address crossing an instrument boundary carries a domain (host
-  vs guest). Runtime dumps report OS-raw addresses — here: guest vaddr
-  plus the 0x10000 load bias — and decoding at the wrong domain
+  vs guest). Runtime dumps report OS-raw addresses - here: guest vaddr
+  plus the 0x10000 load bias - and decoding at the wrong domain
   disassembles to plausible nonsense. Byte-anchor the runtime window
   against the file before trusting any decode (session 20).
 - Probe coverage is vacuous the same way a fixture's can be: an
@@ -423,12 +423,12 @@ to test code and product code. Verified construction pitfalls in this project:
   before the in-progress fprintf was caught).
 - An INT3 planted in code may be delivered to a vectored handler with
   Rip AT the breakpoint byte, not after it (unlike a debugger's
-  breakpoint event) — a probe matching only `Rip-1` silently never
+  breakpoint event) - a probe matching only `Rip-1` silently never
   fires. Accept both forms. And when a data slot reads as zero,
   instrument its WRITERS before blaming its readers: zero can be a
   legitimate teardown from an earlier failure (session 21).
 - Trap dumps show ALL registers, but only the ones the caller SETS before
-  a call are its arguments — the rest are stale values. Inventing
+  a call are its arguments - the rest are stale values. Inventing
   argument shapes from the stale registers is fabrication (session 19:
   rcx/r8/r9 junk in the trap log nearly produced 6-arg stubs; the
   call-site decode showed 3 args with the float in xmm0).
@@ -436,7 +436,7 @@ to test code and product code. Verified construction pitfalls in this project:
   callback trampoline may forward an argument its own code never sets
   (invisible in the wrapper's disassembly); the end consumer
   (`mov r12d, ecx` in the handler) is the ground truth for the full
-  signature. And **pin every function from ITS OWN call site** — sibling
+  signature. And **pin every function from ITS OWN call site** - sibling
   functions in one family can carry different argument shapes
   (attr-first vs fh-first attr-less); analogy across a family fabricated
   two wrong signatures and crashed the boot.
@@ -508,13 +508,13 @@ Every correction must be justified, and every verification claim must be support
 This skill improves through a strict cycle of self-improvement. An addition is
 accepted ONLY when **all** of the following hold:
 
-1. **Really good** — a technique or rule that materially changed the outcome
+1. **Really good** - a technique or rule that materially changed the outcome
    of a real investigation in this project (not a restatement of what is
    already here, not a style preference, not a hypothetical).
-2. **Verifiable** — the entry cites concrete evidence: the investigation,
+2. **Verifiable** - the entry cites concrete evidence: the investigation,
    the commit or test that demonstrates the improvement caught or would
    have caught a real failure, or a before/after comparison.
-3. **Integrated** — the rule is merged into the correct body section, not
+3. **Integrated** - the rule is merged into the correct body section, not
    bolted on as an appendix, and the log entry records what changed and why.
 
 Procedure: when one of the above is met during debugging, edit this file in
@@ -522,32 +522,32 @@ the SAME commit as the work that produced the finding, add a dated log entry
 below, and mention it in `PROGRESS.md`. If you are unsure whether something
 clears the bar, it does not. Rejected ideas may be noted in the session log,
 never in this file. Evidence citations must obey AGENTS.md Hard Rule 1:
-never paste game data, dump contents, or key material into this file —
+never paste game data, dump contents, or key material into this file -
 commit hashes and test names are the right currency.
 
 | Date | Change | Evidence | Author |
 |---|---|---|---|
-| 2026-11-29 | Initial adoption (user-supplied skill). | Session 3 of CUSA00575 extraction: a misplaced PKCS#1 shape gate (checked on the RSA ciphertext instead of the plaintext) caused a long rabbit hole — precisely the failure §1.1/§6 of this skill prevents. | initial |
-| 2026-11-29 | Project integration: Hard Rule 1 guard on Revision-log evidence citations (§Revision log); Tier-2 checkpoint state pinned to PROGRESS.md/commit message (§5). | Repo facts: AGENTS.md Hard Rule 1 (no game data/keys in-tree, legal red line) and the compaction-recovery protocol (PROGRESS.md is the post-compaction ground truth) — both pre-existing and verified. | integration |
+| 2026-11-29 | Initial adoption (user-supplied skill). | Session 3 of CUSA00575 extraction: a misplaced PKCS#1 shape gate (checked on the RSA ciphertext instead of the plaintext) caused a long rabbit hole - precisely the failure §1.1/§6 of this skill prevents. | initial |
+| 2026-11-29 | Project integration: Hard Rule 1 guard on Revision-log evidence citations (§Revision log); Tier-2 checkpoint state pinned to PROGRESS.md/commit message (§5). | Repo facts: AGENTS.md Hard Rule 1 (no game data/keys in-tree, legal red line) and the compaction-recovery protocol (PROGRESS.md is the post-compaction ground truth) - both pre-existing and verified. | integration |
 | 2026-11-29 | §7.4 added: raise-site errors carry observed values; synthetic-fixture construction is a debugging suspect (integer width, NUL-terminated string building, spec-order of encoded fields). | Commit 11742bb (loader/self_bringup): the value-less "cannot map LOAD segment" error required an extra instrumented build to reveal the corrupted memsz, which the value-carrying form exposed in one run; in the same investigation a 32-bit shift (UB), a dropped NUL in a string builder, and a swapped lib/mod index order each produced plausible wrong results that the checks on this page would have caught immediately. | session 5-6 |
 | 2026-11-29 | Candidate "ownership-lifetime checklist for crash hypotheses" evaluated and NOT adopted. | Failed the Revision-log bar: no real investigation outcome was changed by it (the use-after-move it would target was caught by ordinary inspection of the failing frame); recording the rejection here per procedure. | session 5-6 |
 | 2026-11-29 | Value-less errors cost instrumented builds: raise-site errors must carry observed values (addresses, OS error codes, translations). | The bare "import slot write failed" / "cannot map LOAD segment" strings forced instrument-build-rebuild cycles to discover winerr=487 and the exact failing slot (0xe972a8); adding the observed values made every subsequent failure single-trip. Same class as the `0x10000 >> 48` miss; §7.4 extended in practice. | session 7 |
 | 2026-11-29 | The test that fails can be measuring the wrong range: suspect the assertion's own arithmetic before the code under test. | The 14MB mapping test asserted Translate(0xdc0fff) while the commit provably ended at 0xdbb000; the failure masqueraded as a mapping bug and was test arithmetic (§6 fixture-suspect principle applied to assertions). | session 7 |
 - 2026-11-29 (session 8): a `movaps` store to a stack local #GP'ing is a stack ALIGNMENT
-  contract violation upstream — the crashing spill is the messenger; the misaligned CALLER
+  contract violation upstream - the crashing spill is the messenger; the misaligned CALLER
   is the culprit. (The first real-eboot smoke died inside a `std::string` ctor with an
   "address -1" read; disassembly at the exact faulting rip showed `movaps %xmm0, -0x40(%rbp)`
-  — the value-less-register theory was wrong, the instruction class was the evidence.
+  - the value-less-register theory was wrong, the instruction class was the evidence.
   Root cause: the guest entry rsp was 8 off the ABI, so EVERY game->HLE call arrived
   misaligned.) Verdict: `movaps`-to-stack fault => audit the entry/call alignment contract
   before suspecting the data. Verified by a dedicated entry-alignment regression + the
   smoke advancing past the fault.
-| 2026-11-29 | �7.4 extended: disassembly is an evidence instrument � a decode at a computed address is untrusted until anchored (known instruction at a known address, or byte-pattern search as ground truth). | Session 11-12 assert-site identification: a double-subtracted load bias produced two wrong vaddrs and confident wrong claims (e.g. "the mapped byte contradicts the file"); a byte-pattern search located the true offset in one step and the site decoded cleanly. The wrong-base decodes cost several instrumented rounds first. | session 12 |
-| 2026-11-29 | �7.4 extended: guest compiler stack layout reveals true guest-type sizes (cookie placement); never invent overlay-struct sizes for guest objects. | Session 14 work-dispatch crash: the game's cookie sat at attr+8, proving scePthreadAttr_t is 8 bytes; our invented 32-byte overlay zeroed the canary, and the failure surfaced as __stack_chk_fail plus a NULL-call crash several frames away. Regression test sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes pins the write extent. Evidence chain also used flinspect --find (NID -> slot -> thunk -> 8010 compiler-emitted call sites). | session 14 |
+| 2026-11-29 | -7.4 extended: disassembly is an evidence instrument - a decode at a computed address is untrusted until anchored (known instruction at a known address, or byte-pattern search as ground truth). | Session 11-12 assert-site identification: a double-subtracted load bias produced two wrong vaddrs and confident wrong claims (e.g. "the mapped byte contradicts the file"); a byte-pattern search located the true offset in one step and the site decoded cleanly. The wrong-base decodes cost several instrumented rounds first. | session 12 |
+| 2026-11-29 | -7.4 extended: guest compiler stack layout reveals true guest-type sizes (cookie placement); never invent overlay-struct sizes for guest objects. | Session 14 work-dispatch crash: the game's cookie sat at attr+8, proving scePthreadAttr_t is 8 bytes; our invented 32-byte overlay zeroed the canary, and the failure surfaced as __stack_chk_fail plus a NULL-call crash several frames away. Regression test sce_pthread_attr_family_preserves_caller_memory_beyond_8_bytes pins the write extent. Evidence chain also used flinspect --find (NID -> slot -> thunk -> 8010 compiler-emitted call sites). | session 14 |
 | 2026-11-29 | Anchor rule extended to thread-dump stack slots (body §7.4): a slot value in a code range is not a return address until it lands on an instruction boundary. Also integrated the 2026-11-12 disassembly-anchor rule into the §7.4 body (it had existed only in this log). | Session 17 stuck-boot analysis: two watchdog stack slots (guest+0xe40b0, guest+0x2f0000) were read as caller returns; byte-anchored decoding proved one mid-instruction and the other an object-init leftover. Dropping the stack-archaeology thread and probing wait-stub return addresses instead found the real stall (the job-drain poll) in one run. | session 17 |
-| 2026-11-29 | Import call maps must include jmp-veneers (`call veneer; veneer: jmp thunk`), and wrapped-stub callers are recovered by scanning a small live-stack window from inside the stub. Instruments must also prove non-invasiveness at the depth they run. | Session 18 stall decode: a direct call->thunk scan concluded "SignalSema never called" (true) yet missed the entire GNM submit family behind 0x71d710-style veneers; the veneer decode revealed sceGnmSubmitDone as the poll's gated wake call and reframed the stall as the GPU-workload boundary. The park site was then pinned in one run by a 24-slot scan from inside the tp-wrapped CondWait stub (return addresses were unreachable via __builtin_return_address, which sees only the host shim). Deepening the watchdog's stack read to 2KB crashed the target at ~12s while 512B stayed clean — an instrument that perturbs its target invalidates its own evidence. | session 18 |
-| 2026-11-29 | Trap-dump registers are evidence, but only caller-set registers are arguments — the rest are stale (body §7.4). Negative "stays unregistered" assertions pass vacuously without fixture wiring (body §7.4). Host->guest callback re-entry is a new hazard class needing the TP guard, pinned by the fsbase=0 NULL-write signature. | Session 19 Fios2 callback fix: the trap log's rcx/r8/r9 nearly became invented 6-arg stubs until the call-site decode proved 3 args + xmm0; the pad_video_test fixture lacked the configure-family installer, making its "unverified" assertions trivial for two sessions; and guest code invoked from inside a stub ran after host fopen/fread destroyed the wrfsbase FS.base (NULL writes in ntdll, fsbase=0) — EnsureThreadPointer heals it deterministically. | session 19 |
-| 2026-11-29 | Every address crossing an instrument boundary carries a domain (host vs guest); verify the domain by byte-anchoring against the file before decoding (body §7.4). Probe coverage must be proven complete — an unprobed entry point produces the same vacuous truth as a fixture that omits the installer. | Session 20: the crash diag prints the OS-raw rip (guest vaddr + 0x10000 load bias); decoding it as a guest address sent the hunt through a misaligned wrong-function decode for half a session until the runtime code@rip window matched the file byte-for-byte at the corrected vaddr. Twice the fmt probes concluded "no format call active" — once because a mid-call crash never reaches an exit probe, once because LcVfprintf was unprobed entirely — before the in-progress fprintf was caught. | session 20 |
-| 2026-11-29 | An INT3 in live code may reach a vectored handler with Rip AT the breakpoint byte — accept both Rip forms in probe matching (body §7.4). A NULL data slot can be a legitimate shutdown state: trace the writers before blaming the readers. | Session 21: the setter probe "never fired" until the Rip condition took both forms; its first hit then proved the init HAD run and the slot was zeroed by the engine teardown from main's error path — the real failure sat one gate upstream (a workload result field reading 0 after a successful record). | session 21 |
-| 2026-11-30 | ABI-pin at the END CONSUMER, not just the wrapper — a callback trampoline may forward an argument its own code never sets; and pin EVERY function from its OWN call site, never by family analogy (body §7.4). | Session 22 (commit 13b5ee6): the Fios2 trampoline forwards rcx to the handler (`mov r12d, ecx`) without ever setting it — the wrapper-level pin missed the completion-code argument and the C++ call left host garbage there, aborting the shader workload; separately sceFiosFHSeek/FHTell/FHGetSize were pinned attr-first by analogy while the game calls them FH-first attr-less (the post-open crash: attr = fh = 1 -> EBADF -> the callback fired on the handle value). Both re-pinned from the game's own call sites; the boot then parked healthy past the shader-cache stage (EXIT=124). | session 22 |
-| 2026-11-30 | A pointer field holding a small integer is a leaked SCALAR from a shared slot, not only an overflow (body §7.4): check shared/unioned slots and stale layout constants before hunting the value's writer; allocator invariants (validated frees, static_assert'd layout constants) come first for heap corruption. | Session 23 (commit ffbaef5): the mspace free-list link held 0x30 — the allocator's own back-offset value, because kHeader (32) no longer tracked sizeof(Block) (48) and shared the freeNext slot; Free also linked foreign frees unchecked. The fix + 3 regression tests moved the smoke past the corruption to the next real decode. | session 23 |
+| 2026-11-29 | Import call maps must include jmp-veneers (`call veneer; veneer: jmp thunk`), and wrapped-stub callers are recovered by scanning a small live-stack window from inside the stub. Instruments must also prove non-invasiveness at the depth they run. | Session 18 stall decode: a direct call->thunk scan concluded "SignalSema never called" (true) yet missed the entire GNM submit family behind 0x71d710-style veneers; the veneer decode revealed sceGnmSubmitDone as the poll's gated wake call and reframed the stall as the GPU-workload boundary. The park site was then pinned in one run by a 24-slot scan from inside the tp-wrapped CondWait stub (return addresses were unreachable via __builtin_return_address, which sees only the host shim). Deepening the watchdog's stack read to 2KB crashed the target at ~12s while 512B stayed clean - an instrument that perturbs its target invalidates its own evidence. | session 18 |
+| 2026-11-29 | Trap-dump registers are evidence, but only caller-set registers are arguments - the rest are stale (body §7.4). Negative "stays unregistered" assertions pass vacuously without fixture wiring (body §7.4). Host->guest callback re-entry is a new hazard class needing the TP guard, pinned by the fsbase=0 NULL-write signature. | Session 19 Fios2 callback fix: the trap log's rcx/r8/r9 nearly became invented 6-arg stubs until the call-site decode proved 3 args + xmm0; the pad_video_test fixture lacked the configure-family installer, making its "unverified" assertions trivial for two sessions; and guest code invoked from inside a stub ran after host fopen/fread destroyed the wrfsbase FS.base (NULL writes in ntdll, fsbase=0) - EnsureThreadPointer heals it deterministically. | session 19 |
+| 2026-11-29 | Every address crossing an instrument boundary carries a domain (host vs guest); verify the domain by byte-anchoring against the file before decoding (body §7.4). Probe coverage must be proven complete - an unprobed entry point produces the same vacuous truth as a fixture that omits the installer. | Session 20: the crash diag prints the OS-raw rip (guest vaddr + 0x10000 load bias); decoding it as a guest address sent the hunt through a misaligned wrong-function decode for half a session until the runtime code@rip window matched the file byte-for-byte at the corrected vaddr. Twice the fmt probes concluded "no format call active" - once because a mid-call crash never reaches an exit probe, once because LcVfprintf was unprobed entirely - before the in-progress fprintf was caught. | session 20 |
+| 2026-11-29 | An INT3 in live code may reach a vectored handler with Rip AT the breakpoint byte - accept both Rip forms in probe matching (body §7.4). A NULL data slot can be a legitimate shutdown state: trace the writers before blaming the readers. | Session 21: the setter probe "never fired" until the Rip condition took both forms; its first hit then proved the init HAD run and the slot was zeroed by the engine teardown from main's error path - the real failure sat one gate upstream (a workload result field reading 0 after a successful record). | session 21 |
+| 2026-11-30 | ABI-pin at the END CONSUMER, not just the wrapper - a callback trampoline may forward an argument its own code never sets; and pin EVERY function from its OWN call site, never by family analogy (body §7.4). | Session 22 (commit 13b5ee6): the Fios2 trampoline forwards rcx to the handler (`mov r12d, ecx`) without ever setting it - the wrapper-level pin missed the completion-code argument and the C++ call left host garbage there, aborting the shader workload; separately sceFiosFHSeek/FHTell/FHGetSize were pinned attr-first by analogy while the game calls them FH-first attr-less (the post-open crash: attr = fh = 1 -> EBADF -> the callback fired on the handle value). Both re-pinned from the game's own call sites; the boot then parked healthy past the shader-cache stage (EXIT=124). | session 22 |
+| 2026-11-30 | A pointer field holding a small integer is a leaked SCALAR from a shared slot, not only an overflow (body §7.4): check shared/unioned slots and stale layout constants before hunting the value's writer; allocator invariants (validated frees, static_assert'd layout constants) come first for heap corruption. | Session 23 (commit ffbaef5): the mspace free-list link held 0x30 - the allocator's own back-offset value, because kHeader (32) no longer tracked sizeof(Block) (48) and shared the freeNext slot; Free also linked foreign frees unchecked. The fix + 3 regression tests moved the smoke past the corruption to the next real decode. | session 23 |

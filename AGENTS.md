@@ -1,6 +1,6 @@
-# AGENTS.md — Working Agreement for This Repository
+# AGENTS.md - Working Agreement for This Repository
 
-**Project:** First Light Host — a native PC port of *inFamous First Light* (PS4).
+**Project:** First Light Host - a native PC port of *inFamous First Light* (PS4).
 The game's own x86-64 code runs natively; this repo is the host runtime that
 replaces the Orbis OS libraries and translates GNM/GCN graphics to Vulkan.
 GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
@@ -10,21 +10,21 @@ GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
 Work in this order before touching anything:
 
 1. This file (standards, layout, commands).
-2. `project-skills/smart-debugging/SKILL.md` — the debugging methodology of
+2. `project-skills/smart-debugging/SKILL.md` - the debugging methodology of
    record (see "Debugging" below). Read it at EVERY wake-up, not only when
    a bug is already visible: the sessions where it was skipped are exactly
    the ones that flailed (repetive inspection, unvalidated evidence, and
-   hypotheses asserted before evidence — all prevented by this file).
+   hypotheses asserted before evidence - all prevented by this file).
    Discipline check at every wake-up: for any Tier-2 investigation that
    is still open, PROGRESS.md must carry the skill §3 hypothesis table
    (cause / supporting / contradicting / test / expected / cost) and the
    §5 evidence ledger. If it does not, that is a process violation to
-   fix before resuming — not optional formatting.
-3. `PROGRESS.md` — what is done, what is in flight, what is next.
-4. `docs/decisions.md` — every architectural decision and WHY (do not re-litigate).
-5. `docs/roadmap.md` — phase map and what each phase needs.
-6. `docs/plans/` — the current phase's task-level plan, if one is active.
-7. `git log --oneline -20` — the ground truth of what actually happened.
+   fix before resuming - not optional formatting.
+3. `PROGRESS.md` - what is done, what is in flight, what is next.
+4. `docs/decisions.md` - every architectural decision and WHY (do not re-litigate).
+5. `docs/roadmap.md` - phase map and what each phase needs.
+6. `docs/plans/` - the current phase's task-level plan, if one is active.
+7. `git log --oneline -20` - the ground truth of what actually happened.
 
 At the end of every work session you MUST update `PROGRESS.md` (status table +
 "Recent log") and commit it alongside your work. An agent that wakes up after
@@ -33,7 +33,7 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
 ## Hard Rules (never break, no exceptions)
 
 1. **Never commit game data.** No dumps, no decrypted binaries, no assets, no
-   keys, no firmware — ever. `dump/` is gitignored. Tests use synthetic
+   keys, no firmware - ever. `dump/` is gitignored. Tests use synthetic
    fixtures only. This is a legal red line, not a style preference.
 2. **No god files.** Target ≤ 250 lines per source file; hard ceiling 400 with
    a written justification in the file header. One responsibility per file.
@@ -59,7 +59,7 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
 - **Naming:** files `snake_case`, types `PascalCase`, functions/vars
   `camelCase`, macros `UPPER_SNAKE`, namespaces `fl::<area>`.
 - **Tests:** one test file per source file (`tests/<name>_test.cpp`). Tests
-  must pass with ZERO game data present. Deterministic — no network, no
+  must pass with ZERO game data present. Deterministic - no network, no
   timing dependence, no shared state between tests.
 - **Logging:** `FL_LOG`/`FL_FATAL` only. No silent stubs: an unimplemented
   import must hit the worklist, never return fake success (see
@@ -73,7 +73,7 @@ wrong variable name, obvious null deref), you MUST read and follow
 project's debugging methodology of record: evidence-first, competing
 hypotheses, epistemic classification (FACT/SUPPORTED/HYPOTHESIS/DISPROVEN),
 information-gain prioritisation, minimal targeted corrections, honest
-verification. Trivial bugs stay on its Tier 1 fast path — no bureaucracy.
+verification. Trivial bugs stay on its Tier 1 fast path - no bureaucracy.
 
 **Compliance enforcement (process fix, session 21).** The methodology is
 only as good as its application: session 21 kept the anchor/evidence
@@ -82,7 +82,7 @@ discipline but skipped §3's structured competing-hypotheses table and
 discriminating experiments. For any Tier-2 investigation: before the
 first instrument, write the §3 table and §5 ledger into PROGRESS.md,
 update them as evidence lands, and choose each next experiment by
-information gain across the ACTIVE hypotheses (Step 4) — prefer one run
+information gain across the ACTIVE hypotheses (Step 4) - prefer one run
 that discriminates several hypotheses at once over sequential
 single-question probes.
 
@@ -90,7 +90,7 @@ single-question probes.
 only through verified improvements: if a real investigation in this project
 produced a debugging insight that is *really good* (materially changed the
 outcome) and *verifiable* (cite the investigation/commit/test evidence),
-merge it into the skill body and add a dated entry to its "Revision log" —
+merge it into the skill body and add a dated entry to its "Revision log" -
 in the same commit as the work that produced the finding, and note it in
 `PROGRESS.md`. If you are unsure whether something clears that bar, it does
 not. No speculative additions, no restatements, no style tweaks.
@@ -113,7 +113,7 @@ dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
 
 ```bash
 ./build.bat            # Windows: configures (Ninja+MSVC), builds, runs ctest
-./build-clang.bat      # same but clang-cl — REQUIRED for Phase 2+ (SysV ABI)
+./build-clang.bat      # same but clang-cl - REQUIRED for Phase 2+ (SysV ABI)
 # or manually:
 #   scripts are at repo root; build.bat finds VS via vswhere, sets up env,
 #   cmake -B build -G Ninja && cmake --build build && ctest --test-dir build

@@ -1,4 +1,4 @@
-# testing.md — Test Conventions
+# testing.md - Test Conventions
 
 ## The rules
 
@@ -14,7 +14,7 @@
 
 ## Harness
 
-`tests/test_harness.h` — a ~30-line registry: `TEST(name) { CHECK(expr);
+`tests/test_harness.h` - a ~30-line registry: `TEST(name) { CHECK(expr);
 CHECK_EQ(a,b); }`, auto-registered, run by `tests/main.cpp`. No external
 frameworks (deliberate: zero deps, instant builds).
 
@@ -23,9 +23,9 @@ frameworks (deliberate: zero deps, instant builds).
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates
 deterministic synthetic ELFs and their expected metadata:
 
-- `fixture_min.h` — byte array + constants (entry, import NIDs, GOT vaddrs)
+- `fixture_min.h` - byte array + constants (entry, import NIDs, GOT vaddrs)
   for in-process tests; **checked in** so clones build immediately.
-- `fixture_min.bin` — same bytes on disk, for CLI tests (flinspect).
+- `fixture_min.bin` - same bytes on disk, for CLI tests (flinspect).
 
 Regenerate after changing the generator:
 ```bash

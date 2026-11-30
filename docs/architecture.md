@@ -1,4 +1,4 @@
-# architecture.md — Runtime Architecture
+# architecture.md - Runtime Architecture
 
 ## The one-paragraph model
 
@@ -6,7 +6,7 @@ The game's decrypted `eboot.bin` is x86-64 code for the PS4's Orbis OS. We
 load it as a native process: `elf` parses the container, `mem` maps its
 segments into an address space, `nids` resolves its imported Orbis library
 functions to our stubs, and the entry point is called. From then on the game
-runs natively — every call into a Sony library lands in an `hle` stub, every
+runs natively - every call into a Sony library lands in an `hle` stub, every
 GPU submission lands in `gnm` (translated to Vulkan), every shader blob goes
 through `shaders` (GCN→SPIR-V). No instruction is ever emulated.
 
@@ -14,15 +14,15 @@ through `shaders` (GCN→SPIR-V). No instruction is ever emulated.
 
 | Component | Responsibility | Depends on |
 |---|---|---|
-| `base` | logging (`FL_LOG`), `FL_SYSV_ABI` macro | — |
-| `elf` | SELF/ELF64 parsing: headers, segments, sections, entry | — |
-| `mem` | address space: commit RWX pages, translate vaddr→host ptr | — |
+| `base` | logging (`FL_LOG`), `FL_SYSV_ABI` macro | - |
+| `elf` | SELF/ELF64 parsing: headers, segments, sections, entry | - |
+| `mem` | address space: commit RWX pages, translate vaddr→host ptr | - |
 | `nids` | import registry (module, lib, NID)→stub; JSON worklist | `base` |
 | `loader` | bring-up: parse→map→resolve→patch GOT→entry | `elf`,`mem`,`nids` |
 | `hle` | Orbis library implementations (stub framework seeded) | `nids`,`mem` |
 | `gnm` | PM4 command processing → Vulkan (phase 3) | `mem` |
-| `shaders` | GCN ISA → SPIR-V (phase 3) | — |
-| `game` | engine-specific hooks/fixes (phase 4–5) | `hle`,`gnm` |
+| `shaders` | GCN ISA → SPIR-V (phase 3) | - |
+| `game` | engine-specific hooks/fixes (phase 4-5) | `hle`,`gnm` |
 | `tools` | `flinspect`, `framediff`, extraction helpers | `elf` |
 
 ## Key data flows
@@ -41,7 +41,7 @@ packets → command processor interprets (DCB draw / CCB state / ACB compute)
 ## Invariants
 
 - The game's guest vaddrs are preserved within segments (rip-relative code
-  must see consistent layout — see `loader` tests executing fixture code).
+  must see consistent layout - see `loader` tests executing fixture code).
 - No stub returns fabricated success (ADR-006).
 - `nids::Registry::Resolve` never falls back to a default handler.
 - Everything unit-testable without game data (ADR-005).
