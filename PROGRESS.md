@@ -76,8 +76,13 @@ sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. ~~THE WORKLOAD-RESULT ZEROING~~ — DONE (session 22, `13b5ee6`): the
-   gate passes; the boot parks healthy past the shader-cache stage.
+1. The hash-table registry miss (guest 0x4eb450): the gate's
+   post-completion dispatch walks {hash1 0x1a1ae07e, key, obj@+0x10}
+   chains for key 0x68a09bd572ba7bab and misses (r12 = 0 → the game
+   derefs it). Find the INSERT side of that table (who registers the
+   entry and when) — likely an earlier init the boot skips or an HLE
+   stub returning early. Candidate instruments: the table at r13
+   (count@+0, buckets@+8) watched for writes.
 2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
    path (first pixels).
 3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
@@ -142,6 +147,24 @@ status must be 4 — so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 23 — Pread pinned; the guest-heap corruption
+  root-caused):** The next demanded import (sceFiosFHPread) was pinned
+  from its own call site (guest 0x20488a: attr-first 5-arg with a
+  callback — `lea rdi,[rsp+0x40]` the attr, `esi=[r8+0x78]` the fh,
+  rdx = the buffer, rcx = the size, r8 = the offset; positional — the
+  cursor must not move) and implemented TDD (284 tests). The boot then
+  exposed a guest-heap free-list corruption: our Mspace crashed in
+  UnlinkFree with a free-list link holding 0x30. Root cause (two):
+  kHeader was 32 while sizeof(Block) == 48 (the back-offset shared the
+  freeNext slot — 0x30 WAS the leaked back-offset), and Free() trusted
+  the back-offset and linked foreign/double frees over live memory.
+  Fixed TDD with a static_assert + validated loud drops (287 tests,
+  both toolchains green, commit ffbaef5). The smoke then reached the
+  gate's post-completion dispatch and a NEW decode target: a hash-table
+  lookup (hash1 0x1a1ae07e % buckets, chain-walk for key
+  0x68a09bd572ba7bab) MISSES and the game derefs the NULL result
+  (guest 0x4eb450, `cmp [r12+0x98], 0` with r12 = 0) — the entry was
+  never registered; find the insert side next.
 - **2026-11-30 (session 22 — the gate CLEARS; two wrong ABIs were the
   whole story):** Following the session-21 §3/§5 plan's discriminating
   probe run, the investigation moved from the gate's slot to WHAT
