@@ -23,6 +23,7 @@
 
 #include "base/sysv.h"
 #include "hle/fios2_core.h"
+#include "hle/fios2_completion.h"
 #include "hle/fios2_handles.h"
 #include "hle/fios2_mount.h"
 #include "hle/fios2_types.h"
@@ -65,8 +66,10 @@ struct Fixture {
         CHECK(mount.AddLayer(dir.string()));
         fl::hle::Fios2SetMount(mount);
         CHECK_EQ(fl::hle::Fios2Init(nullptr), 0);
+        fl::hle::Fios2CompletionReset();  // test isolation (deferred delivery)
     }
     ~Fixture() {
+        fl::hle::Fios2CompletionReset();  // test isolation (deferred delivery)
         fl::hle::Fios2Terminate();
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
@@ -84,6 +87,7 @@ TEST(fios2_callback_fires_on_open_success) {
     fl::hle::Fios2OpAttr attr = fx.Attr();
     uint32_t fh = 0;
     CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK(g_rec.userPtr == attr.userPtr);
     CHECK_EQ(g_rec.status, 0);
@@ -100,6 +104,7 @@ TEST(fios2_callback_fires_on_open_error_with_status) {
     fl::hle::Fios2OpAttr attr = fx.Attr();
     uint32_t fh = 0;
     CHECK(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/none.bin", nullptr) != 0);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK(g_rec.userPtr == attr.userPtr);
     CHECK_EQ(g_rec.status, fl::hle::kFiosErrorEnoent);
@@ -134,6 +139,7 @@ TEST(fios2_submit_pread_is_positional_and_fires_the_callback_code) {
     CHECK_EQ(std::string(buf, 3), "o w");  // "hello world" bytes 4..6
     CHECK_EQ(fl::hle::Fios2FHTell(fh), 0);  // cursor unmoved
     CHECK_EQ(fl::hle::Fios2OpGetActualCount(op), 3);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK_EQ(g_rec.code, 0);  // the 4th argument carries the result code
     CHECK_EQ(fl::hle::Fios2OpWait(op), 0);
@@ -147,6 +153,7 @@ TEST(fios2_submit_pread_bad_fh_fires_the_error_code) {
     const fl::hle::Fios2Op op =
         fl::hle::Fios2SubmitPread(&attr, 999, buf, 3, 0);
     CHECK(op > 0);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK_EQ(g_rec.code, fl::hle::kFiosErrorEbadf);  // the callback reports it
     CHECK_EQ(fl::hle::Fios2OpWait(op), fl::hle::kFiosErrorEbadf);
@@ -177,6 +184,7 @@ TEST(fios2_callback_fires_per_op_once_for_read) {
     CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
     char buf[16] = {};
     CHECK_EQ(fl::hle::Fios2FHReadSync(&attr, fh, buf, 5), 5);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 2);  // open + read, one fire each
     CHECK_EQ(g_rec.status, 0);
     CHECK_EQ(g_rec.event, 1);
@@ -189,7 +197,8 @@ TEST(fios2_callback_fires_for_async_submit_completions) {
     const fl::hle::Fios2Op op =
         fl::hle::Fios2SubmitOpen(&attr, &fh, "art/x.bin", nullptr);
     CHECK(op > 0);
-    CHECK_EQ(g_rec.calls, 1);  // completes synchronously (ADR-014) + fires
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
+    CHECK_EQ(g_rec.calls, 1);  // completes, fires at the pump
     CHECK(g_rec.userPtr == attr.userPtr);
     CHECK_EQ(g_rec.status, 0);
     CHECK_EQ(g_rec.event, 1);
@@ -228,6 +237,7 @@ TEST(fios2_callback_runs_under_the_guest_thread_pointer) {
     g_seenTcb = nullptr;
     uint32_t fh = 0;
     CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK(g_seenTcb == tls.tcb);
     fl::host::ClobberThreadPointerForTest();
     fl::loader::FreeThreadTls(&tls);
