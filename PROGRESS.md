@@ -76,20 +76,49 @@ sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. THE WORKLOAD-RESULT ZEROING: probe the gate read (guest 0x4ea6d5:
-   log r14 + [r14+0x8368]) and the recorder tail (0x4efbe7-0x4efc24:
-   the dec-ref/free path and the follow-up type-0x1c submit via
-   0x387f00) and the workload completion handler — pin WHO zeroes
-   [state+0x8368] between the record and the gate read. Suspects: the
-   sync-completion race (ADR-014/016 callbacks firing before the
-   submitter finishes), the follow-up workload consuming the result,
-   or the workload's failure path clearing it. Then fix per ADR-006.
+1. THE WORKLOAD-RESULT ZEROING (see the skill §3/§5 state block below
+   for the hypothesis table and evidence ledger — execute that plan,
+   do not re-derive it).
 2. With stage 2 green, the boot advances into the shader-cache parse
    (all_shaders.xpps = KCAP) — the container decode + the present/flip
    path (first pixels).
 3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
    + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
    demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
+
+## Open investigation state (skill §3/§5)
+
+**Objective:** make init stage 2's gate (guest 0x4ea670) pass — after
+the drain poll, [state+0x8368] must hold the completed workload and its
+status must be 4 — so the boot advances past the shader-cache stage.
+
+**Evidence ledger:**
+
+| Finding | Class | Evidence |
+|---|---|---|
+| -16 lifecycle: init A (0x729b60) binds main, attach B (0x729c80) workers, set_tls (0x72c500) | FACT | static 3-source + setter probe |
+| init A ran; stored obj 0xf0b6c0 at [0x20000020] | FACT | probe (setter trace, main TCB) |
+| slot zeroed by shutdown clearer 0x729da9 via main's cleanup 0x30cb49 | FACT | probe + static |
+| cleanup runs because stage 2 (0x30ccd0) returns 0 (gate 0x4ea670) | FACT | static, byte-anchored |
+| workload recorded: 0x11f877ec0 at [0x7fc0748+0x8368], caller = the gate | FACT | probe (record trace) |
+| workload work runs after the record (fios2 open all_shaders.xpps) | FACT | log |
+| gate then reads [state+0x8368] == 0 (the status read at 0x4ea6e5 never reached) | FACT | probe (status never fired) |
+| recorder rbx == its rdi == the gate's r14 (same state object) | FACT | prologue 0x4efb04 |
+| WHO zeroes [state+0x8368] in the record→read window | UNKNOWN | — |
+
+**Competing hypotheses (the zeroing):**
+
+| # | Proposed cause | Support | Contradict | Test | Expected if true | Cost |
+|---|---|---|---|---|---|---|
+| H1 | the follow-up type-0x1c submit (0x387f00 at 0x4efc24) or the workload completion path consumes/clears the slot | the zeroing window is exactly the drain-poll window where the work runs | static scan found only 0x4efbe0 writing [reg+0x8368] (may miss addressing forms) | probe 0x4ea6d5 (gate read: log r14 + [r14+0x8368]) | slot non-NULL at record, 0 at the gate read, a completion event between | 1 run |
+| H2 | the recorder tail's dec-ref/free (0x4efbf9) frees the recorded object (builder refcount 0 → inc → dec → 0) | tail structure exposes the free path | gate reads 0 = the SLOT is zero, not a dangling pointer | probe 0x4efbf9 (log rdi) | the free fires right after the record | same run |
+| H3 | a second recorder invocation (site 0x4eaa6f) re-enters the create path with a NULL builder result and records NULL | 2 call sites + an "existing" entry path at 0x4efb1a | the 8360==1 guard should skip the 2nd site | probe 0x4efaf0 entry (log rdi + [rdi+0x8368] + caller) | a second entry after the record, create path, record=0 | same run |
+| H4 | sync-completion race (ADR-014/016): the completion callback advances state before the submitter finishes bookkeeping | run-to-run variance; callbacks fire inside stubs | the traced flow is main-thread-sequential record→poll→read | decode the type-0xc completion handler (kick dispatcher 0x38bec0, jump table 0xb8dd90) then probe it | the handler runs inside the record→read window on another thread | +1 decode |
+
+**Next action (max information gain):** ONE run with probe points at
+0x4ea6d5 (gate read), 0x4efbe0 (record), 0x4efbf9 (the free), 0x4efaf0
+(entry) splits H1/H2/H3 simultaneously; H4 is decoded only if that run
+exonerates the others.
 
 ## Recent Log
 - **2026-11-29 (session 21 — the NULL-slot crash is a SHUTDOWN; the
@@ -110,6 +139,15 @@ sscanf/Json2.
   lesson: an INT3 delivered to a vectored handler may report Rip AT
   the breakpoint byte, not after it (skill §7.4) — accepting both
   forms took the probe from "never fires" to decisive.
+  PROCESS FIX (user-flagged): the session followed the anchor/evidence
+discipline but NOT skill §3's structured hypothesis table or §5's
+evidence ledger — findings were chased reactively (each surprise →
+next decode) instead of by discriminating experiments against a
+ranked hypothesis set. Corrected: the §3/§5 state for the open
+investigation now lives in this file (the "Open investigation state"
+block), and AGENTS.md's Debugging section + catch-up protocol enforce
+it at every wake-up. Per the standing rule this is a process fix →
+PROGRESS/commits, not a skill revision.
 - **2026-11-29 (session 20 — shader-cache crash decoded to the TLS
   init flow):** The hunt corrected its own footing early: the crash
   rip printed by the diag is the OS-raw HOST address (guest vaddr +

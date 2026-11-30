@@ -99,6 +99,14 @@ driver JIT, per-page DEP shims are unusable; the chosen mitigation is (1) `nids/
 a signature-transparent JIT shim wrapped around every HLE stub that restores the TP around
 the call, and (2) flboot's self-healing vectored handler that restores the TP and retries
 when an FS-prefixed access faults with a live TCB. Both layers are covered by tests/smoke.
+Constraint (session 21, e31cd16/a689a07): the self-heal restores the
+FAULTING thread's own recorded TCB (`host::HealThreadPointer`) — never
+a global boot TCB. Applying the wrong TCB makes guest TLS reads land in
+another thread's data (observed as the NULL-slot crash class), and
+SetThreadPointer with a foreign TCB poisons the thread's remembered
+value so every later EnsureThreadPointer re-applies the wrong one. A
+thread with no recorded TCB is never healed; its fault is real and gets
+reported.
 
 ## ADR-014: Fios2 host design � layered mount + synchronous op completion (2026-11-29)
 

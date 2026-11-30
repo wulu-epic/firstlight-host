@@ -15,6 +15,11 @@ Work in this order before touching anything:
    a bug is already visible: the sessions where it was skipped are exactly
    the ones that flailed (repetive inspection, unvalidated evidence, and
    hypotheses asserted before evidence — all prevented by this file).
+   Discipline check at every wake-up: for any Tier-2 investigation that
+   is still open, PROGRESS.md must carry the skill §3 hypothesis table
+   (cause / supporting / contradicting / test / expected / cost) and the
+   §5 evidence ledger. If it does not, that is a process violation to
+   fix before resuming — not optional formatting.
 3. `PROGRESS.md` — what is done, what is in flight, what is next.
 4. `docs/decisions.md` — every architectural decision and WHY (do not re-litigate).
 5. `docs/roadmap.md` — phase map and what each phase needs.
@@ -69,6 +74,17 @@ project's debugging methodology of record: evidence-first, competing
 hypotheses, epistemic classification (FACT/SUPPORTED/HYPOTHESIS/DISPROVEN),
 information-gain prioritisation, minimal targeted corrections, honest
 verification. Trivial bugs stay on its Tier 1 fast path — no bureaucracy.
+
+**Compliance enforcement (process fix, session 21).** The methodology is
+only as good as its application: session 21 kept the anchor/evidence
+discipline but skipped §3's structured competing-hypotheses table and
+§5's evidence ledger, chasing findings reactively instead of running
+discriminating experiments. For any Tier-2 investigation: before the
+first instrument, write the §3 table and §5 ledger into PROGRESS.md,
+update them as evidence lands, and choose each next experiment by
+information gain across the ACTIVE hypotheses (Step 4) — prefer one run
+that discriminates several hypotheses at once over sequential
+single-question probes.
 
 **Self-improvement cycle.** The skill is expected to improve over time, but
 only through verified improvements: if a real investigation in this project
