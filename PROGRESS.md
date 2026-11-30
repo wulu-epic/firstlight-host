@@ -70,13 +70,12 @@ SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. The hash-table registry miss (guest 0x4eb450): the gate's
-   post-completion dispatch walks {hash1 0x1a1ae07e, key, obj@+0x10}
-   chains for key 0x68a09bd572ba7bab and misses (r12 = 0 → the game
-   derefs it). Find the INSERT side of that table (who registers the
-   entry and when) - likely an earlier init the boot skips or an HLE
-   stub returning early. Candidate instruments: the table at r13
-   (count@+0, buckets@+8) watched for writes.
+1. The resource-registry miss (session 24 narrowed it: the container is
+   NEVER CREATED - see the Open investigation block). Next: trace
+   Site2's users (vtable scan for 0x4e6390) to name the
+   dynamic-registration class and its constructor callers - that
+   splits the timing suspect (H2': ADR-014 sync completion) from the
+   HLE-gated-init suspect (H3').
 2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
    path (first pixels).
 3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
@@ -85,33 +84,37 @@ SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Open investigation state (skill §3/§5) - the resource-registry miss
 
-**Objective:** make the gate's post-completion dispatch find its
-registry entry (guest 0x4eb450: the hash-table walk for key
-0x68a09bd572ba7bab misses and the game derefs the NULL result at
-`cmp [r12+0x98], 0`).
+**Status: H1 CONFIRMED at mechanism level (session 24).** The lookup
+miss is not a registration bug or a wrong key: the expected container
+is never CREATED on our boot. The static pipeline population runs
+complete and correct. The remaining question is WHICH subsystem should
+create the container dynamically (via the never-firing Site2 path), and
+why that path is dead - two suspects remain (see H2'/H3' below).
 
 **Evidence ledger (skill §5):**
 
 | # | Claim | Status | Evidence |
 |---|---|---|---|
-| 1 | The dispatch walks a hash table: bucket = 0x1a1ae07e % count at [r13], chain entries {hash1@+0, key@+8, obj@+0x10, next@+0x18} | FACT | Decode of guest 0x4eb3fa-0x4eb450 (`div ecx` then the chain walk with two compare constants) |
-| 2 | The lookup key is 0x68a09bd572ba7bab (the movabs immediate); hash1 0x1a1ae07e is runtime-computed in entries | FACT | The immediate at 0x4eb41e; a whole-file byte scan finds 0x1a1ae07e ONLY at the two lookup sites - no literal writer |
-| 3 | The crash is the NOT-FOUND path: the bucket is empty or the chain exhausts -> r12 = 0 -> the deref. The game assumes the entry exists | FACT | `test rax, rax; je 0x4eb44d` falls to `xor r14d, r14d` then the faulting cmp with r12 = 0 |
-| 4 | This runs AFTER the workload completes (state 7 continue) - the gate's result dispatch, not the workload itself | FACT | The guest ret chain includes 0x4ea9b2 (the gate region) and 0x1f642b0 (the fios2 read handler); the session-22/23 fixes put the flow here |
-| 5 | Heap integrity held this run: 0 mspace drops, a clean NULL deref (not corruption) | FACT | The smoke log (grep mspace: = 0) and the fault address 0x98 = [0 + 0x98] |
-| 6 | Who INSERTs entries into this table, and when the (hash1, key) entry should exist | UNKNOWN | No literal writer in the file (claim 2); the insert site is not yet located |
+| 1 | The registry is a generic map: key(64) -> obj, hash = hi32(key) ^ lo32(key), nodes {hash@+0, key@+8, obj@+0x10, next@+0x18}; Lookup 0x4eedd0/0x4ef010, Register/grow 0x4eee20 (2 call sites: Site1 0x4e60b0 kind-12 self-reg gated on vtable+0x78==0xc; Site2 0x4e6390 dynamic obj helper) | FACT | Full decode; verified: 0x68a09bd5^0x72ba7bab = 0x1a1ae07e = the lookup's bucket hash |
+| 2 | The dispatcher (guest 0x4eb2xx) is the workload's pipeline-component selector: 5 lookups (3 hash keys + 2 pointer keys), each result a container {children@+0x90, count@+0x98} iterated by id-range (930/963) | FACT | Decode of 0x4eb2a0-0x4eb590 |
+| 3 | 67 kind-12 containers register (one class, runtime method table), ALL from the descriptor-table loop (caller 0x3911b7); the loop's other 32 records dispatch to a ret stub (0x2e0a00, normal no-op kinds); loop1 AND loop2 both run all 99 records | FACT | INT3 probes: 67 Site1 + 67 RegisterCore hits, 99+99 Loop1/Loop2 dispatches, 0 gate-skips |
+| 4 | The dispatcher's keys 0x6468310c7eb1329e / 0xf090e8019f3d6a5e / 0x5184999a03c01dc3 ARE among the 67; key 0x68a09bd572ba7bab is NOT - and no registration carries its hi half either | FACT | The probe registration key list (67 unique keys) |
+| 5 | Site2 (the dynamic registration helper) NEVER fires on our boot; no other registration path runs | FACT | 0 Site2 probe hits across the full boot to the crash |
+| 6 | The keys are runtime-computed: each key's bytes appear exactly ONCE in the binary (the dispatcher's movabs immediates); not FNV-1/1a-32 of any ASCII/UTF-16 string in the file; no standard 64-bit hash constants exist in the file | FACT | Whole-file byte scans + hash-variant sweeps |
+| 7 | Ordering: fios2 open of all_shaders.xpps -> the 67 registrations (the pipeline setup) -> the dispatcher -> the miss. The only HLE calls before the setup are fios2 init/ioFilterAdd/open | FACT | The smoke log ordering (lines 21-259) |
+| 8 | Which subsystem should create key A's container, and why the Site2 path is dead | UNKNOWN | - |
 
-**Competing hypotheses (skill §3):**
+**Competing hypotheses (skill §3) - the REMAINING question (claim 8):**
 
 | # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
 |---|---|---|---|---|---|---|
-| H1 | The entry is registered by an earlier init stage the boot skips or truncates (a stub returning early / a stage the load path never runs) | The game assumes presence - registration is unconditional on real hw | Zero traps per run: no unregistered import fired before this point | Locate the INSERT side (scan for the bucket-store pattern, or watch writes to the table at r13) and read its caller chain | The insert site's caller is a subsystem init we skip or mis-return | One decode scan (+1 probe run if the caller is opaque) |
-| H2 | The entry is registered by the completion path of ANOTHER workload type (e.g. the type-0x1c follow-up), and our synchronous completion (ADR-014) completes them in the wrong order | The workload engine dispatches multiple types; sync completion changes timing | The state probes showed the normal 3->4->6->7 sequence for the tracked workload | Same insert-site scan; then check which workload type's handler registers the key | The insert runs from a different workload's completion that never fires or fires late | Same scan + one probe run |
-| H3 | The key is an instance hash of a resource (the shader cache object) created by an HLE call we return early from (e.g. a memory-map or surface create) | The key is a 64-bit hash (instance identity) and the lookup is in the result dispatch | No traps fired, so the early return would be a REGISTERED stub returning a plausible-wrong value | Same insert-site scan; if the insert is inside a stub-adjacent flow, audit that stub's return against its call site | The insert is reached only through a stub whose contract we return wrong | Same scan + one stub audit |
+| H2' | Timing: ADR-014's synchronous fios2 completion runs the open-completion (and its pipeline setup) INLINE, before a concurrent/later subsystem init registers key A's container; real hw's async completion lets it land first | The setup runs inside the open completion path (log ordering); sync completion is a known timing substitution | All registrations are single-threaded (tid 28120) - no other thread registered anything | Make the open completion DEFERRED (queue + fire after the current call returns) and re-run; or probe for a later registration after the miss point | key A's container registers before the dispatcher once completion is deferred | One model change + smoke run |
+| H3' | An HLE-gated subsystem init: some stub returns a plausible-wrong value (ADR-006 hazard), so the subsystem that would create + register key A's container never starts | Only fios2 HLE calls precede the setup; any of them returning the wrong contract could gate a consumer init | fios2 init/ioFilterAdd/open all returned success-shaped values and the flow proceeded deep | Find Site2's vtable entries in the file (the classes that register dynamically) and trace their constructor callers; or log every HLE stub call + return around the setup window | The subsystem's init is visible bailing after a specific stub's wrong return | One decode scan + one instrumented run |
 
-**Step 4 (next experiment, chosen by information gain):** locate the
-insert side ONCE - that single finding discriminates H1 vs H2 vs H3
-(all three predict different insert callers). No sequential probing.
+**Step 4 (next experiment):** trace Site2's users (vtable scan for
+0x4e6390) to name the dynamic-registration class, then find who should
+construct it. That names the missing subsystem and splits H2'/H3'
+directly.
 
 ---
 
@@ -173,6 +176,21 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 24 - the registry miss decoded to mechanism):**
+  The hash-table lookup at guest 0x4eb450 is a generic registry
+  (key->obj, hash = hi32^lo32 of the key; Lookup 0x4eedd0, Register
+  0x4eee20). Runtime probes (transient, reverted) established the full
+  population picture: 67 kind-12 pipeline containers register from the
+  descriptor-table loop (99 records; the other 32 dispatch to a ret
+  stub), and the dispatcher's expected keys B/C/D ARE among them while
+  key 0x68a09bd572ba7bab is NOT - its container is never created
+  (H1 confirmed). The dynamic-registration helper (Site2 0x4e6390)
+  never fires. Keys are runtime-computed (not in the binary; not FNV of
+  any string in it). The remaining question (which subsystem creates
+  key A's container) has two suspects: the ADR-014 synchronous fios2
+  completion running the pipeline setup too early (H2'), or an
+  HLE-gated subsystem init bailing on a wrong stub return (H3').
+  Transient probes reverted; no committed code changes this session.
 - **2026-11-30 (session 23 - Pread pinned; the guest-heap corruption
   root-caused):** The next demanded import (sceFiosFHPread) was pinned
   from its own call site (guest 0x20488a: attr-first 5-arg with a
