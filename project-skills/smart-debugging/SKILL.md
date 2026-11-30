@@ -432,6 +432,14 @@ to test code and product code. Verified construction pitfalls in this project:
   argument shapes from the stale registers is fabrication (session 19:
   rcx/r8/r9 junk in the trap log nearly produced 6-arg stubs; the
   call-site decode showed 3 args with the float in xmm0).
+- **ABI-pin at the CONSUMER, not just the wrapper (session 22):** a
+  callback trampoline may forward an argument its own code never sets
+  (invisible in the wrapper's disassembly); the end consumer
+  (`mov r12d, ecx` in the handler) is the ground truth for the full
+  signature. And **pin every function from ITS OWN call site** — sibling
+  functions in one family can carry different argument shapes
+  (attr-first vs fh-first attr-less); analogy across a family fabricated
+  two wrong signatures and crashed the boot.
 
 # 8. Final Investigation Report (Tier 2 Only)
 
@@ -533,3 +541,4 @@ commit hashes and test names are the right currency.
 | 2026-11-29 | Trap-dump registers are evidence, but only caller-set registers are arguments — the rest are stale (body §7.4). Negative "stays unregistered" assertions pass vacuously without fixture wiring (body §7.4). Host->guest callback re-entry is a new hazard class needing the TP guard, pinned by the fsbase=0 NULL-write signature. | Session 19 Fios2 callback fix: the trap log's rcx/r8/r9 nearly became invented 6-arg stubs until the call-site decode proved 3 args + xmm0; the pad_video_test fixture lacked the configure-family installer, making its "unverified" assertions trivial for two sessions; and guest code invoked from inside a stub ran after host fopen/fread destroyed the wrfsbase FS.base (NULL writes in ntdll, fsbase=0) — EnsureThreadPointer heals it deterministically. | session 19 |
 | 2026-11-29 | Every address crossing an instrument boundary carries a domain (host vs guest); verify the domain by byte-anchoring against the file before decoding (body §7.4). Probe coverage must be proven complete — an unprobed entry point produces the same vacuous truth as a fixture that omits the installer. | Session 20: the crash diag prints the OS-raw rip (guest vaddr + 0x10000 load bias); decoding it as a guest address sent the hunt through a misaligned wrong-function decode for half a session until the runtime code@rip window matched the file byte-for-byte at the corrected vaddr. Twice the fmt probes concluded "no format call active" — once because a mid-call crash never reaches an exit probe, once because LcVfprintf was unprobed entirely — before the in-progress fprintf was caught. | session 20 |
 | 2026-11-29 | An INT3 in live code may reach a vectored handler with Rip AT the breakpoint byte — accept both Rip forms in probe matching (body §7.4). A NULL data slot can be a legitimate shutdown state: trace the writers before blaming the readers. | Session 21: the setter probe "never fired" until the Rip condition took both forms; its first hit then proved the init HAD run and the slot was zeroed by the engine teardown from main's error path — the real failure sat one gate upstream (a workload result field reading 0 after a successful record). | session 21 |
+| 2026-11-30 | ABI-pin at the END CONSUMER, not just the wrapper — a callback trampoline may forward an argument its own code never sets; and pin EVERY function from its OWN call site, never by family analogy (body §7.4). | Session 22 (commit 13b5ee6): the Fios2 trampoline forwards rcx to the handler (`mov r12d, ecx`) without ever setting it — the wrapper-level pin missed the completion-code argument and the C++ call left host garbage there, aborting the shader workload; separately sceFiosFHSeek/FHTell/FHGetSize were pinned attr-first by analogy while the game calls them FH-first attr-less (the post-open crash: attr = fh = 1 -> EBADF -> the callback fired on the handle value). Both re-pinned from the game's own call sites; the boot then parked healthy past the shader-cache stage (EXIT=124). | session 22 |

@@ -76,17 +76,38 @@ sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. THE WORKLOAD-RESULT ZEROING (see the skill §3/§5 state block below
-   for the hypothesis table and evidence ledger — execute that plan,
-   do not re-derive it).
-2. With stage 2 green, the boot advances into the shader-cache parse
-   (all_shaders.xpps = KCAP) — the container decode + the present/flip
+1. ~~THE WORKLOAD-RESULT ZEROING~~ — DONE (session 22, `13b5ee6`): the
+   gate passes; the boot parks healthy past the shader-cache stage.
+2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
    path (first pixels).
 3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
    + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
    demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
 
-## Open investigation state (skill §3/§5)
+## Open investigation state (skill §3/§5) — RESOLVED (session 22)
+
+**RESOLUTION:** the zeroing hunt is closed — all four hypotheses are
+resolved. The gate's record (record=0x11f877ec0, correctly stored) was
+consumed downstream by the abort path triggered by TWO WRONG FIOS2 ABIs
+pinned by analogy in session 16-19 and corrected from the game's own
+call sites at `13b5ee6`: (1) the completion callback's 4th argument —
+the result code, forwarded invisibly through the trampoline (the handler
+read `ecx` the wrapper never set) — carried host garbage → the op-reader
+returned non-zero → the workload aborted to state 0 → the gate read 0;
+(2) sceFiosFHSeek/FHTell/FHGetSize were attr-first instead of FH-first
+attr-less → attr = fh = 1 → EBADF → the callback fired on the handle
+value (the post-open 0xC0000005 at [rax+8], rax=1). After both fixes the
+workload completes (state 7 continue) and the boot parks EXIT=124 past
+the shader-cache stage. The full evidence chain:
+
+- Data-watch on [op+0x7c] caught the writer live: the guest handler
+  0x202ec0 writes its 4th arg (rcx) to the op's result slot.
+- Decodes of the reader 0x201c50 / setter 0x38ff20 / state map 0x3839a0
+  established 0 = abort, 21 = complete, and the probe timeline showed
+  states 3→4→6→0 (abort) before the fix, 3→4→6→7 (continue) after.
+- The seek call sites (0x75562a/0x7565e5/0x75661f) pinned the attr-less
+  FH-first shape; the crash's rdi=1 + rdx=0x80020009 (EBADF) matched
+  the shifted-argument pattern exactly.
 
 **Objective:** make init stage 2's gate (guest 0x4ea670) pass — after
 the drain poll, [state+0x8368] must hold the completed workload and its
@@ -121,6 +142,30 @@ status must be 4 — so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 22 — the gate CLEARS; two wrong ABIs were the
+  whole story):** Following the session-21 §3/§5 plan's discriminating
+  probe run, the investigation moved from the gate's slot to WHAT
+  CONSUMED IT, and a data-watch on the op's result field (+0x7c)
+  caught the writer live: the guest's callback handler (0x202ec0)
+  records its **4th argument** (rcx = the completion code) — an
+  argument the callback trampoline forwards invisibly (its own code
+  never sets it; the session-19 wrapper-level pin missed it). Our
+  C++ call left rcx = host garbage; the recorded "error" made the
+  op-reader return non-zero; the workload aborted to state 0; the
+  gate read the zero it had correctly stored. Separately, the boot's
+  post-open crash (attr=1 → EBADF → the callback fired on the HANDLE
+  VALUE) decoded to sceFiosFHSeek/FHTell/FHGetSize being pinned
+  attr-first when the game calls them FH-FIRST, ATTR-LESS (`mov edi,
+  [obj+0xc]; movsxd rsi, esi; mov edx, 1; call seek`). Both ABIs were
+  re-pinned from the game's own call sites and fixed TDD (`13b5ee6`):
+  Fios2Callback is 4-arg with the code passed through; the seek family
+  is attr-less and never fires callbacks (regression test added).
+  Result: the shader workload completes (state 7 continue) and the
+  boot parks healthy PAST the shader-cache stage (EXIT=124). 282 tests,
+  both toolchains green. Skill §7.4 review: two new verified lessons —
+  pin callback ABIs at the END CONSUMER (wrappers can forward
+  invisible args) and pin EACH function from its OWN call site
+  (sibling functions in one family can carry different shapes).
 - **2026-11-29 (session 21 — the NULL-slot crash is a SHUTDOWN; the
   real failure is one gate):** The −16 object's full lifecycle was
   mapped (init A / attach B / detach C / set_tls at guest 0x72c500;

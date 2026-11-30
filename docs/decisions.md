@@ -163,10 +163,13 @@ revealed as the true frontier after the GNM init calls went quiet.
 completion callbacks are the first family). The callback ABI is
 call-site-pinned before registration (ADR-006): the game's own
 trampoline and its argument dereference patterns supply the evidence —
-Fios2's contract is `cb(userPtr, status, event)`, fired exactly once per
-op with event==1 and status 0 or a negative Fios2 error (game trampoline
-file-vaddr 0x202ea0; arg1 identity matched against the dispatcher's
-job-object deref pattern at 0x202d33). Every host->guest re-entry passes
+Fios2's contract is `cb(userPtr, status, event, code)`, fired exactly
+once per op with event==1, status 0 or a negative Fios2 error, and
+code == the completion result the guest's own handler records at
+op+0x7c (game trampoline file-vaddr 0x202ea0, which forwards rcx
+through WITHOUT ever setting it — the ground truth is the END CONSUMER
+0x202ec0 (`mov r12d, ecx`), not the wrapper; session 22). Every
+host->guest re-entry passes
 `host::EnsureThreadPointer()` first: guest code inside a stub runs after
 host blocking primitives (fopen/fread) that destroy the wrfsbase FS.base
 (ADR-013), and the guard re-applies the recorded TCB before guest entry.
@@ -180,5 +183,8 @@ EnsureThreadPointer guard + `ClobberThreadPointerForTest()` make it
 testable deterministically.
 
 **Consequences:** Callback-bearing op shapes must be pinned per family
-(only Fios2's is, so far). `tests/fios2_callback_test.cpp` and
-`tests/host_tp_test.cpp` cover both halves.
+(only Fios2's is, so far) — and PIN EACH FUNCTION FROM ITS OWN CALL
+SITE: sibling functions in one library can carry different argument
+shapes (Fios2: open/read = attr-first, seek/tell/getsize = FH-first
+attr-less — session 22's two crashes). `tests/fios2_callback_test.cpp`
+and `tests/host_tp_test.cpp` cover both halves.
