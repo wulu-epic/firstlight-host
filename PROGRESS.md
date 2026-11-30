@@ -96,12 +96,17 @@ open investigation must not commit with this block unfilled.
 
 ## Next Actions (in order)
 
-1. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
+1. Why [item+0x40] (the progress method) is NULL at the state-9 park:
+   the submit path (0x387f00) method installation vs the deferred
+   completion timing (ADR-014 rev). This is the boot's last gate before
+   the shader stage completes. (Session 27 decoded the stall to exactly
+   this field; see the session-27 log entry.)
+2. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
    layout is decoded - see the session-26 entry) + the present/flip
    path (first pixels).
-2. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
+3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
    + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
-   demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
+   demanded.
 
 ## RESOLVED (session 26) - the resource-registry miss / boot crash
 
@@ -244,6 +249,38 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 27 - the 64-bit fios2 fix + the state-9 stall
+  DECODED to one missing method pointer):** (1) `fix: 64-bit fios2 file
+  offsets` (f55870b): std::fseek/ftell take 32-bit long on Windows and
+  truncate silently past 2^31 - TDD (fios2_offsets_round_trip_above_2gb)
+  red on the truncation, green with _fseeki64/_ftelli64 at every
+  Seek/Tell/GetSize/Pread site. (2) The current boot stall mapped to
+  mechanism (transient probes, all reverted; evidence only): the engine's
+  workload state machine advances 2->6->7->8->9 in ticks, then parks at
+  STATE 9 - the budgeted streaming-loader state. Live probe values at the
+  park (stable over 400+ ticks): the current item is +6c=4 (recorder
+  status), +70=4 (expected sequence), +74=-1 (guard never cleared), +78=0
+  (no pending submit), and ITEM+0x40 = NULL - the progress-method slot.
+  State 9's handler (0x392520) polls that method through the query
+  (0x3870d0) to advance the item's progress (+0x60=1, stale) toward its
+  target; with the method NULL the query skips the call and the state
+  never advances. The item's +0x68 = 0x40000001c is the packed pair of
+  the submit's args {ecx=4, r9d=0x1c} (the recorder's 0x4efc10 `mov ecx,
+  4`), so the item WAS created by the submit (0x387f00) but its progress
+  method was never installed. NEXT: why [item+0x40] is NULL - the submit
+  path's method installation vs the deferred-completion timing (ADR-014
+  rev) completing the work before the attach installs the method.
+  Ground-truth gains: two stack NIDs cracked via the verified derivation
+  (WslcK1FQcGI = sceKernelIsNeoMode, 1jfXLRVzisc = sceKernelUsleep, both
+  registered); the drain poll (0x388240) fully anchored (usleep(1000) ->
+  kick dispatcher 0x38bec0 -> poll [rbx+0x48]; the GNM gate
+  `[r15+0x90]==1 -> sceGnmSubmitDone` never fires - the flag is BSS
+  zero); task_wake (0x29f6e0) = MutexInit/CondInit + MutexLock/
+  CondBroadcast/MutexUnlock, all registered (the pool wake path is
+  healthy). SMART-DEBUGGING IMPROVED: the probe-object mis-anchoring rule
+  (a field probe tied to the entry register can read a different object
+  after mid-flow register reassignment) - three probe runs landed on
+  plausible wrong objects before the query's actual rbx was traced.
 - **2026-11-30 (docs review + the skill-compliance fix):** Every doc
   reviewed and refreshed to the session-26 state (README status table,
   roadmap Phase 2, the KCAP layout in formats.md, architecture's
