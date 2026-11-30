@@ -61,7 +61,7 @@ void Fios2FireCallback(const void* attr, int32_t status) {
     // thread pointer (the documented Windows waitable-transition class).
     // Re-establish the guest TCB before the first guest instruction.
     fl::host::EnsureThreadPointer();
-    a->callback(a->userPtr, status, 1);
+    a->callback(a->userPtr, status, 1, status);
 }
 
 void Fios2HandlesReset() {
@@ -111,35 +111,39 @@ int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t 
         std::fwrite(buf, 1, static_cast<size_t>(size), it->second))));
 }
 
-int64_t Fios2FHSeek(const void* attr, Fios2Fh fh, int64_t offset, int32_t whence) {
-    const Completion c{attr};
+// sceFiosFHSeek/FHTell/FHGetSize are FH-first and ATTR-LESS (pinned from
+// the game's own call sites: `mov edi, [obj+0xc]; movsxd rsi, esi; mov
+// edx, 1; call seek`, and `mov edi, [r15+0x78]; call getsize`). An
+// attr-first shape shifts every argument (session 21: attr = fh = 1 ->
+// EBADF -> the completion callback fired on the handle value and
+// dereferenced it as an attr). These are synchronous queries: no
+// completion callback.
+int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence) {
     auto it = Table().find(fh);
-    if (it == Table().end() || it->second == nullptr) return c.Done(kFiosErrorEbadf);
+    if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     int mode = SEEK_SET;
     if (whence == 1) mode = SEEK_CUR;
     else if (whence == 2) mode = SEEK_END;
-    else if (whence != 0) return c.Done(kFiosErrorEinval);
-    if (std::fseek(it->second, static_cast<long>(offset), mode) != 0) return c.Done(kFiosErrorEinval);
-    return c.Done(std::ftell(it->second));
+    else if (whence != 0) return kFiosErrorEinval;
+    if (std::fseek(it->second, static_cast<long>(offset), mode) != 0) return kFiosErrorEinval;
+    return std::ftell(it->second);
 }
 
-int64_t Fios2FHTell(const void* attr, Fios2Fh fh) {
-    const Completion c{attr};
+int64_t Fios2FHTell(Fios2Fh fh) {
     auto it = Table().find(fh);
-    if (it == Table().end() || it->second == nullptr) return c.Done(kFiosErrorEbadf);
-    return c.Done(std::ftell(it->second));
+    if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
+    return std::ftell(it->second);
 }
 
-int64_t Fios2FHGetSize(const void* attr, Fios2Fh fh) {
-    const Completion c{attr};
+int64_t Fios2FHGetSize(Fios2Fh fh) {
     auto it = Table().find(fh);
-    if (it == Table().end() || it->second == nullptr) return c.Done(kFiosErrorEbadf);
+    if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     std::FILE* f = it->second;
     const long cur = std::ftell(f);
     std::fseek(f, 0, SEEK_END);
     const long size = std::ftell(f);
     std::fseek(f, cur, SEEK_SET);
-    return c.Done(size);
+    return size;
 }
 
 int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh) {
@@ -162,9 +166,8 @@ Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh) {
     return MakeOp(rc == 0 ? 0 : rc, rc == 0 ? 1 : 0);
 }
 
-int32_t Fios2OpWait(const void* attr, Fios2Op op, uint64_t timeout) {
-    (void)attr;
-    (void)timeout;  // synchronous completion: every op is already done
+int32_t Fios2OpWait(Fios2Op op) {
+    // synchronous completion: every op is already done
     auto it = Ops().find(op);
     if (it == Ops().end()) return kFiosErrorEinval;
     return it->second.error;

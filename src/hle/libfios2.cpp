@@ -47,15 +47,15 @@ int32_t FL_SYSV_ABI SceFiosFHWriteSync(const void* attr, Fios2Fh fh, const void*
     return Fios2FHWriteSync(attr, fh, buf, size);
 }
 
-int64_t FL_SYSV_ABI SceFiosFHSeek(const void* attr, Fios2Fh fh, int64_t offset,
+int64_t FL_SYSV_ABI SceFiosFHSeek(Fios2Fh fh, int64_t offset,
                                   int32_t whence) {
-    return Fios2FHSeek(attr, fh, offset, whence);
+    return Fios2FHSeek(fh, offset, whence);
 }
 
-int64_t FL_SYSV_ABI SceFiosFHTell(const void* attr, Fios2Fh fh) { return Fios2FHTell(attr, fh); }
+int64_t FL_SYSV_ABI SceFiosFHTell(Fios2Fh fh) { return Fios2FHTell(fh); }
 
-int64_t FL_SYSV_ABI SceFiosFHGetSize(const void* attr, Fios2Fh fh) {
-    return Fios2FHGetSize(attr, fh);
+int64_t FL_SYSV_ABI SceFiosFHGetSize(Fios2Fh fh) {
+    return Fios2FHGetSize(fh);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHClose(const void* attr, Fios2Fh fh) {
@@ -66,8 +66,8 @@ int32_t FL_SYSV_ABI SceFiosFHCloseSync(const void* attr, Fios2Fh fh) {
     return Fios2FHCloseSync(attr, fh);
 }
 
-int32_t FL_SYSV_ABI SceFiosOpWait(const void* attr, Fios2Op op, uint64_t timeout) {
-    return Fios2OpWait(attr, op, timeout);
+int32_t FL_SYSV_ABI SceFiosOpWait(Fios2Op op) {
+    return Fios2OpWait(op);
 }
 
 int32_t FL_SYSV_ABI SceFiosOpDelete(Fios2Op op) { return Fios2OpDelete(op); }

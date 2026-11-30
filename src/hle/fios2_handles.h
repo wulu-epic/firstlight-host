@@ -15,9 +15,7 @@ int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
                         const void* params);
 int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size);
 int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t size);
-int64_t Fios2FHSeek(const void* attr, Fios2Fh fh, int64_t offset, int32_t whence);
-int64_t Fios2FHTell(const void* attr, Fios2Fh fh);
-int64_t Fios2FHGetSize(const void* attr, Fios2Fh fh);
+Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh);
 int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh);
 
 // Async submits run synchronously and return a completed op handle.
@@ -25,8 +23,14 @@ Fios2Op Fios2SubmitOpen(const void* attr, Fios2Fh* outFh, const char* path,
                         const void* params);
 Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh);
 
-// Op layer over completed records.
-int32_t Fios2OpWait(const void* attr, Fios2Op op, uint64_t timeout);
+// FH-first, ATTR-LESS family (call-site pinned).
+int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence);
+int64_t Fios2FHTell(Fios2Fh fh);
+int64_t Fios2FHGetSize(Fios2Fh fh);
+
+// Op layer over completed records. OpWait is op-first and attr-less
+// (pinned: both call sites pass only `mov edi, <op>; call wait`).
+int32_t Fios2OpWait(Fios2Op op);
 int32_t Fios2OpDelete(Fios2Op op);
 int64_t Fios2OpGetActualCount(Fios2Op op);
 int32_t Fios2OpCancel(Fios2Op op);

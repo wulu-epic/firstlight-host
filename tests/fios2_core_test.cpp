@@ -63,9 +63,9 @@ TEST(fios2_handle_family_roundtrips_a_file) {
     const int32_t got = fl::hle::Fios2FHReadSync(nullptr, fh, buf, 5);
     CHECK_EQ(got, 5);
     CHECK(std::string(buf, 5) == "hello");
-    const int64_t off = fl::hle::Fios2FHSeek(nullptr, fh, 6, 0);  // SEEK_SET
+    const int64_t off = fl::hle::Fios2FHSeek(fh, 6, 0);  // SEEK_SET (attr-less, call-site pinned)
     CHECK_EQ(off, (int64_t)6);
-    const int64_t sz = fl::hle::Fios2FHGetSize(nullptr, fh);
+    const int64_t sz = fl::hle::Fios2FHGetSize(fh);
     CHECK_EQ(sz, (int64_t)11);
     CHECK_EQ(fl::hle::Fios2FHCloseSync(nullptr, fh), 0);
     // Missing file fails with an error return, never fake success.

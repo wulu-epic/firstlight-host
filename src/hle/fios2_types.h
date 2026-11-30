@@ -9,13 +9,18 @@
 namespace fl::hle {
 
 // Completion callback, pinned from the game's own trampoline (file-vaddr
-// 0x202ea0): called as cb(userPtr, status, event) with event == 1 at
-// completion and a negative Fios2 error in status on failure. Every fact
-// is call-site evidence (ADR-006): arg1 is dereferenced exactly like the
-// game's job object ([x+0x18] -> lock inc [+0x10], matching the
-// dispatcher at 0x202d33), i.e. arg1 is the attr's userPtr.
+// 0x202ea0): called as cb(userPtr, status, event, code) with event == 1
+// at completion and a negative Fios2 error in status/code on failure.
+// The 4th argument is an INVISIBLE passthrough — the trampoline forwards
+// rcx untouched to its handler (guest 0x202ec0), which uses it as the
+// RESULT CODE: 0 = success, anything else is written to op->+0x7c and
+// read back as the error (session 21: host garbage in rcx aborted the
+// shader workload). Every fact is call-site evidence (ADR-006): arg1 is
+// dereferenced exactly like the game's job object ([x+0x18] -> lock inc
+// [+0x10], matching the dispatcher at 0x202d33), i.e. arg1 is the
+// attr's userPtr.
 using Fios2Callback = int32_t (FL_SYSV_ABI *)(void* userPtr, int32_t status,
-                                              int32_t event);
+                                              int32_t event, int32_t code);
 
 // The op-attr the game passes FIRST to every call (24 bytes, laid out at
 // the game's own call site: {deadline, callback, userPtr}). May be NULL.

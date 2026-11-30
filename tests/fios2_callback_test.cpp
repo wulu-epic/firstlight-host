@@ -33,14 +33,17 @@ struct CallRecord {
     void* userPtr = nullptr;
     int32_t status = 0;
     int32_t event = -1;
+    int32_t code = INT32_MIN;
 };
 CallRecord g_rec;
 
-int32_t FL_SYSV_ABI Recorder(void* userPtr, int32_t status, int32_t event) {
+int32_t FL_SYSV_ABI Recorder(void* userPtr, int32_t status, int32_t event,
+                             int32_t code) {
     ++g_rec.calls;
     g_rec.userPtr = userPtr;
     g_rec.status = status;
     g_rec.event = event;
+    g_rec.code = code;
     return 0;
 }
 
@@ -80,6 +83,11 @@ TEST(fios2_callback_fires_on_open_success) {
     CHECK(g_rec.userPtr == attr.userPtr);
     CHECK_EQ(g_rec.status, 0);
     CHECK_EQ(g_rec.event, 1);
+    // The 4th argument (an invisible rcx passthrough to the game's
+    // handler) is the RESULT CODE: 0 on success. Unset, it arrives as
+    // host garbage and the handler records it as an op error (session
+    // 21: the shader workload aborted on a stack fragment).
+    CHECK_EQ(g_rec.code, 0);
 }
 
 TEST(fios2_callback_fires_on_open_error_with_status) {
@@ -91,6 +99,7 @@ TEST(fios2_callback_fires_on_open_error_with_status) {
     CHECK(g_rec.userPtr == attr.userPtr);
     CHECK_EQ(g_rec.status, fl::hle::kFiosErrorEnoent);
     CHECK_EQ(g_rec.event, 1);
+    CHECK_EQ(g_rec.code, fl::hle::kFiosErrorEnoent);  // failure carries the error
 }
 
 TEST(fios2_callback_null_attr_and_null_callback_are_safe) {
@@ -99,6 +108,24 @@ TEST(fios2_callback_null_attr_and_null_callback_are_safe) {
     CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
     fl::hle::Fios2OpAttr attr{};  // callback == nullptr
     CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    CHECK_EQ(g_rec.calls, 0);
+}
+
+TEST(fios2_seek_family_is_attr_less_and_never_fires_callbacks) {
+    // Call-site pinned (session 21): sceFiosFHSeek/FHTell/FHGetSize take
+    // the FH FIRST and no attr (`mov edi, [obj+0xc]; movsxd rsi, esi;
+    // mov edx, 1; call seek`). They are synchronous queries — no
+    // completion callback ever fires. An attr-first shape shifts the
+    // arguments and fired the callback on the handle value (the
+    // shader-workload crash).
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    g_rec = CallRecord{};
+    CHECK(fl::hle::Fios2FHSeek(fh, 2, 0) >= 0);
+    CHECK(fl::hle::Fios2FHTell(fh) >= 0);
+    CHECK_EQ(fl::hle::Fios2FHGetSize(fh), 11);
     CHECK_EQ(g_rec.calls, 0);
 }
 
@@ -129,10 +156,12 @@ TEST(fios2_callback_fires_for_async_submit_completions) {
 
 namespace {
 void* g_seenTcb = nullptr;
-int32_t FL_SYSV_ABI TcbRecorder(void* userPtr, int32_t status, int32_t event) {
+int32_t FL_SYSV_ABI TcbRecorder(void* userPtr, int32_t status, int32_t event,
+                                int32_t code) {
     (void)userPtr;
     (void)status;
     (void)event;
+    (void)code;
     g_seenTcb = fl::host::GetThreadPointer();
     return 0;
 }
