@@ -22,7 +22,13 @@ void HostMutex::Lock() {
     const auto me = std::this_thread::get_id();
     {
         std::lock_guard<std::mutex> lk(stateM_);
-        if (recursive_ && owner_ == me) {
+        if (owner_ == me) {
+            // Same-thread re-lock: the guest's completion-callback chain
+            // re-enters its own lock scope (observed on the fios2 delivery
+            // path). The real-hardware PTHREAD_MUTEX_NORMAL semantics here
+            // are deadlock-undefined; the host keeps a recursion depth so
+            // the engine never deadlocks or throws (the MSVC debug STL
+            // throws std::system_error on a same-thread re-lock).
             ++depth_;
             return;
         }
