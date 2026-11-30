@@ -55,16 +55,10 @@ TEST(host_tp_preservation) {
     // TP-dependent internals faulted in the free probe) is reported as
     // unsafe rather than crashing the test binary.
     const auto checkAfter = [&](const char* name, void (*op)(void*), void* arg) {
-        if (!fl::test::RunOpSeh(op, arg)) {
-            std::fprintf(stderr, "[tp-probe] %s: op faulted under the fake TP\n", name);
-            fl::host::SetThreadPointer(tcb);
-            return true;  // unsafe under a foreign TP: recorded, not fatal
-        }
-        if (fl::host::GetThreadPointer() == tcb) return true;
-        std::fprintf(stderr, "[tp-probe] %s: TP lost (async clobber? retrying)\n", name);
-        fl::host::SetThreadPointer(tcb);
-        if (!fl::test::RunOpSeh(op, arg)) return true;
-        return fl::host::GetThreadPointer() == tcb;
+        // Shared doctrine in seh_op_runner.h: double-guilt + an
+        // environmental-noise control window (this test flaked ~10% on
+        // the 1MB malloc window before the control existed).
+        return fl::test::RunOpTpCheck(name, op, arg, tcb);
     };
 
     std::fprintf(stderr, "[tp-probe] fprintf (WriteFile path)\n");

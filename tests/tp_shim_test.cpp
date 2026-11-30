@@ -5,6 +5,7 @@
 #include "host/tp.h"
 #include "nids/tp_shim.h"
 #include "test_harness.h"
+#include "seh_op_runner.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -49,15 +50,16 @@ TEST(tp_shim_preserves_tp_and_integer_abi) {
         reinterpret_cast<fl::nids::StubFn>(&SleepyAdd)));
     CHECK(add != nullptr);
     CHECK_EQ(add(3, 4), 7);  // args + return intact through the shim
-    // The whole point: FS.base survived the stub's Sleep(). Deterministic
-    // under async clobbers (the host_tp rule: guilty only on a double
-    // clobber with restoration between — a stray APC can land in the
-    // check window once, not twice).
-    if (fl::host::GetThreadPointer() != tcb) {
-        fl::host::SetThreadPointer(tcb);
-        CHECK_EQ(add(3, 4), 7);
-        CHECK(fl::host::GetThreadPointer() == tcb);
-    }
+    // The whole point: FS.base survived the stub's Sleep() THROUGH THE
+    // SHIM. The shared doctrine (seh_op_runner.h RunOpTpCheck):
+    // double-guilt with an environmental-noise control window.
+    const auto callAdd = [](void* p) {
+        using AddFn = int64_t(FL_SYSV_ABI*)(int64_t, int64_t);
+        volatile int64_t r = reinterpret_cast<AddFn>(p)(3, 4);
+        (void)r;
+    };
+    CHECK(fl::test::RunOpTpCheck("tp_shim add+sleep",
+                                 +callAdd, reinterpret_cast<void*>(add), tcb));
 }
 
 TEST(tp_shim_passes_fp_args) {
