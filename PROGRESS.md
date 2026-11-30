@@ -190,7 +190,10 @@ exonerates the others.
   lookup (hash1 0x1a1ae07e % buckets, chain-walk for key
   0x68a09bd572ba7bab) MISSES and the game derefs the NULL result
   (guest 0x4eb450, `cmp [r12+0x98], 0` with r12 = 0) - the entry was
-  never registered; find the insert side next.
+  never registered; find the insert side next. Commits: ffbaef5 (heap
+  fix), 23524e0 (docs), 2d97e46 (the Pread feature, found uncommitted
+  in the docs audit), e9b8f19 (audit: stale-state refresh + the §3/§5
+  block for the open hunt + ASCII hygiene).
 - **2026-11-30 (session 22 - the gate CLEARS; two wrong ABIs were the
   whole story):** Following the session-21 §3/§5 plan's discriminating
   probe run, the investigation moved from the gate's slot to WHAT
