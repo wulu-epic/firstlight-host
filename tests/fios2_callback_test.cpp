@@ -1,0 +1,166 @@
+// Tests for the libSceFios2 completion-callback contract.
+//
+// ABI pinned from the game's own completion trampoline (file-vaddr 0x202ea0):
+//   cb(rdi = attr.userPtr, esi = status, edx = event) -> int32
+// with event == 1 delivered exactly once when the op completes (the
+// trampoline's `cmp edx, 1` gate ignores every other event), and status =
+// 0 on success / the negative Fios2 error otherwise. The trampoline's
+// arg1 plays the exact role of the game's job object (identical
+// [x+0x18] -> lock inc [+0x10] pattern as the dispatcher at 0x202d33),
+// i.e. arg1 is the attr's userPtr.
+//
+// Without this fire the game's workload state machines never advance
+// (the boot's asset stage drains forever) — see PROGRESS.md session 19.
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "base/sysv.h"
+#include "hle/fios2_core.h"
+#include "hle/fios2_handles.h"
+#include "hle/fios2_mount.h"
+#include "hle/fios2_types.h"
+#include "host/tp.h"
+#include "loader/tls_template.h"
+#include "test_harness.h"
+#include <vector>
+
+namespace {
+
+struct CallRecord {
+    int calls = 0;
+    void* userPtr = nullptr;
+    int32_t status = 0;
+    int32_t event = -1;
+};
+CallRecord g_rec;
+
+int32_t FL_SYSV_ABI Recorder(void* userPtr, int32_t status, int32_t event) {
+    ++g_rec.calls;
+    g_rec.userPtr = userPtr;
+    g_rec.status = status;
+    g_rec.event = event;
+    return 0;
+}
+
+struct Fixture {
+    std::filesystem::path dir;
+    Fixture() {
+        fl::hle::Fios2ResetForTest();
+        g_rec = CallRecord{};
+        dir = std::filesystem::temp_directory_path() / "fios2_callback_test";
+        std::filesystem::create_directories(dir / "art");
+        std::ofstream f(dir / "art" / "x.bin", std::ios::binary);
+        f << "hello world";
+        fl::hle::Fios2Mount mount;
+        CHECK(mount.AddLayer(dir.string()));
+        fl::hle::Fios2SetMount(mount);
+        CHECK_EQ(fl::hle::Fios2Init(nullptr), 0);
+    }
+    ~Fixture() {
+        fl::hle::Fios2Terminate();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    fl::hle::Fios2OpAttr Attr() {
+        fl::hle::Fios2OpAttr a;
+        a.callback = &Recorder;
+        a.userPtr = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));
+        return a;
+    }
+};
+
+TEST(fios2_callback_fires_on_open_success) {
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK(g_rec.userPtr == attr.userPtr);
+    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.event, 1);
+}
+
+TEST(fios2_callback_fires_on_open_error_with_status) {
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/none.bin", nullptr) != 0);
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK(g_rec.userPtr == attr.userPtr);
+    CHECK_EQ(g_rec.status, fl::hle::kFiosErrorEnoent);
+    CHECK_EQ(g_rec.event, 1);
+}
+
+TEST(fios2_callback_null_attr_and_null_callback_are_safe) {
+    Fixture fx;
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
+    fl::hle::Fios2OpAttr attr{};  // callback == nullptr
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    CHECK_EQ(g_rec.calls, 0);
+}
+
+TEST(fios2_callback_fires_per_op_once_for_read) {
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    char buf[16] = {};
+    CHECK_EQ(fl::hle::Fios2FHReadSync(&attr, fh, buf, 5), 5);
+    CHECK_EQ(g_rec.calls, 2);  // open + read, one fire each
+    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.event, 1);
+}
+
+TEST(fios2_callback_fires_for_async_submit_completions) {
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    const fl::hle::Fios2Op op =
+        fl::hle::Fios2SubmitOpen(&attr, &fh, "art/x.bin", nullptr);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 1);  // completes synchronously (ADR-014) + fires
+    CHECK(g_rec.userPtr == attr.userPtr);
+    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.event, 1);
+}
+
+namespace {
+void* g_seenTcb = nullptr;
+int32_t FL_SYSV_ABI TcbRecorder(void* userPtr, int32_t status, int32_t event) {
+    (void)userPtr;
+    (void)status;
+    (void)event;
+    g_seenTcb = fl::host::GetThreadPointer();
+    return 0;
+}
+}  // namespace
+
+TEST(fios2_callback_runs_under_the_guest_thread_pointer) {
+    // The callback is guest code reached from inside the stub: the
+    // completion path must re-establish the guest TCB even after host
+    // blocking primitives clobbered the FS base (the Windows
+    // waitable-transition class). Deterministic: the clobber is
+    // simulated with the test hook.
+    if (!fl::host::SupportsThreadPointer()) return;  // ADR-003 capability
+    Fixture fx;
+    fl::loader::ThreadTls tls;
+    std::string err;
+    std::vector<uint8_t> tmpl(16, 0);
+    CHECK(fl::loader::BuildThreadTls(tmpl, 32, 16, &tls, &err));
+    CHECK(fl::host::SetThreadPointer(tls.tcb));
+    fl::host::ClobberThreadPointerForTest();
+    CHECK(fl::host::GetThreadPointer() == nullptr);
+    fl::hle::Fios2OpAttr attr{};
+    attr.callback = &TcbRecorder;
+    g_seenTcb = nullptr;
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(&attr, &fh, "art/x.bin", nullptr), 0);
+    CHECK(g_seenTcb == tls.tcb);
+    fl::host::ClobberThreadPointerForTest();
+    fl::loader::FreeThreadTls(&tls);
+}
+
+}  // namespace

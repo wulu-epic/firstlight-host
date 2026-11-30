@@ -4,13 +4,24 @@
 // (VitaShell GPL, anyps5 GPL) agree on the shapes below.
 #include <cstdint>
 
+#include "base/sysv.h"
+
 namespace fl::hle {
+
+// Completion callback, pinned from the game's own trampoline (file-vaddr
+// 0x202ea0): called as cb(userPtr, status, event) with event == 1 at
+// completion and a negative Fios2 error in status on failure. Every fact
+// is call-site evidence (ADR-006): arg1 is dereferenced exactly like the
+// game's job object ([x+0x18] -> lock inc [+0x10], matching the
+// dispatcher at 0x202d33), i.e. arg1 is the attr's userPtr.
+using Fios2Callback = int32_t (FL_SYSV_ABI *)(void* userPtr, int32_t status,
+                                              int32_t event);
 
 // The op-attr the game passes FIRST to every call (24 bytes, laid out at
 // the game's own call site: {deadline, callback, userPtr}). May be NULL.
 struct Fios2OpAttr {
     uint64_t deadline = 0;
-    void (*callback)() = nullptr;
+    Fios2Callback callback = nullptr;
     void* userPtr = nullptr;
 };
 static_assert(sizeof(Fios2OpAttr) == 24, "op attr overlay size");

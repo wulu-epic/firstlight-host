@@ -53,13 +53,13 @@ bool SupportsThreadPointer() {
     return ok;
 }
 
-bool SetThreadPointer(void* tcb) {
+bool SetThreadPointerImpl(void* tcb) {
     if (!SupportsThreadPointer()) return false;
     WriteFs(reinterpret_cast<uint64_t>(tcb));
     return true;
 }
 
-void* GetThreadPointer() {
+void* GetThreadPointerImpl() {
     if (!SupportsThreadPointer()) return nullptr;
     return reinterpret_cast<void*>(ReadFs());
 }
@@ -70,11 +70,11 @@ bool SupportsThreadPointer() {
     return true;
 }
 
-bool SetThreadPointer(void* tcb) {
+bool SetThreadPointerImpl(void* tcb) {
     return syscall(SYS_arch_prctl, ARCH_SET_FS, reinterpret_cast<unsigned long>(tcb)) == 0;
 }
 
-void* GetThreadPointer() {
+void* GetThreadPointerImpl() {
     unsigned long v = 0;
     if (syscall(SYS_arch_prctl, ARCH_GET_FS, &v) != 0) return nullptr;
     return reinterpret_cast<void*>(v);
@@ -86,14 +86,39 @@ bool SupportsThreadPointer() {
     return false;
 }
 
-bool SetThreadPointer(void*) {
+bool SetThreadPointerImpl(void*) {
     return false;
 }
 
-void* GetThreadPointer() {
+void* GetThreadPointerImpl() {
     return nullptr;
 }
 
 #endif
+
+namespace {
+
+// The guest TCB this thread should carry (set at every guest entry).
+// Survives the Windows async FS-base clobber, which destroys the register
+// without going through SetThreadPointer.
+thread_local void* g_recordedTcb = nullptr;
+
+}  // namespace
+
+bool SetThreadPointer(void* tcb) {
+    const bool ok = SetThreadPointerImpl(tcb);
+    if (ok) g_recordedTcb = tcb;
+    return ok;
+}
+
+void* GetThreadPointer() { return GetThreadPointerImpl(); }
+
+bool EnsureThreadPointer() {
+    if (g_recordedTcb == nullptr) return false;
+    if (GetThreadPointerImpl() == g_recordedTcb) return true;
+    return SetThreadPointerImpl(g_recordedTcb);
+}
+
+void ClobberThreadPointerForTest() { SetThreadPointerImpl(nullptr); }
 
 }  // namespace fl::host

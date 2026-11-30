@@ -3,6 +3,7 @@
 // same thread with no exception dispatch in between. This isolates WHICH
 // host-side operation destroys a wrfsbase-set FS.base on Windows.
 #include "host/tp.h"
+#include "loader/tls_template.h"
 #include "test_harness.h"
 
 #include <cstdio>
@@ -69,4 +70,25 @@ TEST(host_tp_preservation) {
     Sleep(1);
     CHECK(fl::host::GetThreadPointer() != tcb);
     std::printf("[ note ] Sleep clobbers FS.base as expected (tp_shim hazard pinned)\n");
+}
+
+TEST(host_tp_ensure_recovers_the_recorded_tcb) {
+    // EnsureThreadPointer re-applies the remembered guest TCB after a
+    // clobber — the guard that lets host->guest callback paths (Fios2
+    // completion callbacks) run guest code safely. Deterministic: the
+    // clobber is simulated with the test hook.
+    if (!fl::host::SupportsThreadPointer()) return;  // ADR-003 capability
+    fl::loader::ThreadTls tls;
+    std::string err;
+    std::vector<uint8_t> tmpl(16, 0);
+    CHECK(fl::loader::BuildThreadTls(tmpl, 32, 16, &tls, &err));
+    CHECK(fl::host::SetThreadPointer(tls.tcb));
+    fl::host::ClobberThreadPointerForTest();
+    CHECK(fl::host::GetThreadPointer() == nullptr);
+    CHECK(fl::host::EnsureThreadPointer());
+    CHECK(fl::host::GetThreadPointer() == tls.tcb);
+    // Idempotent while healthy.
+    CHECK(fl::host::EnsureThreadPointer());
+    fl::host::ClobberThreadPointerForTest();
+    fl::loader::FreeThreadTls(&tls);
 }

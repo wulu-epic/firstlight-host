@@ -155,6 +155,7 @@ add_executable(fl_tests
   tests/pfs_extract_test.cpp
   tests/fios2_mount_test.cpp
   tests/fios2_core_test.cpp
+  tests/fios2_callback_test.cpp
   tests/libc_ctype_test.cpp
   tests/libkernel_services_test.cpp
   tests/video_out_configure_test.cpp

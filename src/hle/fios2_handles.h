@@ -31,6 +31,12 @@ int32_t Fios2OpDelete(Fios2Op op);
 int64_t Fios2OpGetActualCount(Fios2Op op);
 int32_t Fios2OpCancel(Fios2Op op);
 
+// Fires the attr's completion callback exactly once (ABI pinned from the
+// game's trampoline: cb(userPtr, status, 1)). No-op for null attr or
+// null callback. The submit family delegates to the sync family and
+// therefore fires through it — never twice.
+void Fios2FireCallback(const void* attr, int32_t status);
+
 // Drops all handle/op state (test hook, see fios2_core.h).
 void Fios2HandlesReset();
 
