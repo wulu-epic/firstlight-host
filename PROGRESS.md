@@ -70,12 +70,11 @@ SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. The resource-registry miss (session 24 narrowed it: the container is
-   NEVER CREATED - see the Open investigation block). Next: trace
-   Site2's users (vtable scan for 0x4e6390) to name the
-   dynamic-registration class and its constructor callers - that
-   splits the timing suspect (H2': ADR-014 sync completion) from the
-   HLE-gated-init suspect (H3').
+1. The resource-registry miss (session 25 decoded the mechanism: the
+   +0x48 item phase never runs because [workload+0xe0] is not attached;
+   see the Open investigation block). Next: probe the attach guard
+   ([sub+0x74]==-1 at 0x391dc6) across states 18-21 - one run splits
+   H4 (the guard) from H5 (the sync-completion clear) - then fix + TDD.
 2. The shader-cache parse (all_shaders.xpps = KCAP) + the present/flip
    path (first pixels).
 3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
@@ -84,37 +83,44 @@ SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Open investigation state (skill §3/§5) - the resource-registry miss
 
-**Status: H1 CONFIRMED at mechanism level (session 24).** The lookup
-miss is not a registration bug or a wrong key: the expected container
-is never CREATED on our boot. The static pipeline population runs
-complete and correct. The remaining question is WHICH subsystem should
-create the container dynamically (via the never-firing Site2 path), and
-why that path is dead - two suspects remain (see H2'/H3' below).
+**Status: MECHANISM FULLY DECODED (session 25).** The missing
+container (key 0x68a09bd572ba7bab) is created by the type-512 item
+methods (guest 0x604820), dispatched by the +0x48 item phase. That
+phase runs from a state 21<->20 poll cycle gated on the workload's
+[+0xe0] sub-object; on our boot [+0xe0] is NULL at state 21, so the
+poll cycle never runs the phase and the workload completes without
+creating the container. The remaining question is ONE field: why the
+[+0xe0] sub-object is not attached (see claim 12).
 
-**Evidence ledger (skill §5):**
+**Evidence ledger (skill §5) - session 25 additions in bold:**
 
 | # | Claim | Status | Evidence |
 |---|---|---|---|
-| 1 | The registry is a generic map: key(64) -> obj, hash = hi32(key) ^ lo32(key), nodes {hash@+0, key@+8, obj@+0x10, next@+0x18}; Lookup 0x4eedd0/0x4ef010, Register/grow 0x4eee20 (2 call sites: Site1 0x4e60b0 kind-12 self-reg gated on vtable+0x78==0xc; Site2 0x4e6390 dynamic obj helper) | FACT | Full decode; verified: 0x68a09bd5^0x72ba7bab = 0x1a1ae07e = the lookup's bucket hash |
-| 2 | The dispatcher (guest 0x4eb2xx) is the workload's pipeline-component selector: 5 lookups (3 hash keys + 2 pointer keys), each result a container {children@+0x90, count@+0x98} iterated by id-range (930/963) | FACT | Decode of 0x4eb2a0-0x4eb590 |
-| 3 | 67 kind-12 containers register (one class, runtime method table), ALL from the descriptor-table loop (caller 0x3911b7); the loop's other 32 records dispatch to a ret stub (0x2e0a00, normal no-op kinds); loop1 AND loop2 both run all 99 records | FACT | INT3 probes: 67 Site1 + 67 RegisterCore hits, 99+99 Loop1/Loop2 dispatches, 0 gate-skips |
-| 4 | The dispatcher's keys 0x6468310c7eb1329e / 0xf090e8019f3d6a5e / 0x5184999a03c01dc3 ARE among the 67; key 0x68a09bd572ba7bab is NOT - and no registration carries its hi half either | FACT | The probe registration key list (67 unique keys) |
-| 5 | Site2 (the dynamic registration helper) NEVER fires on our boot; no other registration path runs | FACT | 0 Site2 probe hits across the full boot to the crash |
-| 6 | The keys are runtime-computed: each key's bytes appear exactly ONCE in the binary (the dispatcher's movabs immediates); not FNV-1/1a-32 of any ASCII/UTF-16 string in the file; no standard 64-bit hash constants exist in the file | FACT | Whole-file byte scans + hash-variant sweeps |
-| 7 | Ordering: fios2 open of all_shaders.xpps -> the 67 registrations (the pipeline setup) -> the dispatcher -> the miss. The only HLE calls before the setup are fios2 init/ioFilterAdd/open | FACT | The smoke log ordering (lines 21-259) |
-| 8 | Which subsystem should create key A's container, and why the Site2 path is dead | UNKNOWN | - |
+| 1 | The registry is a generic map: key(64) -> obj, hash = hi32(key) ^ lo32(key), nodes {hash@+0, key@+8, obj@+0x10, next@+0x18}; Lookup 0x4eedd0/0x4ef010, Register/grow 0x4eee20 | FACT | Full decode |
+| 2 | The dispatcher (0x4eb2a0-0x4eb590) is the pipeline-component selector: registry lookups + capability-id-range child selection (vtable+0x38 -> id), results stored at [table+0xa0]/[+0x2d0] | FACT | Full decode |
+| 3 | 67 kind-12 containers register, ALL from the descriptor-table loop; 32 more items dispatch to ret stubs | FACT | INT3 probes |
+| 4 | The dispatcher's keys are among the 67 EXCEPT 0x68a09bd572ba7bab (and 0xa8469dc00356c3c) | FACT | The 67-key probe list |
+| 5 | Site2 (0x4e6390) is DEAD CODE: no calls, jmps, leas, vtable slots, relocs or immediates reference it anywhere in the binary | FACT | Whole-binary xref + lea + imm scans (session 25) |
+| 9 | **All 67 registered keys are the KCAP chunk keys of all_shaders.xpps - the item list = the file's 67 chunks + 32 bookkeeping items = 99** | FACT | Byte scans: 67/67 keys found at chunk starts (decreasing-size blocks from file 0x6d0 to 0x27eb0); the 2 missing keys are in NO asset file |
+| 10 | **Registry domains: one engine object holds registry@+0x500 (primary, Site1's 67) and registry@+0x520 (secondary, the twin 0x4ef1f0's 2 entries: keys 0xdd641260752018eb, 0xdfc1f0a266014447). The dispatcher reads the primary (probed: both = 0x7FC0748 / 0x7FC0C68)** | FACT | INT3 probes (table identities + twin keys) |
+| 11 | **The state machine: setter 0x38ff20 = set + immediately dispatch via jump table 0xB8DE40 (states 0-21). State 14 = the item loops (+0x28/+0x38 phases) -> state 16 (epilogue). A second router 0x391620 (sub-table 0xB8DFE0) dispatches phase-2 handlers by state: state 20 -> call 0x393260 = the +0x48 PHASE (dispatches the type-512 items' method 0x604820 with a ret-stub sentinel skip), state 21 -> check [workload+0xe0]: if non-NULL and its [+0x6c]!=4 -> set state 20 (the 21<->20 poll). The gate (0x4ea670) checks the workload status == 4 (state 21)** | FACT | Jump-table extractions (0xB8DE40, 0xB8DFE0) + full decodes; the gate probe showed workload=0x11F87A470 status=4 state=21 (REAL completion, not vacuous) |
+| 12 | **[workload+0xe0] (the sub-object that drives the +0x48 phase) is NULL at state 21 on our boot. Its lifecycle: attached at 0x386f0c (only when the sub-object's [+0x74]==-1, the guard at 0x391dba), cleared at 0x386f2c when the workload status matches [sub+0x70]. The type-512 method 0x604820 (the container creator) begins with a kind-byte check that bails** | FACT (the NULL) / UNKNOWN (the cause) | The gate probe (+0xe0 read at 0x391c50 path); decode of 0x386ec0-0x386f45, 0x391dae-0x391dc6 |
+| 13 | **The KCAP format (all_shaders.xpps): header 152B {KCAP, ver 13.12, 152=hdr size@+0x18, 1552=index size@+0x1c, 1704=data off@+0x28, 547792=data size@+0x2c}, 67 chunk records {key@+0, h2@+8, count@+0x10}; the game reads it in 8 preads (152B header, 1552B index, 6 payloads covering the whole file)** | FACT | File parse + the fios2 read log (the new pread logging) |
 
-**Competing hypotheses (skill §3) - the REMAINING question (claim 8):**
+**Competing hypotheses (skill §3) - the REMAINING question (claim 12):**
 
 | # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
 |---|---|---|---|---|---|---|
-| H2' | Timing: ADR-014's synchronous fios2 completion runs the open-completion (and its pipeline setup) INLINE, before a concurrent/later subsystem init registers key A's container; real hw's async completion lets it land first | The setup runs inside the open completion path (log ordering); sync completion is a known timing substitution | All registrations are single-threaded (tid 28120) - no other thread registered anything | Make the open completion DEFERRED (queue + fire after the current call returns) and re-run; or probe for a later registration after the miss point | key A's container registers before the dispatcher once completion is deferred | One model change + smoke run |
-| H3' | An HLE-gated subsystem init: some stub returns a plausible-wrong value (ADR-006 hazard), so the subsystem that would create + register key A's container never starts | Only fios2 HLE calls precede the setup; any of them returning the wrong contract could gate a consumer init | fios2 init/ioFilterAdd/open all returned success-shaped values and the flow proceeded deep | Find Site2's vtable entries in the file (the classes that register dynamically) and trace their constructor callers; or log every HLE stub call + return around the setup window | The subsystem's init is visible bailing after a specific stub's wrong return | One decode scan + one instrumented run |
+| H4 | The sub-object's attach (0x386e00 at 0x391dc6) never runs because its guard [+0x74]==-1 fails: the sub-object is created by the state-18 normal path (0x39148f) with [+0x74] != -1, or created later than the attach case runs | The attach is guard-gated on [+0x74]==-1 (0x391dba); the state-18 path sets [+0x70]=-1 but the observed +0x74 init is unverified | The state-18 path and the attach case are in different router calls; the ordering is unverified | Probe the attach site (0x391dc6) + the sub-object's [+0x74] at each state-18/19/20/21 entry; log the state transitions around them | The attach guard value and the state that runs each case | One probe run |
+| H5 | The sub-object is attached then CLEARED (0x386f2c: when workload status == [sub+0x70]) before state 21, so the poll sees NULL. Our synchronous fios2 completion (ADR-014) collapses the async timing so the clear lands early | The clear path exists (0x386f2c); sync completion is a known timing substitution (H2' from session 24, still untested) | The workload reached state 21 with the +0x48 phase never dispatched - a clear-after-attach would still leave the phase pending | Make the fios2 completion deferred (queue + drain at the next fios2 entry/OpWait) and re-run; watch whether [+0xe0] is set at state 21 | The phase runs and key 0x68a09bd572ba7bab registers | One model change + smoke run |
+| H6 | The kind-byte check at the head of 0x604820 (`cmp byte [item+0x28], [global+4]; jne bail`) bails on our boot even when the phase runs, so the container is never created despite the dispatch | The check exists and bails to 0x604a88 | The phase itself never ran (probe 0 hits) - this can only be a second-order cause | Probe 0x604820 entry with the item's +0x18 (key) and +0x28 (kind byte) once the phase runs | The kind byte value vs the global at 0xF2E4C0+4 | One probe run |
 
-**Step 4 (next experiment):** trace Site2's users (vtable scan for
-0x4e6390) to name the dynamic-registration class, then find who should
-construct it. That names the missing subsystem and splits H2'/H3'
-directly.
+**Step 4 (next experiment):** probe the attach site (0x391dc6) and the
+sub-object's [+0x74]/[+0xe0] across the state-18..21 router calls
+(H4's test) - one run splits H4 from H5 directly. If the attach guard
+is the cause, fix the sub-object's [+0x74] init (TDD); if the clear is
+timing, implement the deferred fios2 completion (ADR-014 revision) and
+re-run.
 
 ---
 
@@ -176,6 +182,25 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 25 - the registry miss mechanism decoded; the
+  state machine fully mapped):** The item list is the KCAP file's own
+  chunk table (all 67 registered keys are literally in all_shaders.xpps
+  at decreasing-size chunk starts; the file provides exactly 67 chunks
+  = the 67 kind-12 items). Site2 is dead code (no references of any
+  kind in the whole binary). The registry object carries two registries
+  (primary +0x500 = Site1's 67; secondary +0x520 = the twin's 2,
+  probed as 0x7FC0748 / 0x7FC0C68). The workload state machine is fully
+  mapped (two jump tables extracted): state 14 = the item loops (+0x28/
+  +0x38 phases) -> state 16 (epilogue); the router 0x391620 dispatches
+  the +0x48 PHASE at state 20 (which runs the type-512 items' method
+  0x604820 - the container creator); state 21 polls [workload+0xe0] and
+  loops 21<->20 until the sub-object completes. The gate probe proved
+  the workload REALLY completes (state 21, status 4) with [+0xe0] NULL,
+  so the poll cycle never runs the +0x48 phase. The sub-object attach
+  (0x386e00) is guard-gated on [sub+0x74]==-1. New permanent
+  diagnostics: fios2 pread/readSync logging (proved the 8-pread whole-
+  file read: 152B header + 1552B index + 6 payloads). KCAP layout
+  decoded to the header fields. Probes all reverted.
 - **2026-11-30 (session 24 - the registry miss decoded to mechanism):**
   The hash-table lookup at guest 0x4eb450 is a generic registry
   (key->obj, hash = hi32^lo32 of the key; Lookup 0x4eedd0, Register
