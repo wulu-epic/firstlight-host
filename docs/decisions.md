@@ -5,7 +5,7 @@ that supersedes if reality changes.
 
 ## ADR-001 - GPL-3.0; graphics stack may derive from shadPS4 (2026-11-29)
 
-The graphics translation problem (GNM→Vulkan, GCN→SPIR-V) is already solved
+The graphics translation problem (GNM->Vulkan, GCN->SPIR-V) is already solved
 in shadPS4's GPL codebase. Deriving from it saves months and inherits years of
 GPU bug-fixing; the GPL obligation (our runtime stays open source) costs
 nothing for a non-commercial fan project that must ship tooling-only anyway.
@@ -39,7 +39,7 @@ exactly one release+region+update. Sibling projects survive on this posture.
 All tests run on generated ELF fixtures (tests/fixtures/make_fixture_elf.py),
 checked in so fresh clones build immediately. The loader integration test
 executes generated x86-64 code in-process through the full
-load→resolve→run path. Real dumps are only ever *inspected*, never required.
+load->resolve->run path. Real dumps are only ever *inspected*, never required.
 
 ## ADR-006 - No silent stubs (2026-11-29)
 
@@ -72,7 +72,7 @@ source and purpose. Regeneration is scripted; git history records it.
 The guest is SysV-ABI; clang-cl rejects `va_start` in `sysv_abi` functions,
 so the HLE cannot use host `va_list` forwarding for the libc printf family.
 `third_party/shad_printf/` vendors shadPS4's `common/va_ctx.h` +
-`libc_internal/printf.h` (GPL-2.0-or-later → GPL-3.0 compatible, "or later"):
+`libc_internal/printf.h` (GPL-2.0-or-later -> GPL-3.0 compatible, "or later"):
 variadic stubs capture the SysV register args as named parameters (VA_ARGS)
 and the engine walks a reconstructed SysV va_list; the v* family receives
 the guest's own va_list pointer directly. Provenance headers in both files;
@@ -123,23 +123,25 @@ copied); only the CALLBACK DELIVERY is deferred.
 **Decision:** The libSceFios2 layer resolves the guest's paths (including
 the PS4 `/app0/...` convention) against a priority list of extracted game
 trees (update over base, supplied via `flboot --game-root`) on the host
-filesystem. Async Fios2 submits execute synchronously on the calling
-thread and return completed op records; sceFiosOpWait succeeds
-immediately and results are fetched via sceFiosOpGetActualCount. Time
-units are host-internal nanoseconds for both sceFiosTimeGetCurrent and
+filesystem. Fios2 submits do their work at submit (the data is copied,
+the op record is complete) but the completion CALLBACK DELIVERY is
+deferred: Fios2FireCallback enqueues it and the runtime worker thread
+delivers it (Fios2PumpCompletions; also pumped at the clock/fios2
+entries). sceFiosOpWait pumps first and succeeds immediately; results
+are fetched via sceFiosOpGetActualCount. Time units are host-internal
+nanoseconds for both sceFiosTimeGetCurrent and
 sceFiosTimeIntervalFromNanoseconds (the game only needs mutual
 consistency for deadline math). SceFiosFH is 32-bit and stubs never write
 more than 4 bytes at the guest's handle slot.
 
 **Rationale:** The ABI shapes are call-site-pinned (game disassembly:
 attr-first calls, 24-byte SceFiosOpAttr, DWORD handle loads) and
-cross-checked against public VitaShell/anyps5 prototypes. Synchronous
-completion preserves observable semantics for a single-threaded host
-(the game's own completion paths go through OpWait/OpGetActualCount, both
-of which are satisfied). The alternative - a host I/O thread with real
-async completion - buys nothing until load-time parallelism matters and
-adds the callback-signature question (attr.callback invocation deferred
-until evidence demands it).
+cross-checked against public VitaShell/anyps5 prototypes. The completion
+contract is the real-hardware one (the fios2 worker thread): the
+engine's per-tick state machine must observe the intermediate states
+between an op's submit and its callback, and inline delivery collapses
+that window (the session-26 root cause). The deferred queue also makes
+the callback delivery deterministic for tests (an explicit pump).
 
 **Consequences:** The PSARC archive layer (sceFiosArchiveMount +
 IOFilterPsarcDearchiver) stays unregistered until its call shapes are

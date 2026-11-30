@@ -7,8 +7,11 @@
 2. **Zero game data.** All tests run on synthetic fixtures from
    `tests/fixtures/`. A fresh clone must build and pass with no `dump/` present.
 3. **Deterministic.** No network, no clocks, no randomness, no shared state
-   between tests. A test that passes "usually" is a broken test.
-4. **One test file per source file:** `src/foo/bar.cpp` → `tests/bar_test.cpp`.
+   between tests. A test that passes "usually" is a broken test. Where a
+   module owns a process global (the fios2 handle table, the deferred
+   completion queue), the fixture RESETS it at setup and teardown - the
+   isolation is by convention and the reset is part of the test's contract.
+4. **One test file per source file:** `src/foo/bar.cpp` -> `tests/bar_test.cpp`.
 5. **Every task in a plan** ends with `ctest --test-dir build --output-on-failure`
    fully green, then a commit.
 
@@ -17,6 +20,14 @@
 `tests/test_harness.h` - a ~30-line registry: `TEST(name) { CHECK(expr);
 CHECK_EQ(a,b); }`, auto-registered, run by `tests/main.cpp`. No external
 frameworks (deliberate: zero deps, instant builds).
+
+`tests/main.cpp` also installs a crash-context filter (Windows): a test
+crash prints the faulting test's name and the exception context to stderr
+before the normal crash path (a segfault under CTest otherwise loses the
+buffered context - skill §7: instrument for truth). Ops that must run
+under hazardous conditions (a fake thread pointer) go through
+`tests/seh_op_runner.h` so a fault is recorded, not fatal. Current suite:
+**290 tests**.
 
 ## Fixtures
 
@@ -37,7 +48,7 @@ generator disagree, regenerate and commit both.
 ## The integration bar
 
 `tests/loader_integration_test.cpp` executes generated x86-64 code in-process
-through the full load → resolve → run path (fixture code calls resolved stubs
+through the full load -> resolve -> run path (fixture code calls resolved stubs
 via rip-relative calls into patched GOT slots). This is the template for all
 future "real behavior" tests: generate the input, run the real pipeline,
 assert observable effects.

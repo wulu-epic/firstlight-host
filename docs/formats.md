@@ -1,4 +1,4 @@
-# formats.md â€" Container & Format Knowledge Base
+# formats.md -> Container & Format Knowledge Base
 
 Field notes. **Verified** = confirmed against a real file by this project.
 **Expected** = high-confidence prior knowledge (sibling projects / public
@@ -9,7 +9,7 @@ detail without verifying it against a real dump and updating this file.
 
 | Container | Magic (first bytes) | Status | Handling |
 |---|---|---|---|
-| ELF64 | `7F 45 4C 46` ("\x7fELF") | Verified (standard) | `fl::elf::ParseElf64` â€" segments, sections, entry |
+| ELF64 | `7F 45 4C 46` ("\x7fELF") | Verified (standard) | `fl::elf::ParseElf64` -> segments, sections, entry |
 | SELF (PS4 signed ELF) | `4F 15 3D 1D` | Expected | `flinspect identify` sniffs it; unwrap lands Phase 2 |
 | PKG / FPKG | `7F 43 4E 54` ("\x7fCNT") | **Verified** (CUSA00575 base + update) | `flpkg list/sfo/extract`; layout below |
 | ISO 9660 | `CD 00 1` at 0x8001 | Verified (standard) | extraction tooling Phase 2 |
@@ -36,16 +36,16 @@ into that blob. `flags1 & 0x80000000` = encrypted; `flags2 >> 12 & 0xF` =
 key index (verified: image key entry uses index 3).
 
 Known entry IDs (verified present): 0x0001 digest table, 0x0010 entry keys
-(0x800 bytes; starts with SHA256(content_id padded to 0x30) â€" found at
+(0x800 bytes; starts with SHA256(content_id padded to 0x30) -> found at
 0x2000 in both files), 0x0020 **image key** (0x100 bytes, RSA-encrypted
 EKPFS, key index 3, encrypted), 0x0100 meta (= file table), 0x0200 names,
 0x1000 param.sfo (unencrypted!), 0x1001-0x1008 playgo files, 0x1200/0x1220/
 0x1006 icons, 0x1400 trophy00.trp.
 
 **Game data location (verified):** the big IMG0/outer-PFS image lives at
-`body_offset + body_size` â†' EOF (base: 0xA80000â†'9.3 GB; update:
-0x280000â†'2.5 GB), NOT in the entry table. Superblock (block 0) is
-unencrypted â€" both files share identical bytes there; +0x370 holds a
+`body_offset + body_size` ~ EOF (base: 0xA80000~9.3 GB; update:
+0x280000~2.5 GB), NOT in the entry table. Superblock (block 0) is
+unencrypted -> both files share identical bytes there; +0x370 holds a
 32-byte high-entropy region matching the documented PFS key seed.
 
 ## Fake-pkg EKPFS chain (VERIFIED on CUSA00575 base + v1.04 update)
@@ -54,11 +54,11 @@ Source of truth: flatz `pkg_pfs_tool` (`get_entry_keyset_old`,
 `setup_keyset_by_image_key`) cross-checked with LibOrbisPkg `Pkg.GetEkpfs` /
 `Entry.WriteEncrypted`; every stage verified against the real dump via the
 digest oracles below (implemented in `src/pkg/ekpfs.cpp`). No key material is
-recorded here â€" the keys derive from the user's own dump at runtime.
+recorded here -> the keys derive from the user's own dump at runtime.
 
 1. ENTRY_KEYS entry (id 0x10, 2048 B): `seedDigest(32) || digest[7](32 ea) ||
    key[7](256 ea)`. `key[i]` = RSA-2048-PKCS1-wrapped derived key i.
-2. dk3 = RSA-PKCS1-decrypt(`key[3]`, PkgDerivedKey3Keyset) â€" homebrew keyset
+2. dk3 = RSA-PKCS1-decrypt(`key[3]`, PkgDerivedKey3Keyset) -> homebrew keyset
    from LibOrbisPkg `Util/Keys.cs` (`fake_keyset_data.cpp`, generated).
    Oracle: `digest[3] == SHA256(dk3) XOR dk3`.
 3. meta = the IMAGE_KEY entry's raw 32-byte big-endian table record
@@ -66,29 +66,29 @@ recorded here â€" the keys derive from the user's own dump at runtime.
 4. h = SHA256(meta || dk3); AES-128-CBC-decrypt the IMAGE_KEY entry data
    (256 B) with key=h[16:32], iv=h[0:16] ("AesCbcCfb128" in homebrew =
    plain CBC; for block-aligned input flatz's CBC-CTS is plain CBC too).
-   The result is the RSA **ciphertext** of the EKPFS (random-looking â€"
+   The result is the RSA **ciphertext** of the EKPFS (random-looking ->
    shape checks belong after the RSA step, not before).
-5. EKPFS = RSA-PKCS1-decrypt(step-4 output, FakeMountImageKeyset) â†' 32 B.
+5. EKPFS = RSA-PKCS1-decrypt(step-4 output, FakeMountImageKeyset) ~ 32 B.
    Oracle: `digest[1] == SHA256(EKPFS) XOR EKPFS`.
 
 Entry-key AES for other keyIndex-3 entries (LICENSE etc.): identical chain
 with that entry's own meta record (verified: entry 0x402 decrypts to an
 NPTD-magic license blob).
 
-## PFS decryption (VERIFIED â€" `src/pfs/pfs_image.cpp`)
+## PFS decryption (VERIFIED -> `src/pfs/pfs_image.cpp`)
 
 Superblock (LE, at image offset 0): version@0x00 (must be 1),
 magic@0x08 (= 20130315), mode@0x1C (u16: bit0 signed, bit1 64-bit inodes,
 bit2 encrypted, bit3 case-insensitive), basic_block_size@0x20,
 nblock@0x28, dinode_count@0x30, data_block_count@0x38,
 dinode_block_count@0x40, super_root_dir_ino@0x48, super_root_dinode@0x50
-(always S64-style: block_sig64 entries â€" digest[32] + i64 block at +32,
-stride 40 â€" at dinode+0x68; flags@0x54, flags&0x10 = contiguous file),
+(always S64-style: block_sig64 entries -> digest[32] + i64 block at +32,
+stride 40 -> at dinode+0x68; flags@0x54, flags&0x10 = contiguous file),
 crypt_seed@0x370 (16 B).
 
 XTS chain (PfsGenEncKey, flatz `XtsDecryptReader`):
 
-1. `hmacKey = newCrypt ? HMAC-SHA256(EKPFS, seed) : EKPFS` â€" newCrypt =
+1. `hmacKey = newCrypt ? HMAC-SHA256(EKPFS, seed) : EKPFS` -> newCrypt =
    PFS flags bit 0x2000000000000000 (our pkgs: off).
 2. out = HMAC-SHA256(hmacKey, le32(1) || seed); tweakKey = out[0:16],
    dataKey = out[16:32]. XTS key material = dataKey||tweakKey (key1||key2).
@@ -98,18 +98,18 @@ XTS chain (PfsGenEncKey, flatz `XtsDecryptReader`):
 
 Measured: update image 2,557,804,544 B decrypts in ~31 s (batched ECB).
 
-## PFS filesystem structures (VERIFIED â€" ported to `src/pfs/`)
+## PFS filesystem structures (VERIFIED -> ported to `src/pfs/`)
 
 - Dinode top (0x60): mode u16@0, link u16@2, flags u32@4, size u64@8,
-  size_uncompressed u64@0x10, 4Ã-time u64, 4Ã-nsec u32, uid/gid u32,
-  unkÃ-2 u64, blocks u32@0x60; block map union@0x64.
+  size_uncompressed u64@0x10, 4xtime u64, 4xnsec u32, uid/gid u32,
+  unkx2 u64, blocks u32@0x60; block map union@0x64.
 - Signed-32 dinode (0x2C8): block_sig[12] db + block_sig[5] ib, entry =
   digest[32] + i32 block@+32, stride 36. Unsigned-32 (0xA8): u32 entries,
   stride 4, db@0x64, ib@0x94. (Signed-64 0x310 / unsigned-64 0x90-analog.)
 - Dinode table: blocks addressed via the super-root dinode's block map
-  (contiguous when its flags&0x10); `ino â†' block=map(ino//ipb), off =
+  (contiguous when its flags&0x10); `ino ~ block=map(ino//ipb), off =
   (ino%ipb)*dsize`, ipb = bbs/dsize.
-- File block map: flags&0x10 â†' contiguous from db[0]; else 12 direct,
+- File block map: flags&0x10 ~ contiguous from db[0]; else 12 direct,
   then ib[0] = table block (bbs/stride entries), then ib[1] = block of
   table blocks (LibOrbisPkg `LoadFile`).
 - Dirent (variable): ino u32, type i32 (2=file, 3=dir, 4='.', 5='..'),
@@ -118,7 +118,7 @@ Measured: update image 2,557,804,544 B decrypts in ~31 s (batched ECB).
   uroot = {pfs_image.dat}. Inner PFS (mode 0x8): uroot = {art, sce_module,
   sce_sys, eboot.bin, playgo.pgm, sce_discmap.plt, sce_discmap_patch.plt}.
 
-## PFSC v2 (`pfs_image.dat`) (VERIFIED â€" LibOrbisPkg PFSCReader; `src/pfs/pfsc_reader.cpp`)
+## PFSC v2 (`pfs_image.dat`) (VERIFIED -> LibOrbisPkg PFSCReader; `src/pfs/pfsc_reader.cpp`)
 
 Real header fields (update pkg): u1=0, u2=2, blockSize=0x10000,
 align=0x10000, u3=0, table@0x400, data@0x80000, rounded=4,245,684,224
@@ -130,26 +130,26 @@ block_data_offset@0x20, rounded_file_size@0x28 (uncompressed size).
 Block table = (rounded/block_size + 1) u64 chunk offsets. Chunk i
 decompresses to block_size bytes:
 
-- len == block_size â†' stored uncompressed;
-- len >  block_size â†' sparse (all zeros);
-- len <  block_size â†' raw deflate of bytes[2:] (2-byte header skipped).
+- len == block_size ~ stored uncompressed;
+- len >  block_size ~ sparse (all zeros);
+- len <  block_size ~ raw deflate of bytes[2:] (2-byte header skipped).
 
-Update pkg: 64,784 chunks Ã- 64 KiB â‰ˆ 3.96 GiB uncompressed.
+Update pkg: 64,784 chunks x 64 KiB ~ 3.96 GiB uncompressed.
 
-## eboot.bin (VERIFIED â€" update pkg, 18,185,397 bytes)
+## eboot.bin (VERIFIED -> update pkg, 18,185,397 bytes)
 
 Tooling: `flpkg pfs extract <image.dec> <outDir> [--file <path>]` runs the
-full chain (outer PFS â†' pfs_image.dat â†' PFSC â†' inner PFS â†' tree rooted at
+full chain (outer PFS ~ pfs_image.dat ~ PFSC ~ inner PFS ~ tree rooted at
 `uroot`). Verified byte-identical to the python reference (SHA-256
 693dc18504f30ae106bcd33cbb0c1d29a3dbbdb330754ee9dc2194ca6b56e240).
 
 Fake-signed PS4 **SELF** (magic 0x1D3D154F); ELF at offset 0x160:
 x86-64 (EM_X86_64), e_type 0xFE10 (SCE executable), OS/ABI 9 (FreeBSD),
-entry 0x6ffd70, **no section headers** (shoff=0) â€" program headers only.
+entry 0x6ffd70, **no section headers** (shoff=0) -> program headers only.
 
 SELF container layout (VERIFIED; structs per shadPS4 GPL
 src/core/loader/elf.h, field-checked against the real eboot; `flinspect`
-unwraps it natively â€" `src/elf/self_image.{h,cpp}`):
+unwraps it natively -> `src/elf/self_image.{h,cpp}`):
 
 - `0x00` self_header (0x20): magic@0x00, version@0x04 (0), mode@0x05 (1),
   endian@0x06 (1), attributes@0x07 (0x12), category@0x08, program_type@
@@ -160,12 +160,12 @@ unwraps it natively â€" `src/elf/self_image.{h,cpp}`):
   file_offset u64, file_size u64, memory_size u64. Flags: bit0 ordered,
   bit1 encrypted, bit2 signed, bit3 compressed, bit11 (0x800) blocked,
   id = (flags >> 20) & 0xFFF. **id = the ELF PHDR index** (verified:
-  LOADâ†'0, SCE_RELROâ†'1, LOADâ†'2, SCE_DYNLIBDATAâ†'8, 0x6fffff00â†'9); every
+  LOAD~0, SCE_RELRO~1, LOAD~2, SCE_DYNLIBDATA~8, 0x6fffff00~9); every
   data blob is preceded by a small signed metadata blob (ids 1,3,5,7,9).
-- Embedded ELF header follows the segment table (0x20 + 10Ã-0x20 = 0x160
+- Embedded ELF header follows the segment table (0x20 + 10x0x20 = 0x160
   on the real eboot); PHDRs at e_phoff relative to it.
 - **p_offset semantics (VERIFIED):** the embedded ELF's PHDR p_offset
-  values are the original *logical* ELF layout, NOT file offsets â€"
+  values are the original *logical* ELF layout, NOT file offsets ->
   physical segment data lives at the segment table's file_offset values
   (contiguous chain). Evidence: file[0x4000] (logical LOAD start) is
   zeros while the INTERP string "/libexec/ld-elf." sits at entry
@@ -182,7 +182,7 @@ unwraps it natively â€" `src/elf/self_image.{h,cpp}`):
 | 5 | INTERP | 0x4000 | 0x15 |
 | 6 | TLS | 0xea0060 | |
 | 7 | GNU_EH_FRAME | 0xd6319c | |
-| 8 | SCE_DYNLIBDATA | 0xf0e9e0 | 0x249398 â€" import tables (module/NID/dynstr/dynsym) |
+| 8 | SCE_DYNLIBDATA | 0xf0e9e0 | 0x249398 -> import tables (module/NID/dynstr/dynsym) |
 | 9 | 0x6fffff00 | 0x1157d80 | 0x34 |
 | 10 | 0x6fffff01 | 0x1157db4 | 0x551 |
 
@@ -190,18 +190,18 @@ Library strings (`libkernel*`, `libSce*`) around 0xf0e389.
 
 DYNAMIC tags (VERIFIED, 0xa40 @ 0x1157338):
 
-- `0x61000015` (DT_SCE_NEEDED_MODULE) Ã-28 + `0x61000019` Ã-28 (paired
+- `0x61000015` (DT_SCE_NEEDED_MODULE) x28 + `0x61000019` x28 (paired
   module attr/version): one pair per imported module (libkernel.sprx +
   libSce*.sprx). Values pack {attr/version high 32, dynstr offset low 32}
-  (e.g. 0x13000100000370 â†' name @dynstr+0x370).
-- `0x61000007` (DT_SCE_FINGERPRINT) Ã-1 (val 0 here),
+  (e.g. 0x13000100000370 ~ name @dynstr+0x370).
+- `0x61000007` (DT_SCE_FINGERPRINT) x1 (val 0 here),
   `0x61000009` (DT_SCE_ORIGINAL_FILENAME) = dynstr offset 0x464,
   `0x6100000d` (DT_SCE_MODULE_INFO) = 0x10100000489 (name @dynstr+0x489,
-  version 1.0.1), `0x61000011` Ã-1 (val 0).
+  version 1.0.1), `0x61000011` x1 (val 0).
 
 Per-library import lists (NIDs) live in SCE_DYNLIBDATA (module import
 table + NID/symbol tables + dynstr + dynsym + rela); its decode is the
-Phase-2 decoder target â€" to be recorded VERIFIED here once done.
+Phase-2 decoder target -> to be recorded VERIFIED here once done.
 
 ## Version pin (ADR-004)
 
@@ -212,7 +212,7 @@ Target build = **CUSA00575 (USA) base + v1.04 update**, SHA-256:
 91cedc213bd29564c97ec929f5b6e8ef5e98e90563112a30f33225c674f9d330  InFamous.First.Light-CUSA00575-USA-Update-v1.04-(5.05+)-PS4.pkg
 ```
 
-param.sfo (update): TITLE_ID=CUSA00575, TITLE=inFAMOUS First Lightâ„¢,
+param.sfo (update): TITLE_ID=CUSA00575, TITLE=inFAMOUS First Light(TM),
 APP_VER=01.04, SYSTEM_VER=40894464, CONTENT_ID=UP9000-CUSA00575_00-
 FIRSTLIGHTSHIP00.
 
@@ -224,10 +224,10 @@ FIRSTLIGHTSHIP00.
 - Import records (fixture contract, 40 bytes each):
   `{ uint64 nid; char module[16]; char library[16] }` in section `.flimports`;
   matching 8-byte slots in `.flgot` (order = record order). The real Orbis
-  import mechanism was decoded for the target on night session 5 â€" see the
+  import mechanism was decoded for the target on night session 5 -> see the
   next section (VERIFIED).
 
-## Imports (SCE_DYNLIBDATA) â€" VERIFIED on the CUSA00575 v1.04 eboot
+## Imports (SCE_DYNLIBDATA) -> VERIFIED on the CUSA00575 v1.04 eboot
 
 Structures per shadPS4 GPL (ADR-001) `src/core/loader/elf.h` +
 `src/core/linker.cpp`; every boundary below measured on the target eboot.
@@ -256,9 +256,9 @@ Structures per shadPS4 GPL (ADR-001) `src/core/loader/elf.h` +
   | 0x6100002b | PLTREL | 0x6100002d | PLTRELSZ |
 
 - Real dynlibdata layout chain (every boundary exact): strtab @0x18
-  (0x2471) â†' symtab @0x2490 (0x3000 = 512 Ã- 24 B) â†' jmprel @0x5490
-  (0x2f40 = 500 PLT relocs) â†' rela @0x83d0 (0x23fb80) â†' hash @0x247f50
-  (0xa08) â†' DYNAMIC tags @0x248958.
+  (0x2471) ~ symtab @0x2490 (0x3000 = 512 x 24 B) ~ jmprel @0x5490
+  (0x2f40 = 500 PLT relocs) ~ rela @0x83d0 (0x23fb80) ~ hash @0x247f50
+  (0xa08) ~ DYNAMIC tags @0x248958.
 - `elf_symbol` (24 B): st_name u32, st_info u8 (bind = >>4, type = &0xf),
   st_other u8, st_shndx u16, st_value u64, st_size u64.
 - `elf_relocation` (24 B): rel_offset u64, rel_info u64 (symbol = >>32,
@@ -291,7 +291,7 @@ real SELF (segment-table mapping included).
 **Loader bring-up** (`src/loader/self_bringup.{h,cpp}`, `BringUpSelf` /
 `PatchSceImports`): LOAD segments map at EXACT guest vaddrs via the SELF
 segment table (entry id == PHDR index; PHDR p_offsets are the logical
-layout) â€" the guest is non-PIE and embeds absolute addresses, so host
+layout) -> the guest is non-PIE and embeds absolute addresses, so host
 pages must land at the same address (Windows: 64KB-granule reserve +
 exact page commit; Linux: MAP_FIXED_NOREPLACE). Unmappable low addresses
 (platform minimum, 64KB) become RECORDED HOLES, never silent relocations.
@@ -306,7 +306,7 @@ NID display strings are 11 chars over the alphabet
 (base64 std with `/` rendered as `-`, trailing `=` stripped; 66 encoded
 bits, low 2 of the last char unused).
 
-**Derivation (name â†' NID), VERIFIED** (`src/nids/nid_derive.cpp`):
+**Derivation (name ~ NID), VERIFIED** (`src/nids/nid_derive.cpp`):
 
 ```
 sha1  = SHA1(name_bytes || 518D64A635DED8C1E6B039B1C3E55230)  // 16-byte suffix key
@@ -317,11 +317,11 @@ nid   = base64_std(bytes), '=' stripped, '/' -> '-'
 Source: OpenOrbis `create-fself` (GPL-3.0) `pkg/oelf/OELFGenDynlibData.go`
 (`nidSuffixKey`, `calculateNID`) + the OpenOrbis-PS4-Toolchain wiki
 "PS4 ELF Specification - Dynlib Data"; verified against the wiki's seven
-worked nameâ†'NID pairs (tests/nid_derive_test.cpp) and against derived
-pairs (e.g. `sceKernelOpen` â†' `1G3lF1Gg1k8`). The suffix key is shared
+worked name~NID pairs (tests/nid_derive_test.cpp) and against derived
+pairs (e.g. `sceKernelOpen` ~ `1G3lF1Gg1k8`). The suffix key is shared
 platform configuration, not a retail secret (ADR-007 precedent).
 
-NID â†' *name* is not invertible; this project resolves names from a
+NID ~ *name* is not invertible; this project resolves names from a
 generated table (`src/nids/nid_names_data.cpp`, built by
 `tools/dev/gen_nid_names.py` from the OpenOrbis-PS4-Toolchain headers,
 GPL-3.0) through the derivation above (`src/nids/nid_db.h`). On the
@@ -342,7 +342,7 @@ on the ADR-004 pattern if needed.
   `RunMainEntry` trampoline (ADR-001); exercised end-to-end by the
   synthetic fixture (tests/bootstrap_test.cpp).
 - `EntryParams { i32 argc; u32 pad; char* argv[33]; u64 entry_addr; }`
-  (280 bytes) â€" layout mirrors shadPS4 GPL src/core/linker.h.
+  (280 bytes) -> layout mirrors shadPS4 GPL src/core/linker.h.
 - **TCB**: `{ tcb* self; dtv*; thread*; spare[2]; u64 canary; fiber* }`
   (0x38 bytes), self-pointer at offset 0. VERIFIED usage on the target
   eboot: its code contains `mov rax, fs:[0x0]` TCB self-reads (FreeBSD
@@ -354,14 +354,14 @@ on the ADR-004 pattern if needed.
   (`loader::BuildTlsBlock`); real-eboot smoke is the remaining
   verification (P2.2).
 - Host FS base: WRFSBASE (Windows 11 + FSGSBASE CPU) or
-  `arch_prctl(ARCH_SET_FS)` (Linux) â€" `src/host/tp.h`. When the host
+  `arch_prctl(ARCH_SET_FS)` (Linux) -> `src/host/tp.h`. When the host
   lacks the capability the bootstrap fails loudly, never silently
   (ADR-006).
 
 ## HLE structs (Phase 2, pinned as they land)
 
 - `SceKernelTimeval` (sceKernelGettimeofday): FreeBSD `struct timeval` on
-  amd64 â€" `int64 tv_sec; int64 tv_usec` (16 bytes). **EXPECTED** â€"
+  amd64 -> `int64 tv_sec; int64 tv_usec` (16 bytes). **EXPECTED** ->
   OpenOrbis declares it as `typedef struct timeval`; verify against a
   caller's field accesses in the target before Phase 2 exit.
 - Kernel error codes: `0x80020000 | POSIX errno` (source: OpenOrbis
@@ -374,7 +374,7 @@ ATRAC9 codec (PS4/Vita standard). Open-source decoders exist (Vita homebrew
 heritage; FFmpeg has an ATRAC9 decoder). Verify which variant the game uses
 from its audio headers when the dump arrives.
 
-## GPU (Phase 3 â€" see shadPS4 sources, GPL)
+## GPU (Phase 3 -> see shadPS4 sources, GPL)
 
 - PM4 packet streams: DCB (draw), CCB (constant/state), ACB (async compute),
   doorbell (`sceGnmDingDong`) submission.
@@ -414,7 +414,7 @@ Rules derived (each crash-coupled to a flboot failure, then fixed):
 - **Windows MEM_COMMIT must lie within one reserved region** (winerr=487
   otherwise): our 64KB granule reservations commit one granule at a time.
 - Entry point 0x6ffd70 executes natively; the first trapped imports carry
-  a call shaped like `catchReturnFromMain(&EntryParams, entry)` â€" the
+  a call shaped like `catchReturnFromMain(&EntryParams, entry)` -> the
   libc init path's ABI confirmed by call-site evidence.
 
 ## Version pinning
@@ -439,6 +439,26 @@ not recorded here).
 
 Tree roots: `art/cache` (KCAP packages + psarc), `art/movies/{cutscene,tv,ui}`
 (all video), `art/ui/vshell`, `sce_module`, `sce_sys`.
+
+**KCAP (`.xpps`) layout** - decoded from `all_shaders.xpps` (549,496 B) in
+session 25 (the game's own 8-read access pattern confirmed every field):
+
+| Offset | Size | Field | all_shaders.xpps |
+|---|---|---|---|
+| 0x00 | 4 | magic `KCAP` | `4b434150` |
+| 0x04 | 4 | version | 13.12 (0x0d / 0x0c) |
+| 0x18 | 4 | header size | 152 |
+| 0x1c | 4 | index size | 1552 (67 x 24 + padding) |
+| 0x28 | 4 | data offset | 1704 (header + index) |
+| 0x2c | 4 | data size | 547,792 |
+| 0x98 | - | chunk index | 67 records x 24 B: {key(u64), h2(u64), count(u64)} |
+
+The chunk keys are the engine's runtime resource keys: all 67 keys the
+engine registers into its resource registry (the kind-12 containers) are
+literally these chunk keys. Chunk data starts at decreasing-size block
+starts (0x6d0, 0x2980, ... 0x27eb0). The game reads the file in exactly 8
+fios2 preads: 152 B header, 1552 B index, then 6 payloads covering the
+rest of the file.
 
 **The boot splash is VIDEO, not engine-rendered:**
 `art/movies/cutscene/splash_america.bsf` (22.6 MB). The .bsf "container" is a

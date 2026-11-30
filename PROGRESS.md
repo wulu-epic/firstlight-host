@@ -1,8 +1,8 @@
 # PROGRESS.md - Live Project Status
 
-**Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
-runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 21 - the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
+**Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
+runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
+- **Last updated:** 2026-11-29 (session 21 - the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -21,7 +21,7 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 4 | Process address space (RWX pages) | ✅ Done | VirtualAlloc/mmap, overlap refusal |
 | 5 | NID import registry | ✅ Done | Strict resolve-or-null; no silent stubs |
 | 6 | Unresolved-import worklist (JSON) | ✅ Done | Master task list for Phase 2+ HLE work |
-| 7 | Loader bring-up (load→resolve→execute) | ✅ Done | Executes generated x86-64 fixture in-process |
+| 7 | Loader bring-up (load->resolve->execute) | ✅ Done | Executes generated x86-64 fixture in-process |
 | 8 | `flinspect` CLI (identify/inspect) | ✅ Done | Container sniffing + ELF report |
 | 9 | HLE stub framework seed | ✅ Done | `FL_STUB` macro + registration; no libs yet |
 | 10 | Real dump fingerprinting + version pin | ✅ Done | **CUSA00575 base + v1.04 update pinned** (SHA-256 in docs/formats.md) |
@@ -29,13 +29,13 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
 | 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ✅ Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
 | 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ✅ Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
 | 11 | Orbis HLE: libkernel, FS/PFS, saves | ✅ Done (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
-| 12 | GNM → Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001; queue-setup stubs live; next after the boot wake path |
-| 13 | GCN → SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
+| 12 | GNM -> Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001; queue-setup stubs live; next after the boot wake path |
+| 13 | GCN -> SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
 | 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | 📋 Phase 4 | |
 | 15 | Engine correctness (Sucker Punch quirks) | 📋 Phase 5 | The real work - Second Son engine only "boots" in shadPS4 |
 | 16 | Ship polish (launcher, FSR/DLSS, settings) | 📋 Phase 6 | |
 
-Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 planned
+Legend: ✅ done - 🚧 in progress - ⛔ blocked (needs user input) - 📋 planned
 
 ## Current Phase
 
@@ -163,10 +163,10 @@ consumed downstream by the abort path triggered by TWO WRONG FIOS2 ABIs
 pinned by analogy in session 16-19 and corrected from the game's own
 call sites at `13b5ee6`: (1) the completion callback's 4th argument -
 the result code, forwarded invisibly through the trampoline (the handler
-read `ecx` the wrapper never set) - carried host garbage → the op-reader
-returned non-zero → the workload aborted to state 0 → the gate read 0;
+read `ecx` the wrapper never set) - carried host garbage -> the op-reader
+returned non-zero -> the workload aborted to state 0 -> the gate read 0;
 (2) sceFiosFHSeek/FHTell/FHGetSize were attr-first instead of FH-first
-attr-less → attr = fh = 1 → EBADF → the callback fired on the handle
+attr-less -> attr = fh = 1 -> EBADF -> the callback fired on the handle
 value (the post-open 0xC0000005 at [rax+8], rax=1). After both fixes the
 workload completes (state 7 continue) and the boot parks EXIT=124 past
 the shader-cache stage. The full evidence chain:
@@ -175,7 +175,7 @@ the shader-cache stage. The full evidence chain:
   0x202ec0 writes its 4th arg (rcx) to the op's result slot.
 - Decodes of the reader 0x201c50 / setter 0x38ff20 / state map 0x3839a0
   established 0 = abort, 21 = complete, and the probe timeline showed
-  states 3→4→6→0 (abort) before the fix, 3→4→6→7 (continue) after.
+  states 3->4->6->0 (abort) before the fix, 3->4->6->7 (continue) after.
 - The seek call sites (0x75562a/0x7565e5/0x75661f) pinned the attr-less
   FH-first shape; the crash's rdi=1 + rdx=0x80020009 (EBADF) matched
   the shifted-argument pattern exactly.
@@ -196,16 +196,16 @@ status must be 4 - so the boot advances past the shader-cache stage.
 | workload work runs after the record (fios2 open all_shaders.xpps) | FACT | log |
 | gate then reads [state+0x8368] == 0 (the status read at 0x4ea6e5 never reached) | FACT | probe (status never fired) |
 | recorder rbx == its rdi == the gate's r14 (same state object) | FACT | prologue 0x4efb04 |
-| WHO zeroes [state+0x8368] in the record→read window | UNKNOWN | - |
+| WHO zeroes [state+0x8368] in the record->read window | UNKNOWN | - |
 
 **Competing hypotheses (the zeroing):**
 
 | # | Proposed cause | Support | Contradict | Test | Expected if true | Cost |
 |---|---|---|---|---|---|---|
 | H1 | the follow-up type-0x1c submit (0x387f00 at 0x4efc24) or the workload completion path consumes/clears the slot | the zeroing window is exactly the drain-poll window where the work runs | static scan found only 0x4efbe0 writing [reg+0x8368] (may miss addressing forms) | probe 0x4ea6d5 (gate read: log r14 + [r14+0x8368]) | slot non-NULL at record, 0 at the gate read, a completion event between | 1 run |
-| H2 | the recorder tail's dec-ref/free (0x4efbf9) frees the recorded object (builder refcount 0 → inc → dec → 0) | tail structure exposes the free path | gate reads 0 = the SLOT is zero, not a dangling pointer | probe 0x4efbf9 (log rdi) | the free fires right after the record | same run |
+| H2 | the recorder tail's dec-ref/free (0x4efbf9) frees the recorded object (builder refcount 0 -> inc -> dec -> 0) | tail structure exposes the free path | gate reads 0 = the SLOT is zero, not a dangling pointer | probe 0x4efbf9 (log rdi) | the free fires right after the record | same run |
 | H3 | a second recorder invocation (site 0x4eaa6f) re-enters the create path with a NULL builder result and records NULL | 2 call sites + an "existing" entry path at 0x4efb1a | the 8360==1 guard should skip the 2nd site | probe 0x4efaf0 entry (log rdi + [rdi+0x8368] + caller) | a second entry after the record, create path, record=0 | same run |
-| H4 | sync-completion race (ADR-014/016): the completion callback advances state before the submitter finishes bookkeeping | run-to-run variance; callbacks fire inside stubs | the traced flow is main-thread-sequential record→poll→read | decode the type-0xc completion handler (kick dispatcher 0x38bec0, jump table 0xb8dd90) then probe it | the handler runs inside the record→read window on another thread | +1 decode |
+| H4 | sync-completion race (ADR-014/016): the completion callback advances state before the submitter finishes bookkeeping | run-to-run variance; callbacks fire inside stubs | the traced flow is main-thread-sequential record->poll->read | decode the type-0xc completion handler (kick dispatcher 0x38bec0, jump table 0xb8dd90) then probe it | the handler runs inside the record->read window on another thread | +1 decode |
 
 **Next action (max information gain):** ONE run with probe points at
 0x4ea6d5 (gate read), 0x4efbe0 (record), 0x4efbf9 (the free), 0x4efaf0
@@ -315,7 +315,7 @@ exonerates the others.
   C++ call left rcx = host garbage; the recorded "error" made the
   op-reader return non-zero; the workload aborted to state 0; the
   gate read the zero it had correctly stored. Separately, the boot's
-  post-open crash (attr=1 → EBADF → the callback fired on the HANDLE
+  post-open crash (attr=1 -> EBADF -> the callback fired on the HANDLE
   VALUE) decoded to sceFiosFHSeek/FHTell/FHGetSize being pinned
   attr-first when the game calls them FH-FIRST, ATTR-LESS (`mov edi,
   [obj+0xc]; movsxd rsi, esi; mov edx, 1; call seek`). Both ABIs were
@@ -329,11 +329,11 @@ exonerates the others.
   invisible args) and pin EACH function from its OWN call site
   (sibling functions in one family can carry different shapes).
 - **2026-11-29 (session 21 - the NULL-slot crash is a SHUTDOWN; the
-  real failure is one gate):** The −16 object's full lifecycle was
+  real failure is one gate):** The -16 object's full lifecycle was
   mapped (init A / attach B / detach C / set_tls at guest 0x72c500;
-  the −32 getter at 0x69d390 is a sibling lazy init; the offset table
-  at 0xe97250..0xe97270 = −32/−16/−24/−48; 1252 accessor sites for
-  −16, 1215 for −32). A transient INT3 trace of the setter (log every
+  the -32 getter at 0x69d390 is a sibling lazy init; the offset table
+  at 0xe97250..0xe97270 = -32/-16/-24/-48; 1252 accessor sites for
+  -16, 1215 for -32). A transient INT3 trace of the setter (log every
   bind/clear with object + fsbase + caller) overturned session 20's
   hypothesis set: init A DID run and store the object; the slot was
   ZEROED by the engine-shutdown clearer from main's cleanup path -
@@ -348,12 +348,12 @@ exonerates the others.
   forms took the probe from "never fires" to decisive.
   PROCESS FIX (user-flagged): the session followed the anchor/evidence
 discipline but NOT skill §3's structured hypothesis table or §5's
-evidence ledger - findings were chased reactively (each surprise →
+evidence ledger - findings were chased reactively (each surprise ->
 next decode) instead of by discriminating experiments against a
 ranked hypothesis set. Corrected: the §3/§5 state for the open
 investigation now lives in this file (the "Open investigation state"
 block), and AGENTS.md's Debugging section + catch-up protocol enforce
-it at every wake-up. Per the standing rule this is a process fix →
+it at every wake-up. Per the standing rule this is a process fix ->
 PROGRESS/commits, not a skill revision.
 - **2026-11-29 (session 20 - shader-cache crash decoded to the TLS
   init flow):** The hunt corrected its own footing early: the crash
@@ -618,7 +618,7 @@ PROGRESS/commits, not a skill revision.
   `pkg/oelf/OELFGenDynlibData.go` (GPL-3.0) + the OpenOrbis wiki; 7/7
   worked-pair KATs VERIFIED. Library/module IDs decode from the DT tag
   packing `(id << 48) | (attr << 32) | nameOff` (libs 0-based, modules
-  1-based) - fixed the lib attribution (memcpy → (libc, libc); libkernel
+  1-based) - fixed the lib attribution (memcpy -> (libc, libc); libkernel
   module carries libkernel + libScePosix). NID name DB generated from
   OpenOrbis toolchain headers (GPL-3.0, provenance in file header;
   `tools/dev/gen_nid_names.py`); `nids/nid_db` names 472/510 unique NIDs
@@ -637,8 +637,8 @@ PROGRESS/commits, not a skill revision.
   segment-table chain), embedded ELF at 0x160. flinspect reports SELFs
   and hands the embedded ELF to the existing parser. (2) Section-less ELF
   regression test (real eboot has shoff=0). (3) NID derivation: NEGATIVE
-  RESULT documented - no plain hash truncation (SHA-1/256/512, MD5 ×
-  name-form variants × encodings) matches known community pairs; names
+  RESULT documented - no plain hash truncation (SHA-1/256/512, MD5 x
+  name-form variants x encodings) matches known community pairs; names
   resolved via curated databases in the ecosystem, so derivation stays
   UNKNOWN and no speculative SHA-1 code shipped. (4) Import decoder
   `src/elf/dynlib_import.{h,cpp}`: DYNAMIC tags VERIFIED (full table),
@@ -660,7 +660,7 @@ PROGRESS/commits, not a skill revision.
   pfs_volume (dinode table, file/dir reads, path lookup, streaming),
   pfs_extract (recursive tree extraction), `flpkg pfs extract` CLI.
   VERIFIED byte-identical to the python reference on the real update
-  image (eboot.bin SHA-256 693dc185… matches). Debug notes: a use-after-
+  image (eboot.bin SHA-256 693dc185... matches). Debug notes: a use-after-
   move null deref in PfscReader::Open (caught by instrumented bracketing)
   and a test-data collision with the length-driven chunk rules (deflate
   payload must be < blockSize) - neither rose to smart-debugging-skill
@@ -679,15 +679,15 @@ PROGRESS/commits, not a skill revision.
   (`RSA3` magic, PrivateExponent-last layout) were caught by roundtrip
   tests). Public homebrew keysets generated from LibOrbisPkg Keys.cs
   (provenance documented, ADR-007). Then solved the real EKPFS chain by
-  cross-reading flatz pkg_pfs_tool + LibOrbisPkg (chain: dk3 RSA-PKCS1 →
-  SHA256(meta||dk3) AES-CBC → RSA-PKCS1 → EKPFS, digest-oracle verified).
+  cross-reading flatz pkg_pfs_tool + LibOrbisPkg (chain: dk3 RSA-PKCS1 ->
+  SHA256(meta||dk3) AES-CBC -> RSA-PKCS1 -> EKPFS, digest-oracle verified).
   A misplaced PKCS#1 shape gate (checked on the RSA *ciphertext* instead
   of the plaintext) cost a long debug detour - documented in code.
   PFS XTS layer (4 KiB sectors, tweak=LE64 sector index, plaintext first
   64 KiB) decrypts the 2.5 GB update image in 31 s (batched ECB XTS).
   Extracted pfs_image.dat (PFSC v2: raw/zero/2+deflate chunk rules),
   parsed the inner PFS (unsigned-32), and pulled **eboot.bin** (18.1 MB
-  fake SELF → ELF @0x160, SCE_DYNLIBDATA imports at 0xf0e9e0). All layouts
+  fake SELF -> ELF @0x160, SCE_DYNLIBDATA imports at 0xf0e9e0). All layouts
   recorded VERIFIED in docs/formats.md. ~60 tests green on both toolchains.
 
 - **2026-11-29 (session 2):** User delivered both pkgs (CUSA00575 USA base
@@ -698,7 +698,7 @@ PROGRESS/commits, not a skill revision.
   image key id 0x0020 key-index-3). Built flpkg (blob-source abstraction:
   range reads for 10 GB files, in-memory for tests) + param.sfo reader +
   synthetic PKG fixture generator. Decoded real metadata: TITLE=inFAMOUS
-  First Light™, TITLE_ID=CUSA00575, APP_VER=01.04. Located game data:
+  First Light(TM), TITLE_ID=CUSA00575, APP_VER=01.04. Located game data:
   outer PFS image at body_offset+body_size in both pkgs (superblock
   unencrypted, seed at +0x370). SHA-256 pin recorded. TDD caught 3 bugs
   (dangling table pointer, SFO key_off semantics, generator miscount).
@@ -713,7 +713,7 @@ PROGRESS/commits, not a skill revision.
     WriteBytes past-mapping underflow bug (fixed in dfdce3f).
   - NID import registry (strict resolve-or-null) + JSON worklist (master
     HLE task list, ADR-006).
-  - Loader bring-up: maps segments, resolves `.flimports`→`.flgot` GOT
+  - Loader bring-up: maps segments, resolves `.flimports`->`.flgot` GOT
     patches, executes fixture entry in-process; unresolved imports fail
     loudly into the worklist.
   - `flinspect` CLI (container identify: ELF/SELF/PKG/ISO + full report) with

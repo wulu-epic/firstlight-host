@@ -35,10 +35,10 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
 1. **Never commit game data.** No dumps, no decrypted binaries, no assets, no
    keys, no firmware - ever. `dump/` is gitignored. Tests use synthetic
    fixtures only. This is a legal red line, not a style preference.
-2. **No god files.** Target ≤ 250 lines per source file; hard ceiling 400 with
+2. **No god files.** Target <= 250 lines per source file; hard ceiling 400 with
    a written justification in the file header. One responsibility per file.
    When a file grows, split it by responsibility in the same commit.
-3. **TDD is mandatory.** Red → green → refactor. Every behavior change lands
+3. **TDD is mandatory.** Red -> green -> refactor. Every behavior change lands
    with a test that fails without it. No exceptions "just this once".
 4. **Small, frequent commits.** One logical change per commit. Prefer five
    20-line commits over one 100-line commit. Conventional prefixes:
@@ -64,6 +64,12 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
 - **Logging:** `FL_LOG`/`FL_FATAL` only. No silent stubs: an unimplemented
   import must hit the worklist, never return fake success (see
   `docs/decisions.md` ADR-006).
+- **Text encoding (session 23, HARD):** committed prose is ASCII-only.
+  Em-dashes, arrows, smart quotes and mojibake corrupt in this tool
+  chain (verified: `docs/formats.md` carried double-encoded UTF-8 for
+  13 sessions). Use `-`, `->`, `'`, `"`, `...`. The status-table emoji
+  (✅ 📋 🚧 ⛔) and the `§` section reference are the deliberate
+  exception. Check new/edited text with a byte scan before committing.
 
 ## Debugging (MANDATORY methodology)
 
@@ -98,11 +104,13 @@ not. No speculative additions, no restatements, no style tweaks.
 ## Layout
 
 ```
-src/base/      logging, ABI macros            src/nids/    import registry + worklist
-src/elf/       SELF/ELF container parsing     src/loader/  process bring-up
-src/mem/       process address space          src/hle/     Orbis library stubs (phase 2+)
-src/gnm/       GNM→Vulkan (phase 3)            src/shaders/ GCN→SPIR-V (phase 3)
-src/game/      engine quirks (phase 4-5)      tools/       flinspect and friends
+src/base/      logging, ABI macros            src/nids/    import registry + trap map + tp shim
+src/crypto/    SHA/AES-XTS/RSA (extraction)   src/host/    thread-pointer discipline (ADR-013)
+src/pkg/       PKG container + EKPFS          src/elf/     SELF/ELF container parsing
+src/pfs/       PFS/PFSC volumes + extraction  src/loader/  process bring-up + TLS template
+src/mem/       process address space          src/hle/     Orbis libraries (libc/kernel/fios2/video/pad)
+src/gnm/       GNM->Vulkan (phase 3)          src/shaders/ GCN->SPIR-V (phase 3)
+src/game/      engine quirks (phase 4-5)      tools/       flinspect, flpkg, flboot
 tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
 docs/          architecture, decisions, roadmap, formats, testing, plans, specs
 project-skills/ smart-debugging methodology (see "Debugging" above)
