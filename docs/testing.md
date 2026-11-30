@@ -26,8 +26,11 @@ crash prints the faulting test's name and the exception context to stderr
 before the normal crash path (a segfault under CTest otherwise loses the
 buffered context - skill §7: instrument for truth). Ops that must run
 under hazardous conditions (a fake thread pointer) go through
-`tests/seh_op_runner.h` so a fault is recorded, not fatal. Current suite:
-**290 tests**.
+`tests/seh_op_runner.h` so a fault is recorded, not fatal; its
+`RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
+triple clobber with restoration between AND a clean no-op control
+window - the residual Windows APC-noise flake and its candidate fixes
+are documented in the header). Current suite: **291 tests**.
 
 ## Fixtures
 

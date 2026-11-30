@@ -39,34 +39,32 @@ Legend: ✅ done - 🚧 in progress - ⛔ blocked (needs user input) - 📋 plan
 
 ## Current Phase
 
-**The shader-cache workload gate is CLEARED (sessions 22-23).** The
-boot now completes the workload (state 7 continue path) and advances
-into the game's post-completion dispatch. Three verified fixes got
-there: the fios2 callback's 4th argument (the completion code, pinned
-from the game's own trampoline + handler, `13b5ee6`), the attr-less
-FH-first seek family (same commit), and the sceFiosFHPread positional
-read (`2d97e46`), plus the guest-heap integrity fix (`ffbaef5`:
-mspace kHeader tied to sizeof(Block), frees validated with loud drops).
+**The boot side is nearly closed (sessions 22-27).** The shader-cache
+workload chain runs end to end: the fios2 callback's 4th argument and
+the attr-less FH-first seek family (`13b5ee6`), the sceFiosFHPread
+positional read (`2d97e46`), the guest-heap integrity fix (`ffbaef5`),
+the resource-registry miss decoded (sessions 24-25), and the ADR-014
+revision to deferred fios2 completion delivery (`941e62e` - the
+synchronous completion collapsed the engine's workload chain into one
+submit and skipped the container-creation phase). The boot parks
+HEALTHY (EXIT=124, zero guest crashes, zero trap aborts).
 
-The boot's CURRENT wall is a resource-registry lookup in the gate's
-result dispatch (guest 0x4eb450): a hash-table walk misses and the
-game derefs the NULL result. See "Open investigation state" below for
-the skill §3/§5 hypothesis table and evidence ledger.
+**The current gate is decoded to one field (session 27):** the engine's
+workload state machine advances 2->6->7->8->9 and parks at state 9 (the
+budgeted streaming loader), waiting on the current item's PROGRESS
+METHOD (`[item+0x40]`) - which is NULL. The query (guest `0x3870d0`)
+skips the call, so the item's progress (`[item+0x60]` = 1, stale) never
+advances and the state never advances. The item WAS created by the
+submit (guest `0x387f00`) - its `[+0x68]` holds the recorder's packed
+args `{4, 0x1c}` - but the method was never installed. Next: why
+`[item+0x40]` is NULL (the submit path's method installation vs the
+deferred-completion timing).
 
-Also fixed (permanent, landed): the crash filter's TP-heal restored the
-BOOT TCB on every thread - workers resumed guest code on the main
-thread's TLS (both crash variants: the NULL-slot read and the
-string-free/heap-validator cascade), and SetThreadPointer(g_tlsTcb)
-poisoned the worker's remembered TCB. Now heals per-thread
-(host::HealThreadPointer, tests host_tp_heal_restores_each_threads_own_
-tcb); a thread with no recorded TCB is never healed. Crash reports now
-carry tid + the four TLS slot values.
-
-Remaining surface: the resource-registry miss (current, see below), the
-KCAP `.xpps` shader container + the present/flip path (first pixels),
-GNM submit + cmdproc (Phase 3), the Fios2 remainder (PSARC archive
-layer, DH/Stat), and the unverified shapes (Rtc,
-SystemServiceGetStatus, dialogs) + sscanf/Json2.
+Remaining surface after that: the KCAP `.xpps` shader container + the
+present/flip path (first pixels, ~2 focused sessions), GNM submit +
+cmdproc (Phase 3), the Fios2 remainder (PSARC archive layer, DH/Stat),
+and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs) +
+sscanf/Json2.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
