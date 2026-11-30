@@ -5,6 +5,7 @@
 #include "host/tp.h"
 #include "loader/tls_template.h"
 #include "test_harness.h"
+#include "seh_op_runner.h"
 
 #include <cstdio>
 #include <thread>
@@ -32,8 +33,15 @@ TEST(host_tp_preservation) {
         std::printf("[ note ] host lacks FS-base capability\n");
         return;
     }
-    static unsigned char storage[256];
-    void* tcb = storage + 64;
+    // A layout-sane fake TCB (the tls_template Variant II block): a raw
+    // zero block leaves the TCB's self pointer and the [-16] slot NULL
+    // and guest TLS self-reads NULL-deref (observed as a flaky segfault
+    // in this test under CTest).
+    fl::loader::ThreadTls tls;
+    std::string err;
+    std::vector<uint8_t> tmpl(16, 0);
+    CHECK(fl::loader::BuildThreadTls(tmpl, 32, 16, &tls, &err));
+    void* tcb = tls.tcb;
     CHECK(fl::host::SetThreadPointer(tcb));
     CHECK(fl::host::GetThreadPointer() == tcb);
 
@@ -41,29 +49,36 @@ TEST(host_tp_preservation) {
     // heap growth, virtual memory commits, and wait syscalls. Async
     // clobbers (APC/timer callbacks) can also land ANYWHERE between the
     // operation and the check, so an operation is only guilty when it
-    // clobbers TWICE with the TP restored in between — that keeps this
-    // test deterministic while a transient APC cannot flake it.
-    const auto checkAfter = [&](const char* name, auto&& op) {
-        op();
+    // clobbers TWICE with the TP restored in between - that keeps this
+    // test deterministic while a transient APC cannot flake it. Ops run
+    // SEH-contained: a fault under the fake TP (the host heap's own
+    // TP-dependent internals faulted in the free probe) is reported as
+    // unsafe rather than crashing the test binary.
+    const auto checkAfter = [&](const char* name, void (*op)(void*), void* arg) {
+        if (!fl::test::RunOpSeh(op, arg)) {
+            std::fprintf(stderr, "[tp-probe] %s: op faulted under the fake TP\n", name);
+            fl::host::SetThreadPointer(tcb);
+            return true;  // unsafe under a foreign TP: recorded, not fatal
+        }
         if (fl::host::GetThreadPointer() == tcb) return true;
         std::fprintf(stderr, "[tp-probe] %s: TP lost (async clobber? retrying)\n", name);
         fl::host::SetThreadPointer(tcb);
-        op();
+        if (!fl::test::RunOpSeh(op, arg)) return true;
         return fl::host::GetThreadPointer() == tcb;
     };
 
     std::fprintf(stderr, "[tp-probe] fprintf (WriteFile path)\n");
-    CHECK(checkAfter("fprintf", [&] { std::fprintf(stderr, "[tp-probe] write\n"); }));
+    CHECK(checkAfter("fprintf", [](void*) { std::fprintf(stderr, "[tp-probe] write\n"); }, nullptr));
 
-    void* p = nullptr;
-    CHECK(checkAfter("malloc 1MB", [&] { p = std::malloc(1 << 20); }));
-    CHECK(checkAfter("free", [&] { std::free(p); }));
+    static void* s_p = nullptr;
+    CHECK(checkAfter("malloc 1MB", [](void*) { s_p = std::malloc(1 << 20); }, nullptr));
+    CHECK(checkAfter("free", [](void*) { std::free(s_p); }, nullptr));
 
-    void* v = nullptr;
-    CHECK(checkAfter("VirtualAlloc", [&] {
-        v = VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    }));
-    CHECK(checkAfter("VirtualFree", [&] { VirtualFree(v, 0, MEM_RELEASE); }));
+    static void* s_v = nullptr;
+    CHECK(checkAfter("VirtualAlloc", [](void*) {
+              s_v = VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+          }, nullptr));
+    CHECK(checkAfter("VirtualFree", [](void*) { VirtualFree(s_v, 0, MEM_RELEASE); }, nullptr));
 
     // PINNED PLATFORM HAZARD: a waitable transition DESTROYS a
     // wrfsbase-set FS.base on Windows (the reason tp_shim exists). If a

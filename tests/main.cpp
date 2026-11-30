@@ -2,11 +2,44 @@
 
 #include <cstdio>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Crash-context diagnostic (permanent): a test crash prints the faulting
+// test's name and the exception context to stderr before the normal
+// crash path. Without it a segfault under CTest loses the buffered
+// context and the flake is undiagnosable (skill §7: instrument for
+// truth - a failure must report its observed values).
+namespace {
+const char* g_currentTest = "(none)";
+
+LONG WINAPI TestCrashFilter(EXCEPTION_POINTERS* ex) {
+    const DWORD code = ex->ExceptionRecord->ExceptionCode;
+    if (code == EXCEPTION_BREAKPOINT) return EXCEPTION_CONTINUE_SEARCH;
+    std::fprintf(stderr,
+                 "\n[test-crash] in %s: code=0x%08lx addr=%p rip=%p rsp=%p\n",
+                 g_currentTest, code,
+                 ex->ExceptionRecord->ExceptionAddress,
+                 reinterpret_cast<void*>(ex->ContextRecord->Rip),
+                 reinterpret_cast<void*>(ex->ContextRecord->Rsp));
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;  // the normal crash path follows
+}
+}  // namespace
+#endif
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // survive crashes with output intact
+#ifdef _WIN32
+    AddVectoredExceptionHandler(1, &TestCrashFilter);
+#endif
     int count = 0;
     for (const auto& [name, fn] : fl::test::all()) {
         ++count;
+#ifdef _WIN32
+        g_currentTest = name;
+#endif
         std::printf("[ RUN  ] %s\n", name);
         fn();
         std::printf("[  OK  ] %s\n", name);
