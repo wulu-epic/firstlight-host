@@ -412,6 +412,15 @@ to test code and product code. Verified construction pitfalls in this project:
   identical to return addresses; verify the value lands on an
   instruction boundary (e.g. by locating the `call` that would return
   there) before building a caller chain on it.
+- Every address crossing an instrument boundary carries a domain (host
+  vs guest). Runtime dumps report OS-raw addresses — here: guest vaddr
+  plus the 0x10000 load bias — and decoding at the wrong domain
+  disassembles to plausible nonsense. Byte-anchor the runtime window
+  against the file before trusting any decode (session 20).
+- Probe coverage is vacuous the same way a fixture's can be: an
+  unprobed entry point, or a probe that only fires on exit, lets an
+  in-progress call look like "no call active" (session 20: twice,
+  before the in-progress fprintf was caught).
 - Trap dumps show ALL registers, but only the ones the caller SETS before
   a call are its arguments — the rest are stale values. Inventing
   argument shapes from the stale registers is fabrication (session 19:

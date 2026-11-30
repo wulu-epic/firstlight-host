@@ -9,13 +9,16 @@ ELF parsing, address space, NID import registry, worklist, loader bring-up,
 `flinspect`, HLE stub framework. Zero game data required.
 Plan: `docs/plans/2026-11-29-first-light-phase1-scaffold.md`.
 
-## Phase 2 — Orbis HLE core (needs dump)
+## Phase 2 — Orbis HLE core ✅ code complete (2026-11-29)
 
 libkernel (threads, events, memory, TLS, time), filesystem + PFS package
-mounting, sceSaveData, video out, pad. Driven by the real import worklist:
-`flinspect <eboot.bin> --imports` produces the complete list of functions to
-implement (expect ~900–1000 across ~50–60 libraries, based on sibling ports).
-Goal: game code runs to its main loop; splash screens display.
+mounting + Fios2 layered mount, video out, pad, libc surface. Driven by
+the real import worklist (510 unique NIDs; 483 named). Status: the boot
+runs through CRT, heap, threads, Fios2 (with completion callbacks) and
+the full VideoOut surface — zero traps per run — and currently stalls at
+the shader-cache stage on the TCB-16 per-thread-object init flow
+(PROGRESS.md session 20). The splash goal moved into Phase 3: it needs
+libSceVideodec over ffmpeg + a real present path.
 
 ## Phase 3 — GPU: GNM → Vulkan + GCN → SPIR-V (needs Phase 2)
 
