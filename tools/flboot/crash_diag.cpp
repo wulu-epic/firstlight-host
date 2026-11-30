@@ -16,9 +16,11 @@
 namespace fl::bootdiag {
 namespace {
 
+
 const fl::nids::Registry* g_reg = nullptr;
 uint64_t g_tlsTcb = 0;
 uint64_t g_loadBias = 0x10000;  // guest vaddr = runtime address - bias (main.cpp kLoadBias)
+
 
 #ifdef _WIN32
 // Label a runtime address as "module+0xoff" so stack-slot dumps name
@@ -93,28 +95,34 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     // way: a call through a null pointer once masked itself this way).
     const auto ripVal = static_cast<uint64_t>(c->Rip);
     const bool ripReadable = ripVal >= 0x10000 && ripVal < 0x800000000000ull;
-    if (ex->ExceptionRecord->ExceptionCode == 0xC0000005ul && g_tlsTcb != 0 &&
-        ripReadable) {
+    if (ex->ExceptionRecord->ExceptionCode == 0xC0000005ul && ripReadable) {
         const auto* healCode = reinterpret_cast<const unsigned char*>(c->Rip);
         const bool fsPrefixed = fl::host::IsFsPrefixedCode(healCode);
         if (fsPrefixed) {
-            static unsigned long heals = 0;
-            heals += 1;
-            std::fprintf(stderr,
-                         "flboot: [tp-heal #%lu] fs access fault at rip=%016llx(g=0x%llx) "
-                         "access=%p; restoring tp\n",
-                         heals, static_cast<unsigned long long>(c->Rip),
-                         static_cast<unsigned long long>(c->Rip - g_loadBias),
-                         accessAddr);
-            fl::host::SetThreadPointer(reinterpret_cast<void*>(g_tlsTcb));
-            return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+            // Restore the FAULTING thread's own recorded TCB — never the
+            // boot TCB: applying it to a worker made guest TLS reads land
+            // in the main thread's slots (the shader-cache NULL-slot
+            // crash class). No recorded TCB = a real fault; report it.
+            void* healed = fl::host::HealThreadPointer();
+            if (healed != nullptr) {
+                static unsigned long heals = 0;
+                heals += 1;
+                std::fprintf(stderr,
+                             "flboot: [tp-heal #%lu] fs access fault at rip=%016llx(g=0x%llx) "
+                             "access=%p; restored tcb=%p tid=%lu\n",
+                             heals, static_cast<unsigned long long>(c->Rip),
+                             static_cast<unsigned long long>(c->Rip - g_loadBias),
+                             accessAddr, healed,
+                             static_cast<unsigned long>(GetCurrentThreadId()));
+                return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+            }
         }
     }
     std::fprintf(stderr,
                  "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx(g=0x%llx) "
                  "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
                  "rdi=%016llx rsi=%016llx rdx=%016llx "
-                 "stub=%s in=%s off=0x%llx access=%s%p\n",
+                 "stub=%s in=%s off=0x%llx access=%s%p tid=%lu\n",
                  ex->ExceptionRecord->ExceptionCode,
                  ex->ExceptionRecord->ExceptionAddress,
                  static_cast<unsigned long long>(c->Rip),
@@ -127,7 +135,8 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
                  static_cast<unsigned long long>(c->Rsi),
                  static_cast<unsigned long long>(c->Rdx), stub, moduleName,
                  static_cast<unsigned long long>(c->Rip - modBase),
-                 accessWrite == 1 ? "write " : "read ", accessAddr);
+                 accessWrite == 1 ? "write " : "read ", accessAddr,
+                 static_cast<unsigned long>(GetCurrentThreadId()));
     {
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<const void*>(c->Rip), &mbi, sizeof mbi) != 0 &&
@@ -145,6 +154,19 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
                      reinterpret_cast<uint64_t>(fl::host::GetThreadPointer())),
                  static_cast<unsigned long long>(g_tlsTcb),
                  static_cast<unsigned long>(GetCurrentThreadId()));
+    // TLS slot state (the game's per-thread objects at TCB-32/-16/-24/-48)
+    // and the runtime offset table — splits "init never ran" from "reader
+    // computed a different address" when the NULL-slot class fires.
+    if (g_tlsTcb != 0) {
+        const auto* t = reinterpret_cast<const uint64_t*>(g_tlsTcb);
+        std::fprintf(stderr,
+                     "flboot: tls slots @tcb: -32=%016llx -16=%016llx "
+                     "-24=%016llx -48=%016llx\n",
+                     static_cast<unsigned long long>(t[-4]),
+                     static_cast<unsigned long long>(t[-2]),
+                     static_cast<unsigned long long>(t[-3]),
+                     static_cast<unsigned long long>(t[-6]));
+    }
     std::fprintf(stderr, "flboot: stack slots:");
     const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
     for (int i = 0; i < 24; ++i) {
