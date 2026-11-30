@@ -215,7 +215,7 @@ int main(int argc, char** argv) {
     }
     fl::loader::SetTlsTemplate(templateBytes, tlsMem, tlsAlign);
     g_tlsTcb = reinterpret_cast<uint64_t>(tls.tcbHost);
-    fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb);  // after the TCB exists
+    fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb, kLoadBias);  // after the TCB exists
     if (!fl::host::SetThreadPointer(tls.tcbHost)) {
         std::fprintf(stderr, "flboot: cannot set thread pointer\n");
         return 1;

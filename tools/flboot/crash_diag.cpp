@@ -18,8 +18,32 @@ namespace {
 
 const fl::nids::Registry* g_reg = nullptr;
 uint64_t g_tlsTcb = 0;
+uint64_t g_loadBias = 0x10000;  // guest vaddr = runtime address - bias (main.cpp kLoadBias)
 
 #ifdef _WIN32
+// Label a runtime address as "module+0xoff" so stack-slot dumps name
+// their frames instead of presenting raw addresses (the slot scan used
+// to leave flboot/ucrt frames indistinguishable from guest data).
+static std::string DescribeAddr(uint64_t addr) {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(addr), &mod)) {
+        char g[32];
+        std::snprintf(g, sizeof g, "guest:0x%llx",
+                      static_cast<unsigned long long>(addr - g_loadBias));
+        return g;
+    }
+    char path[MAX_PATH] = "?";
+    GetModuleFileNameA(mod, path, MAX_PATH);
+    const char* slash = std::strrchr(path, '\\');
+    const char* name = slash != nullptr ? slash + 1 : path;
+    char out[96];
+    std::snprintf(out, sizeof out, "%s+0x%llx", name,
+                  static_cast<unsigned long long>(addr -
+                                                  reinterpret_cast<uint64_t>(mod)));
+    return out;
+}
 // Crash forensics: report WHERE the guest died (code + fault address +
 // the guest registers at the fault) instead of a silent process death.
 // Vectored (first-chance) because the unhandled filter misses deep
@@ -77,21 +101,24 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
             static unsigned long heals = 0;
             heals += 1;
             std::fprintf(stderr,
-                         "flboot: [tp-heal #%lu] fs access fault at rip=%016llx "
+                         "flboot: [tp-heal #%lu] fs access fault at rip=%016llx(g=0x%llx) "
                          "access=%p; restoring tp\n",
-                         heals, static_cast<unsigned long long>(c->Rip), accessAddr);
+                         heals, static_cast<unsigned long long>(c->Rip),
+                         static_cast<unsigned long long>(c->Rip - g_loadBias),
+                         accessAddr);
             fl::host::SetThreadPointer(reinterpret_cast<void*>(g_tlsTcb));
             return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
         }
     }
     std::fprintf(stderr,
-                 "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx "
+                 "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx(g=0x%llx) "
                  "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
                  "rdi=%016llx rsi=%016llx rdx=%016llx "
                  "stub=%s in=%s off=0x%llx access=%s%p\n",
                  ex->ExceptionRecord->ExceptionCode,
                  ex->ExceptionRecord->ExceptionAddress,
                  static_cast<unsigned long long>(c->Rip),
+                 static_cast<unsigned long long>(c->Rip - g_loadBias),
                  static_cast<unsigned long long>(c->Rsp),
                  static_cast<unsigned long long>(c->Rax),
                  static_cast<unsigned long long>(c->Rbx),
@@ -121,13 +148,16 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     std::fprintf(stderr, "flboot: stack slots:");
     const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
     for (int i = 0; i < 24; ++i) {
-        std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(slot[i]));
+        std::fprintf(stderr, " %016llx[%s]",
+                     static_cast<unsigned long long>(slot[i]),
+                     DescribeAddr(slot[i]).c_str());
     }
     std::fprintf(stderr, "\nflboot: guest rets:");
     for (int i = 0; i < 200; ++i) {
         const uint64_t v = slot[i];
         if (v >= 0x20000 && v < 0x9000000) {
-            std::fprintf(stderr, " %016llx(+%d)", static_cast<unsigned long long>(v), i);
+            std::fprintf(stderr, " %016llx(+%d)",
+                         static_cast<unsigned long long>(v - g_loadBias), i);
         }
     }
     std::fprintf(stderr, "\nflboot: unwind:");
@@ -159,9 +189,11 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
 
 }  // namespace
 
-void InstallCrashFilter(const fl::nids::Registry* reg, uint64_t tlsTcb) {
+void InstallCrashFilter(const fl::nids::Registry* reg, uint64_t tlsTcb,
+                        uint64_t loadBias) {
     g_reg = reg;
     g_tlsTcb = tlsTcb;
+    g_loadBias = loadBias;
 #ifdef _WIN32
     AddVectoredExceptionHandler(1, &CrashFilter);  // first-chance (deep faults)
     SetUnhandledExceptionFilter(&CrashFilter);     // last resort
