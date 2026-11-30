@@ -281,6 +281,15 @@ exonerates the others.
   (a field probe tied to the entry register can read a different object
   after mid-flow register reassignment) - three probe runs landed on
   plausible wrong objects before the query's actual rbx was traced.
+  (3) The TP-preservation test flake MEASURED and reduced, not
+  eliminated: the shared doctrine (tests/seh_op_runner.h RunOpTpCheck,
+  now used by host_tp_test and tp_shim_test) adds an environmental-noise
+  control window + triple-guilt; measured residual ~2-10% by machine
+  load (a noise burst hits the long malloc window repeatedly while the
+  microsecond control stays clean). If it flakes in CI: ctest --repeat
+  or a duration-matched control - NOT a weaker doctrine. Both toolchains
+  green at this commit (the 'Errors while running CTest' at d7579d8 was
+  this flake, not a regression: all 291 tests pass directly).
 - **2026-11-30 (docs review + the skill-compliance fix):** Every doc
   reviewed and refreshed to the session-26 state (README status table,
   roadmap Phase 2, the KCAP layout in formats.md, architecture's
