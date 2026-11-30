@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 18 — stall fully decoded: task-queue producers never enqueue; GNM-submit gate identified)
+· **Last updated:** 2026-11-29 (session 19 — Fios2 callbacks cracked the asset stall; boot reaches the shader-cache stage)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -39,51 +39,76 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**Phase 2 complete; the boot surface is cleared. The game runs natively
-through CRT init, heap, threads, file I/O (Fios2 over the layered game
-roots), and the whole video/GNM init surface (0 traps per run, down from
-334) — and now parks in the game's own job-drain poll** (guest 0x388330:
-`usleep(1000)` until a job counter hits zero, kicking the dispatcher at
-0x38bec0 each round) while 3 worker threads sit parked on CondWait and
-never wake. THE CURRENT FRONTIER IS THE JOB-DISPATCH WAKE PATH: find who
-should signal those CondWaits when jobs are queued/kicked, and which
-stub accepts-and-drops the post (see Next Actions).
+**The boot advances on Fios2 completion callbacks.** Session 19 root-
+caused the asset-stage stall: our Fios2 completed ops synchronously
+(ADR-014) but never fired `SceFiosOpAttr.callback`, so the game's
+workload state machines could never advance and the drain poll (guest
+0x388240) waited forever. The callback ABI is pinned from the game's
+own completion trampoline (`cb(userPtr, status, event=1)`, file-vaddr
+0x202ea0; arg1 matches the dispatcher's job-object deref pattern at
+0x202d33). With the fix the boot cleared the asset stage AND the
+VideoOut color stage (AdjustColor_/SetGamma_ implemented from their
+four call sites) and now reaches the **shader-cache load stage**
+(`all_shaders.xpps`). The current frontier is a NULL-object deref at
+guest 0x85e0f4 in that stage (rdx=0x22953370000 — suspect a 32-vs-64-
+bit value class).
 
-Instruments in place: crash forensics + self-healing TP recovery, the
-trap log (call-site evidence grade), and the stuck-boot watchdog
-(`flboot --watchdog-seconds N` — thread RIP/RSP + stack-slot samples
-with stub/guest matching; found this session's stall). 269 tests,
-CTest green on both toolchains (verified by running fl_tests).
+Also landed: `host::EnsureThreadPointer` (self-healing guest-TP guard
+for host->guest callback paths; tp-heal events #4-6 observed healing
+live), and the pad_video_test fixture fix (its 'unregistered'
+assertions were vacuous — the fixture never installed the configure
+family). 279 tests, CTest green on both toolchains (verified by
+running fl_tests).
 
-Remaining surface: the job wake path, the present/flip path (first
-pixels: Vulkan clear+flip or the ffmpeg splash video), GNM submit +
+Remaining surface: the shader-cache crash, the KCAP `.xpps` shader
+container + the present/flip path (first pixels), GNM submit +
 cmdproc (Phase 3), the Fios2 remainder (PSARC archive layer, DH/Stat),
-and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs, the
-VideoOut color family) + sscanf/Json2.
+and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs) +
+sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. PRODUCER SIDE (the decoded stall): find who fills the workload list
-   the drain poll waits on ([rbx+0x48], fn at 0x386000 / poll caller
-   0x386f59) and why the task-queue enqueue+broadcast family
-   (0x29f575 cluster) never runs. Then either make the producers run
-   (a stub returning wrong state is the prime suspect) or complete the
-   GNM path: the poll's wake is sceGnmSubmitDone gated on
-   [r15+0x90]==1 ("submits in flight") — pin that gate's setter and
-   the submit call shapes from these exact call sites (ADR-006), then
-   ADR-015 completion stubs. Method: targeted probes + veneer-inclusive
-   call maps (session-18 rules).
-2. Present path / first pixels: once jobs run, the flip-status poll
-   (0x2379c0) becomes the next gate — wire VideoOut flip completion +
-   a Vulkan clear/blit (Phase 3 minimal, shadPS4-derived ADR-001), or
-   libSceVideodec over ffmpeg (.bsf = raw H.264 Annex-B) for the
-   splash_america.bsf flash screen first.
-3. GNM command-processor submit path when the game submits (its queue
-   setup is done; submit imports would trap if called).
-4. Fios2 remainder + unverified shapes (Rtc, SystemServiceGetStatus,
-   dialogs, color family) as the game demands them.
+1. THE SHADER-CACHE CRASH: NULL-object deref at guest 0x85e0f4 after
+   the all_shaders.xpps open; rdx=0x22953370000 smells like a 32-bit
+   value read as 64-bit (the FH/op-handle class). Decode the fn at
+   0x85e0f4 + the value's source (which stub return feeds it), then
+   fix per the anchor rule.
+2. The KCAP `.xpps` shader-cache container (docs/formats.md sketch) +
+   the present/flip path — first pixels via VideoOut present + a
+   Vulkan clear/blit, or the ffmpeg splash (splash_america.bsf).
+3. GNM submit path when the game submits (queue setup is stubbed;
+   submit imports trap loudly if called).
+4. Fios2 remainder (PSARC archive layer, DH/Stat) + unverified shapes
+   (Rtc, SystemServiceGetStatus, dialogs) + sscanf/Json2 as the game
+   demands them.
 
 ## Recent Log
+- **2026-11-29 (session 19 — Fios2 callbacks crack the asset stall):**
+  The producer/gate hunt decoded the full workload architecture
+  (workload_submit 0x388160 -> driver list +0x48/+0x50; drain poll
+  0x388240 + kick 0x38bec0; gate values 1=GPU/3=asset; task_take /
+  task_batch_push / task_wake at 0x29fcd0/0x29f7e0/0x29f6e0; producer
+  0x43be90 called from main at 0x30d0be/0x30d0e1 AFTER the asset stage;
+  shutdown 0x29f510 from main-exit). ROOT CAUSE: our Fios2 completed
+  ops synchronously but never fired SceFiosOpAttr.callback -> the
+  workload state machines never advanced -> the drain poll waited
+  forever. FIX: completion callbacks fired with the call-site-pinned
+  ABI cb(userPtr, status, event=1) (game trampoline 0x202ea0; arg1 =
+  the job object, matching the dispatcher's [x+0x18]->lock inc [+0x10]
+  pattern at 0x202d33) + host::EnsureThreadPointer guest-TP guard
+  (host blocking primitives inside stubs destroy the wrfsbase FS.base;
+  seen as NULL writes in ntdll with fsbase=0) +
+  ClobberThreadPointerForTest. The boot then cleared the VideoOut
+  color stage in the same session: SetGamma_(settings*, 16, gamma
+  /*xmm0*/) + AdjustColor_(handle, settings*, 16) implemented TDD from
+  their four identical call sites (returns untested; the trap log's
+  rcx/r8/r9 were stale regs — only rdi/rsi/rdx + xmm0 are real args —
+  a trap-log reading rule worth keeping). Also fixed the vacuous
+  pad_video_test fixture (never installed the configure family).
+  Frontier: NULL-object deref at guest 0x85e0f4 in the shader-cache
+  stage (all_shaders.xpps; rdx=0x22953370000 = partial-pointer class).
+  Commits `326369d`, `e766b45`. 279 tests verified green both
+  toolchains.
 - **2026-11-29 (session 18 — wake-path investigation, no code, pure
   evidence):** THE STALL IS FULLY DECODED. Runtime truth (probes):
   CondBroadcast/SignalSema/TriggerUserEvent are NEVER called (0 in
