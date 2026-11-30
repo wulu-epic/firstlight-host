@@ -79,4 +79,44 @@ TEST(fios2_handle_family_roundtrips_a_file) {
     fs::remove_all(dir, ec);
 }
 
+TEST(fios2_offsets_round_trip_above_2gb) {
+    // TDD for the 64-bit offset fix: std::fseek/std::ftell take 32-bit
+    // long on Windows, so a seek past 2^31 truncates SILENTLY and the
+    // read lands at the wrong place. The game's asset reads (a 356 MB
+    // .xpps) will cross that boundary; pread-at-large-offset must land
+    // past EOF (0 bytes), not at the truncated offset.
+    fl::hle::Fios2ResetForTest();
+    fl::hle::Fios2Mount mount;
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "fios2_64bit_test";
+    fs::create_directories(dir / "art");
+    {
+        std::ofstream f(dir / "art" / "big.bin", std::ios::binary);
+        std::string body(512, 'x');
+        f.write(body.data(), 512);
+    }
+    CHECK(mount.AddLayer(dir.string()));
+    fl::hle::Fios2SetMount(mount);
+    CHECK_EQ(fl::hle::Fios2Init(nullptr), 0);
+
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/big.bin", nullptr), 0);
+    // 4 GiB + 256: far beyond 32-bit long, low half non-zero so a
+    // truncation produces a plausible-but-wrong offset.
+    const int64_t target = 0x100000100LL;
+    CHECK_EQ(fl::hle::Fios2FHSeek(fh, target, 0), target);  // seek+tell
+    CHECK_EQ(fl::hle::Fios2FHTell(fh), target);
+    CHECK_EQ(fl::hle::Fios2FHGetSize(fh), (int64_t)512);
+    // pread past EOF reads 0 bytes (a truncated seek lands at 256 and
+    // reads the tail of the file - the exact bug shape).
+    char buf[64] = {};
+    const fl::hle::Fios2Op op =
+        fl::hle::Fios2SubmitPread(nullptr, fh, buf, 64, target);
+    CHECK_EQ(fl::hle::Fios2OpGetActualCount(op), (int64_t)0);
+    CHECK_EQ(fl::hle::Fios2FHCloseSync(nullptr, fh), 0);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace

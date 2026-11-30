@@ -125,24 +125,26 @@ int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence) {
     if (whence == 1) mode = SEEK_CUR;
     else if (whence == 2) mode = SEEK_END;
     else if (whence != 0) return kFiosErrorEinval;
-    if (std::fseek(it->second, static_cast<long>(offset), mode) != 0) return kFiosErrorEinval;
-    return std::ftell(it->second);
+    // 64-bit seek/tell: std::fseek/ftell take 32-bit long on Windows and
+    // truncate SILENTLY past 2^31 (TDD: fios2_offsets_round_trip_above_2gb).
+    if (_fseeki64(it->second, offset, mode) != 0) return kFiosErrorEinval;
+    return _ftelli64(it->second);
 }
 
 int64_t Fios2FHTell(Fios2Fh fh) {
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
-    return std::ftell(it->second);
+    return _ftelli64(it->second);
 }
 
 int64_t Fios2FHGetSize(Fios2Fh fh) {
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     std::FILE* f = it->second;
-    const long cur = std::ftell(f);
-    std::fseek(f, 0, SEEK_END);
-    const long size = std::ftell(f);
-    std::fseek(f, cur, SEEK_SET);
+    const int64_t cur = _ftelli64(f);
+    _fseeki64(f, 0, SEEK_END);
+    const int64_t size = _ftelli64(f);
+    _fseeki64(f, cur, SEEK_SET);
     return size;
 }
 
@@ -179,12 +181,12 @@ Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
         return MakeOp(c.Done(kFiosErrorEbadf), 0);
     }
     std::FILE* f = it->second;
-    const long cur = std::ftell(f);
-    if (std::fseek(f, static_cast<long>(offset), SEEK_SET) != 0) {
+    const int64_t cur = _ftelli64(f);
+    if (_fseeki64(f, offset, SEEK_SET) != 0) {
         return MakeOp(c.Done(kFiosErrorEinval), 0);
     }
     const size_t n = std::fread(buf, 1, static_cast<size_t>(size), f);
-    std::fseek(f, cur, SEEK_SET);  // pread semantics: cursor unmoved
+    _fseeki64(f, cur, SEEK_SET);  // pread semantics: cursor unmoved
     return MakeOp(c.Done(0), static_cast<int64_t>(n));
 }
 
