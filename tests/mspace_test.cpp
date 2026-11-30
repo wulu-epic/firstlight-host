@@ -67,6 +67,74 @@ TEST(mspace_realign_moves_data) {
     m.Free(q);
 }
 
+TEST(mspace_foreign_free_is_rejected_without_corruption) {
+    // Session 23: a free of a pointer that is NOT a block start must be
+    // dropped loudly, never linked into the free list. The old code
+    // read a "back-offset" from ptr-8 (garbage for a foreign pointer),
+    // treated that address as a Block, and InsertFree'd it — silently
+    // corrupting the heap (seen as a free-list link holding 0x30, a
+    // leaked back-offset, under the shader workload).
+    alignas(64) static uint8_t region[1 << 20];
+    fl::hle::Mspace m(region, sizeof region);
+
+    uint8_t* a = static_cast<uint8_t*>(m.Memalign(16, 64));
+    CHECK(a != nullptr);
+    std::memset(a, 0xAB, 64);
+    *reinterpret_cast<size_t*>(a + 24) = 0;  // fake back-offset for a+32
+    m.Free(a + 32);                          // FOREIGN free (interior ptr)
+
+    // The heap must be intact: a's payload (outside the deliberately
+    // written fake back-offset) is untouched and fresh allocations are
+    // disjoint from a.
+    for (int i = 0; i < 24; ++i) CHECK_EQ(static_cast<int>(a[i]), 0xAB);
+    for (int i = 32; i < 64; ++i) CHECK_EQ(static_cast<int>(a[i]), 0xAB);
+    void* b = m.Memalign(16, 64);
+    CHECK(b != nullptr);
+    const auto lo = reinterpret_cast<uintptr_t>(a);
+    const auto hi = lo + 64;
+    const auto p = reinterpret_cast<uintptr_t>(b);
+    CHECK(p + 64 <= lo || p >= hi);  // no overlap
+    m.Free(b);
+    m.Free(a);
+}
+
+TEST(mspace_double_free_is_rejected_without_corruption) {
+    alignas(64) static uint8_t region[1 << 20];
+    fl::hle::Mspace m(region, sizeof region);
+
+    void* a = m.Memalign(16, 64);
+    void* b = m.Memalign(16, 64);
+    CHECK(a != nullptr);
+    CHECK(b != nullptr);
+    m.Free(a);
+    m.Free(a);  // double free: dropped loudly, no list corruption
+    void* c = m.Memalign(16, 64);
+    CHECK(c != nullptr);
+    m.Free(c);
+    m.Free(b);
+}
+
+TEST(mspace_min_payload_full_write_roundtrip) {
+    // Full-payload writes must never touch block metadata (the old
+    // kHeader (32) < sizeof(Block) (48) shared the back-offset slot
+    // with the free-list link).
+    alignas(64) static uint8_t region[1 << 20];
+    fl::hle::Mspace m(region, sizeof region);
+    for (int round = 0; round < 3; ++round) {
+        void* blocks[8] = {};
+        for (int i = 0; i < 8; ++i) {
+            blocks[i] = m.Memalign(16, 32);
+            CHECK(blocks[i] != nullptr);
+            std::memset(blocks[i], 0x11 + i, 32);
+        }
+        for (int i = 0; i < 8; ++i) {
+            CHECK_EQ(static_cast<int>(static_cast<uint8_t*>(blocks[i])[31]),
+                     0x11 + i);
+            m.Free(blocks[i]);
+        }
+    }
+}
+
 TEST(mspace_stubs_roundtrip_and_reject) {
     alignas(64) static uint8_t region[1 << 20];
     fl::nids::Registry reg;

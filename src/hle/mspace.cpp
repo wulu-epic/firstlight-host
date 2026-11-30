@@ -2,10 +2,12 @@
 
 #include <cstring>
 
+#include "base/log.h"
+
 namespace fl::hle {
 namespace {
 
-constexpr size_t kHeader = 32;          // Block header size (keeps payload 16-aligned)
+constexpr size_t kHeader = 48;          // == sizeof(Block) (static_assert below)
 constexpr size_t kAlign = 16;
 constexpr size_t kMinPayload = 32;
 
@@ -23,6 +25,11 @@ struct Mspace::Block {
 };
 
 Mspace::Mspace(uint8_t* base, size_t size) : base_(base), size_(size) {
+    // The header size MUST track the struct: with an undersized kHeader
+    // the back-offset shares a slot with freeNext (session 23: a foreign
+    // free leaked the back-offset value 0x30 into a free-list link and
+    // corrupted the guest heap).
+    static_assert(sizeof(Block) == kHeader, "kHeader must equal sizeof(Block)");
     // One free block spanning the region.
     auto* b = reinterpret_cast<Block*>(base_);
     b->size = size_ - kHeader;
@@ -127,8 +134,29 @@ void* Mspace::Realign(void* ptr, size_t size, size_t alignment) {
 void Mspace::Free(void* ptr) {
     if (ptr == nullptr) return;
     std::lock_guard<std::mutex> lk(m_);
-    const size_t back = *reinterpret_cast<const size_t*>(reinterpret_cast<const uint8_t*>(ptr) - 8);
-    auto* b = reinterpret_cast<Block*>(reinterpret_cast<uint8_t*>(ptr) - back);
+    auto* p = reinterpret_cast<uint8_t*>(ptr);
+    if (p < base_ + kHeader + 8 || p >= base_ + size_) {
+        FL_LOG("mspace: free of out-of-range ptr=%p (region %p..%p) — dropped",
+               ptr, static_cast<void*>(base_), static_cast<void*>(base_ + size_));
+        return;
+    }
+    const size_t back = *reinterpret_cast<const size_t*>(p - 8);
+    auto* b = reinterpret_cast<Block*>(p - back);
+    // A foreign or corrupt free must be DROPPED, never linked: linking a
+    // bogus block writes free-list pointers over live memory (session 23).
+    if (reinterpret_cast<uint8_t*>(b) < base_ ||
+        reinterpret_cast<uint8_t*>(b) + kHeader + kMinPayload > base_ + size_ ||
+        b->size > size_ || back > size_) {
+        FL_LOG("mspace: free of foreign ptr=%p (back=%zu block=%p region %p..%p) — dropped",
+               ptr, back, static_cast<void*>(b), static_cast<void*>(base_),
+               static_cast<void*>(base_ + size_));
+        return;
+    }
+    if (b->free) {
+        FL_LOG("mspace: double free ptr=%p (block=%p size=%zu) — dropped",
+               ptr, static_cast<void*>(b), b->size);
+        return;
+    }
     b->free = true;
 
     // Coalesce with the physical successor first, then predecessor.
