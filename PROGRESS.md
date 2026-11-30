@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) · **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM→Vulkan)
-· **Last updated:** 2026-11-29 (session 20 — shader-cache crash decoded: the per-thread TLS object at TCB-16 is never initialized before first use)
+· **Last updated:** 2026-11-29 (session 21 — the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -39,24 +39,34 @@ Legend: ✅ done · 🚧 in progress · ⛔ blocked (needs user input) · 📋 p
 
 ## Current Phase
 
-**The shader-cache-stage crash is fully decoded (mechanism level).** The
-game walks its core per-thread object through the TLS offset table:
-`mov rax, fs:[0]; add rax, [0xe97260] (= -16); mov rax, [rax]` and then
-dispatches a virtual method through the object — with the TLS slot at
-TCB-16 still 0, the walk dereferences NULL (guest 0x84e0f4:
-`mov rdi, [rax+0x58]`, rax=0). The game has a LAZY initializer for this
-slot (guest 0x69d390: `if (*(TCB+off)==0) *slot = create()+init()`), and
-the hot reader at 0x84e0c0 assumes it ran. 1252 code sites share this
-core object; the offset table at vaddr 0xe97250..0xe97270 holds the
-negative TCB offsets (-32/-16/-24/-48). The remaining question is the
-INIT FLOW: which caller passes -16 to the lazy getter first, and why
-that init did not run before the first hot read in our boot.
+**The shader-cache crash is downstream of an init-stage FAILURE, not a
+missing init.** Session 21 mapped the per-thread allocator lifecycle
+completely: the TCB-16 object is created by init A (guest 0x729b60,
+called from main's early init at 0x30cc81), bound per worker by attach B
+(0x729c80, the task-pool trampolines), and cleared by detach C /
+set_tls(NULL) (0x72c500). An INT3 trace of the setter proved init A DID
+run and stored the object (record=0xf0b6c0 on the main TCB) — and the
+slot's zeroing was the ENGINE SHUTDOWN (0x729cf0, its second clearer at
+0x729da9) running from main's ERROR/CLEANUP path (0x30cb49, after
+task_pool_shutdown). That cleanup runs because init stage 2 (0x30ccd0)
+returns 0: its single gate (0x4ea670) drain-polls a workload and
+requires [state+0x8368] != 0 and the workload's status == 4. The
+workload IS created and recorded (probe: record=0x11f877ec0, correct
+state) and its work runs (fios2 opens all_shaders.xpps) — but the gate
+reads [state+0x8368] == 0 afterward. The zeroing of that field between
+the record and the gate read is the ONE unpinned link (next: probe the
+gate read at 0x4ea6d5 + the recorder tail at 0x4efbe7-0x4efc24 + the
+workload completion path; suspect the sync-completion race or the
+follow-up type-0x1c workload consuming the result).
 
-Also landed: crash-diag stack-slot labels (module+off) and
-bias-corrected guest addresses in every crash print — the raw OS rip is
-the HOST address (guest + 0x10000 load bias) and reading it as a guest
-vaddr cost half the session through a misaligned wrong-function decode.
-Both toolchains green; 279 tests unchanged.
+Also fixed (permanent, landed): the crash filter's TP-heal restored the
+BOOT TCB on every thread — workers resumed guest code on the main
+thread's TLS (both crash variants: the NULL-slot read and the
+string-free/heap-validator cascade), and SetThreadPointer(g_tlsTcb)
+poisoned the worker's remembered TCB. Now heals per-thread
+(host::HealThreadPointer, tests host_tp_heal_restores_each_threads_own_
+tcb); a thread with no recorded TCB is never healed. Crash reports now
+carry tid + the four TLS slot values.
 
 Remaining surface: the shader-cache crash, the KCAP `.xpps` shader
 container + the present/flip path (first pixels), GNM submit +
@@ -66,25 +76,40 @@ sscanf/Json2.
 
 ## Next Actions (in order)
 
-1. THE TLS -16 INIT FLOW: find which caller passes -16 to the lazy
-   getter (guest 0x69d390, 374 callers) and why that init did not run
-   before the hot reader (guest 0x84e0c0). Candidates: (a) an
-   early-CRT init gated behind a wrong-returning stub (the Fios2
-   callback class), (b) an init-order issue where our TLS template's
-   layout makes the game see 0 where its writer wrote elsewhere, (c) a
-   per-thread init our spawn wrapper must trigger. Method: decode the
-   -16 getter call sites (rbx/offset source), trace their caller chain,
-   and probe the getter's entry per offset.
-2. The KCAP `.xpps` shader-cache container (docs/formats.md sketch) +
-   the present/flip path — first pixels via VideoOut present + a
-   Vulkan clear/blit, or the ffmpeg splash (splash_america.bsf).
-3. GNM submit path when the game submits (queue setup is stubbed;
-   submit imports trap loudly if called).
-4. Fios2 remainder (PSARC archive layer, DH/Stat) + unverified shapes
-   (Rtc, SystemServiceGetStatus, dialogs) + sscanf/Json2 as the game
-   demands them.
+1. THE WORKLOAD-RESULT ZEROING: probe the gate read (guest 0x4ea6d5:
+   log r14 + [r14+0x8368]) and the recorder tail (0x4efbe7-0x4efc24:
+   the dec-ref/free path and the follow-up type-0x1c submit via
+   0x387f00) and the workload completion handler — pin WHO zeroes
+   [state+0x8368] between the record and the gate read. Suspects: the
+   sync-completion race (ADR-014/016 callbacks firing before the
+   submitter finishes), the follow-up workload consuming the result,
+   or the workload's failure path clearing it. Then fix per ADR-006.
+2. With stage 2 green, the boot advances into the shader-cache parse
+   (all_shaders.xpps = KCAP) — the container decode + the present/flip
+   path (first pixels).
+3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
+   + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
+   demanded. Also the Fios2 long-truncation bug (32-bit ftell/seek).
 
 ## Recent Log
+- **2026-11-29 (session 21 — the NULL-slot crash is a SHUTDOWN; the
+  real failure is one gate):** The −16 object's full lifecycle was
+  mapped (init A / attach B / detach C / set_tls at guest 0x72c500;
+  the −32 getter at 0x69d390 is a sibling lazy init; the offset table
+  at 0xe97250..0xe97270 = −32/−16/−24/−48; 1252 accessor sites for
+  −16, 1215 for −32). A transient INT3 trace of the setter (log every
+  bind/clear with object + fsbase + caller) overturned session 20's
+  hypothesis set: init A DID run and store the object; the slot was
+  ZEROED by the engine-shutdown clearer from main's cleanup path —
+  which runs because init stage 2's gate (0x4ea670) failed its
+  workload check ([state+0x8368]==0 at the gate read despite a
+  successful record — the zeroing is the one unpinned link). The
+  session also fixed the crash filter's TP-heal (wrong-TCB class,
+  e31cd16/a689a07: HealThreadPointer + per-thread heal + tid/TLS-slot
+  instrumentation; 280 tests, both toolchains green). Instrument
+  lesson: an INT3 delivered to a vectored handler may report Rip AT
+  the breakpoint byte, not after it (skill §7.4) — accepting both
+  forms took the probe from "never fires" to decisive.
 - **2026-11-29 (session 20 — shader-cache crash decoded to the TLS
   init flow):** The hunt corrected its own footing early: the crash
   rip printed by the diag is the OS-raw HOST address (guest vaddr +
