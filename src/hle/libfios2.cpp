@@ -39,6 +39,7 @@ int32_t FL_SYSV_ABI SceFiosFHOpenSync(const void* attr, Fios2Fh* outFh, const ch
 }
 
 int32_t FL_SYSV_ABI SceFiosFHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
+    FL_LOG("fios2: readSync fh=%u size=%d", (unsigned)fh, (int)size);
     return Fios2FHReadSync(attr, fh, buf, size);
 }
 
@@ -64,6 +65,8 @@ int32_t FL_SYSV_ABI SceFiosFHClose(const void* attr, Fios2Fh fh) {
 
 Fios2Op FL_SYSV_ABI SceFiosFHPread(const void* attr, Fios2Fh fh, void* buf,
                                    int32_t size, int64_t offset) {
+    FL_LOG("fios2: pread fh=%u size=%d off=%lld", (unsigned)fh, (int)size,
+           (long long)offset);
     return Fios2SubmitPread(attr, fh, buf, size, offset);
 }
 
