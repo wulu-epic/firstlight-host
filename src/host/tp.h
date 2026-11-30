@@ -32,6 +32,13 @@ void* GetThreadPointer();
 // when no TCB was ever set on this thread.
 bool EnsureThreadPointer();
 
+// Restores THIS thread's recorded guest TCB after the async FS-base
+// clobber and returns it. nullptr when this thread never recorded one —
+// callers must then NOT substitute another thread's TCB: applying the
+// wrong TCB makes guest TLS reads land in another thread's data (the
+// crash filter's heal learned this the hard way).
+void* HealThreadPointer();
+
 // Test hook: destroys the FS base WITHOUT clearing the remembered TCB,
 // simulating the Windows async clobber deterministically.
 void ClobberThreadPointerForTest();

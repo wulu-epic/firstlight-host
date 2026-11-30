@@ -7,6 +7,7 @@
 #include "test_harness.h"
 
 #include <cstdio>
+#include <thread>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -91,4 +92,29 @@ TEST(host_tp_ensure_recovers_the_recorded_tcb) {
     CHECK(fl::host::EnsureThreadPointer());
     fl::host::ClobberThreadPointerForTest();
     fl::loader::FreeThreadTls(&tls);
+}
+
+TEST(host_tp_heal_restores_each_threads_own_tcb) {
+    // The crash filter's heal must restore the FAULTING thread's own TCB.
+    // Applying the boot TCB to every thread (the pre-fix behavior) made
+    // worker threads read the main thread's TLS slots — the shader-cache
+    // NULL-slot crash class. Pin the per-thread contract: each thread
+    // heals to its OWN recorded TCB, and a thread that never recorded one
+    // heals to nothing (callers must not substitute another thread's).
+    if (!fl::host::SupportsThreadPointer()) return;  // ADR-003 capability
+    auto worker = [](void* tcb) {
+        CHECK(fl::host::SetThreadPointer(tcb));
+        fl::host::ClobberThreadPointerForTest();
+        CHECK(fl::host::GetThreadPointer() == nullptr);
+        CHECK(fl::host::HealThreadPointer() == tcb);
+        CHECK(fl::host::GetThreadPointer() == tcb);
+    };
+    unsigned char sa[64];
+    unsigned char sb[64];
+    std::thread a([&] { worker(sa + 8); });
+    std::thread b([&] { worker(sb + 40); });
+    a.join();
+    b.join();
+    std::thread c([] { CHECK(fl::host::HealThreadPointer() == nullptr); });
+    c.join();
 }

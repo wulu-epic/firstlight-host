@@ -119,6 +119,12 @@ bool EnsureThreadPointer() {
     return SetThreadPointerImpl(g_recordedTcb);
 }
 
+void* HealThreadPointer() {
+    if (g_recordedTcb == nullptr) return nullptr;
+    if (!SetThreadPointerImpl(g_recordedTcb)) return nullptr;
+    return g_recordedTcb;
+}
+
 void ClobberThreadPointerForTest() { SetThreadPointerImpl(nullptr); }
 
 }  // namespace fl::host
