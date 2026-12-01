@@ -61,6 +61,7 @@
 #include "hle/libaudio_out.h"
 #include "hle/libnet.h"
 #include "hle/libgnm_draw.h"
+#include "hle/libgnm_queue.h"
 #include "hle/libgnm_submit.h"
 #include "nids/worklist.h"
 
@@ -98,6 +99,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibaudioOut(reg);
     fl::hle::InstallLibnet(reg);
     fl::hle::InstallLibgnmDraw(reg);
+    fl::hle::InstallLibgnmQueue(reg);
     fl::hle::InstallLibgnmSubmit(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);
@@ -228,7 +230,14 @@ int main(int argc, char** argv) {
     }
     fl::loader::SetTlsTemplate(templateBytes, tlsMem, tlsAlign);
     g_tlsTcb = reinterpret_cast<uint64_t>(tls.tcbHost);
+    // Guest stack args sit 3 qwords above the stub's return slot through
+    // the tp_shim trampoline (E68); tests call stubs directly (base 1).
+    fl::sysv::SetGuestStackArgBase(3);
     fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb, kLoadBias);  // after the TCB exists
+    // The GNM queue-kick fence executor reads the engine's queue writer
+    // from its static object (probe-pinned, libgnm_queue.h E66).
+    fl::hle::SetGnmQueueWriterRuntime(
+        kLoadBias + fl::hle::kGnmQueueObjectGuestVa + 0x10);
     // ADR-014 revision: fios2 completions are delivered on the runtime
     // worker thread (the real-hardware async contract).
     fl::hle::Fios2CompletionStartWorker();
