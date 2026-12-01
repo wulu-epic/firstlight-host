@@ -2,13 +2,14 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-01 (session 30 - E55-E61: the pool_alloc(-1)
-  cascade root-caused END TO END (six call-site-pinned stub contracts),
-  the ADR-017 PresentFrame seam + GNM submit-and-flip wired, and the
-  boot now RUNS THE ENGINE'S FRAME LOOP ISSUING REAL DRAW CALLS
-  (sceGnmSetVsShader / SetPsShader350 / DrawIndexAuto x8). Open gate:
-  the post-draw spin - the submit-and-flip has not fired yet; three
-  loop stubs still trap (see the standing block). Tests 330/329 green)
+- **Last updated:** 2026-12-01 (session 31 - **FIRST PIXELS ACHIEVED**: the
+  post-draw spin root-caused (PM4 fence packets need a GPU to execute
+  them; the frame loop waits on the counters they write), an instant-GPU
+  fence executor landed in the `sceGnmDingDong` kick (E66/E67), the
+  tp_shim stack-arg ABI gap fixed (E68), and the boot pipeline now runs
+  the engine's frame loop THROUGH to `sceGnmSubmitAndFlipCommandBuffers`
+  and presents a 1920x1080 frame in the window (`present frame #1`).
+  Tests 335 green, both toolchains)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -73,14 +74,16 @@ cascade that owned sessions 28e-30 is fully root-caused and closed:
   ABI pinned at guest 0x13fcdd..0x13fd08) presenting registered buffers
   through the ADR-017 seam.
 
-**Current gate (INVESTIGATION 4 - the post-draw spin):** the frame loop
-draws (SetVsShader / SetPsShader350 / DrawIndexAuto x8, cmdBuffer
-cursors advancing correctly) but `sceGnmSubmitAndFlipCommandBuffers`
-never fires - the loop spins in pure guest code after the draws.  Three
-loop stubs still return trap garbage: `sceUserServiceGetEvent`
-(yH17Q6NWtVg), `sceSystemServiceGetStatus` (rPo6tV8D9bM),
-`sceGnmDingDong` (bX5IbRvECXk, args 0,4,0x44,1,1,0x50).  The standing
-block below carries the hypothesis table and evidence ledger.
+**Current gate (INVESTIGATION 5 - frame-loop steady state): the pixels
+land but the loop is early-stage.** First pixels confirmed (present
+frame #1 1920x1080, submit-and-flip buf=0 mode=1). Observed cadence:
+2 kicks / 8 fences / 1 flip per ~60s run - the engine paces itself on
+its rdtsc spin-waits and is still doing boot-time work between frames
+(new trap surface appearing, e.g. `sceGnmUpdateVsShader` V31V01UiScY).
+Open leads: the flip cadence (why flips lag kicks), the remaining
+frame-loop traps (Update* shader family), and the real GNM 350
+register-state blob (the placeholder NOPs mean the presented frame is
+clear/black rather than rendered content).
 
 Remaining surface after that: the real GNM 350 register-state blob and
 cmdproc (Phase 3 proper, behind the same ADR-017 seam),
@@ -89,6 +92,29 @@ layer (the ADR-015 mount stubs say 'psarc contents NOT yet exposed'),
 and sscanf/Json2 as the engine demands.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
+
+**INVESTIGATION 5 (session 31, opened after first pixels): the
+frame-loop steady state.** The pipeline works end to end (draws ->
+fences -> kick -> flip -> present); the open questions are cadence and
+content: (H1) flips lag kicks because the engine waits for a flip-done
+event our video-out layer never signals (the `sceGnmInsertWaitFlipDone`
+/ `sceGnmRequestFlipAndSubmitDone` NIDs are imported and still trap);
+(H2) the remaining Update* shader traps return garbage that the engine
+recovers from but slows; (H3) the placeholder 350 blob means the frame
+is clear content - real pixels need the Phase 3 register state.  No
+probe evidence yet; start with the trap census of a long run.
+
+## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
+
+**Status: RESOLVED (E66-E68; commits below).** The engine's frame loop
+was waiting on GPU queue-progress counters that only the GPU command
+processor advances by executing PM4 FENCE packets (0xC0054902: write
+value to counter address).  With no GPU the counters never advanced
+and the spin-wait at guest 0x18de50 looped forever.  Fix: an
+instant-GPU fence executor in the `sceGnmDingDong` kick (libgnm_queue,
+TDD, 5 tests) + the tp_shim stack-arg ABI fix (E68) so the
+submit-and-flip parsed its arguments.  The submit fired and the window
+presented frame #1 (1920x1080).
 
 **INVESTIGATION 4 (session 30, opened 2026-12-01): the post-draw spin -
 the frame loop draws but never submits.** Boot log (boot_30s.log,
@@ -314,20 +340,16 @@ moot for this gate.
 
 ## Next Actions (in order)
 
-1. **INVESTIGATION 4 - the post-draw spin (see the standing block).**
-   Cheapest first: a transient timeout stack dump of the spinning guest
-   (reuse the crash_diag walker; revert before commit).  Then pin + TDD
-   the three loop stubs: `sceUserServiceGetEvent` (yH17Q6NWtVg),
-   `sceSystemServiceGetStatus` (rPo6tV8D9bM), `sceGnmDingDong`
-   (bX5IbRvECXk).  When the submit-and-flip fires, THE WINDOW SHOWS THE
-   FIRST FRAME (the E61 machinery is wired and unit-tested) = the
-   mission's first pixels.
-2. After pixels: flush the frame loop into steady state (flip status /
-   vsync pacing), then the splash pipeline (libSceVideodec over
-   hash-pinned ffmpeg - needs the vendoring decision record).
+1. **INVESTIGATION 5 - the frame-loop steady state (standing block).**
+   A long-run trap census first, then pin + TDD the flip-done family
+   (`sceGnmRequestFlipAndSubmitDone` 7f38bf580ecee680,
+   `sceGnmInsertWaitFlipDone` f138518a1ccba5d6) if flips lag kicks.
+2. The splash pipeline: libSceVideodec over hash-pinned ffmpeg (the
+   vendoring decision record is a user decision - LGPL vs GPL build).
 3. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
    behind the ADR-017 seam (replace the PM4 NOP placeholder in
-   libgnm_draw), GCN -> SPIR-V per the game's shader set.
+   libgnm_draw), GCN -> SPIR-V per the game's shader set.  This is
+   what turns the clear/black first frame into rendered content.
 4. Fios2 remainder: PSARC archive layer (the ADR-015 mount stubs must
    grow real contents - 'psarc contents NOT yet exposed'), DH/Stat,
    sscanf/Json2 as the engine demands.
@@ -597,6 +619,50 @@ window shows the first frame = the mission's first pixels.
 
 Tests: 330 clang / 329 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58),
 492593a (docs), 408915e (E59), ee37008 (E60), + E61.
+
+## Session 31 (2026-12-01) - E66-E68: the post-draw spin root-caused; FIRST PIXELS
+
+### E66 (transient probes, reverted) - the fence/wait anatomy
+
+The watchdog caught the spin at guest 0x60bbd2 (an `rdtsc` spin-wait);
+stack-slot anchors traced the wait to fn 0x18de50 (`table[obj+0x1b8c]
+>= [obj+0x1b88]`, table pointer at global 0xF2E0B0).  INT3 probes at
+the fence-emit (0x71f110) and the wait captured the choreography: the
+engine emits PM4 FENCE packets through its queue writer (static queue
+object guest 0x7F9A3A0, writer at +0x10 {begin@+0, end@+8,
+cursor@+0x10}, ring [0x14be84000, 0x14bec4000)) and kicks via
+`sceGnmDingDong` (the commit fn 0x18db00 tail-jumps through the 0x71d670
+trampoline to the thunk at 0x18dd0e).  The fence's counter address and
+value are in the packet; the GPU CP executes it - no GPU, no advance,
+the wait spins.  All four emits' (addr, value) pairs matched the waits.
+
+### E67 (live ring dump) - the PM4 fence packet layout, byte-exact
+
+d0=0xC0054902 (EVENT_WRITE-style), d1=flags (0x500/0x600 selector |
+6-bit type - live: 0x62f), d2=control, d3:d4=counter address,
+d5:d6=u64 value (d6 = value>>32 = 0 for the observed small values).
+Sibling WAIT_REG_MEM packets (0xC0053C00, same counter) pass once the
+writes run in stream order.  FIRST-IMPLEMENTATION BUG (caught by the
+hexdump after "0 fences executed"): I validated the 0x500/0x600
+selector at d6 (the value high dword = 0) instead of d1 - and the
+fixture tests modeled the wrong layout, so they passed while every
+real fence was rejected.  Lesson (skill 7.4 probe-coverage family):
+a test fixture built from a decoded model proves the model only when
+the model is byte-verified against the live artifact.
+
+### E68 (observed + fixed) - guest stack args through the tp_shim
+
+`submitAndFlip` parsed buf=0x20000030 (the TCB!) as the buffer index:
+the tp_shim trampoline (`push rax; rdfsbase rax; xchg [rsp],rax; call
+target`) adds two 8-byte slots, so guest stack args sit at [RetSlot
++8*(3+n)] while the compiler's SysV reads look at +8*(1+n) - it read
+the trampoline's fsbase slot.  Fix: `GuestStackArg()` + base in
+src/base/sysv.h (SysV direct=1, Win64/MSVC direct=5 - the MSVC test
+run caught that variance - flboot sets 3).  After the fix:
+`submitAndFlip cbs=4 handle=1 buf=0 mode=1` and the window presented
+`present frame #1 1920x1080`.  **MILESTONE: FIRST PIXELS - the boot
+pipeline runs end to end from the game's own entry point to a
+presented frame.**  Tests 335 (clang+MSVC green).
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
