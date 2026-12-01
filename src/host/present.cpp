@@ -96,7 +96,11 @@ void EnsureUiThread() {
 
 void PresentFrame(const void* bgraPixels, int width, int height) {
     if (bgraPixels == nullptr || width <= 0 || height <= 0) return;
-    ++g_presented;
+    const unsigned n = ++g_presented;
+    if (n <= 3 || n % 30 == 0) {  // first-pixels telemetry (bounded)
+        FL_LOG("fl: present frame #%u %dx%d%s", n, width, height,
+               g_headless.load() ? " (headless)" : "");
+    }
     if (g_headless.load()) return;
     EnsureUiThread();
     {

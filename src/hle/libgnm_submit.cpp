@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "../base/log.h"
+#include "../base/sysv.h"
 #include "../host/present.h"
 #include "nids/nid_derive.h"
 #include "video_out_state.h"
@@ -16,13 +17,21 @@ unsigned SubmitFlipCount() { return g_flipCount.load(); }
 
 uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
     int32_t count, int64_t cbPtrs, int64_t cbSizes, int32_t w0, int32_t w1,
-    int32_t videoHandle, int32_t bufferIndex, int32_t flipMode,
-    int64_t flipArg) {
+    int32_t videoHandle, int32_t /*bufferIndex*/, int32_t /*flipMode*/,
+    int64_t /*flipArg*/) {
     (void)cbPtrs;
     (void)cbSizes;
     (void)w0;
     (void)w1;
-    (void)flipMode;
+    // E68: stack args via the tp_shim-aware helper - the compiler's own
+    // reads land on the trampoline's fsbase slot at runtime.
+    const void* retSlot = FL_RET_SLOT();
+    const auto bufferIndex = static_cast<int32_t>(
+        fl::sysv::GuestStackArg(retSlot, 0));
+    const auto flipMode = static_cast<int32_t>(
+        fl::sysv::GuestStackArg(retSlot, 1));
+    const auto flipArg = static_cast<int64_t>(
+        fl::sysv::GuestStackArg(retSlot, 2));
     (void)flipArg;
     FL_LOG("fl: submitAndFlip cbs=%lld handle=%lld buf=%lld mode=%lld -> 0",
            static_cast<long long>(count), static_cast<long long>(videoHandle),
