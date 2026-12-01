@@ -18,8 +18,8 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 | Area | Status |
 |---|---|
 | PKG/PFS/SELF extraction stack | ✅ Done (EKPFS/PFS XTS/PFSC verified, `flpkg`) |
-| Loader / stub runtime | ✅ Done (native entry, TLS, TP shim, crash forensics) |
-| Orbis system libraries (HLE) | ✅ Phase 2 done (boot parks healthy; 510-NID worklist) |
+| Loader / stub runtime | ✅ Done (native entry, TLS, TP shim, crash forensics, guest heap) |
+| Orbis system libraries (HLE) | ✅ Phase 2 done (native boot runs into the engine workload; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | GNM -> Vulkan renderer | 📋 Phase 3 (next: first pixels) |
 | GCN -> SPIR-V shaders | 📋 Phase 3 |

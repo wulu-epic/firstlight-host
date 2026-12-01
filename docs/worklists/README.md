@@ -15,8 +15,9 @@ may be empty for NIDs it does not cover.
 HLE stub; `hits` tells us which functions the game actually calls (sort by
 it). Unresolved imports are recorded at runtime too (`Worklist::WriteJson`) -
 merge runtime findings in as they appear. (Status: Phase 2 is complete -
-the boot parks healthy; a small triage-unregistered remainder is listed
-in `PROGRESS.md`, kept unregistered deliberately per ADR-006.)
+the native boot runs into the engine workload; a small
+triage-unregistered remainder is listed in `PROGRESS.md`, kept
+unregistered deliberately per ADR-006.)
 
 Worklists contain byte offsets and hashes only - no game data - so they are
 committed to the repo (unlike anything in `dump/`).

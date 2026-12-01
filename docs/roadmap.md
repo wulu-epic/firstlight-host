@@ -15,17 +15,15 @@ libkernel (threads, events, memory, TLS, time), filesystem + PFS package
 mounting + Fios2 layered mount, video out, pad, libc surface. Driven by
 the real import worklist (510 unique NIDs; 483 named). Status: the boot
 runs through CRT, heap, threads, Fios2, the full VideoOut surface, the
-shader-cache workload (the 8 KCAP preads of all_shaders.xpps), the
-engine's container-creation phase, and PARKS HEALTHY (EXIT=124, zero
-guest crashes, zero trap aborts - sessions 22-26: the fios2 ABI re-pins,
-the mspace heap-integrity fix, and the ADR-014 revision to async
-completion delivery). Session 28 decoded the remaining boot gate to
-mechanism: the state-9 streaming loader waits on 6 sub-work reads, and
-the last one's completion callback wedges inside OUR mutex HLE (the
-engine's fios2 lock dance diverges from HostMutex) - fix that plus the
-callback-handle ABI bug and the shader stage completes. The splash
-goal sits in Phase 3: it needs libSceVideodec over ffmpeg + a real
-present path.
+shader-cache workload, the state-9 gate (28b: completion delivery is
+worker-thread-only; the callback's arg2 carries the op HANDLE), and the
+container gate (28c-28d: the "missing" resource key was a v1.04
+shader-cache chunk our dump arrangement never served, and our
+guest-heap free list leaked each allocation's own block - both fixed,
+`6ae8273`/`d799bc2`/`ad505cd`). The boot now loads further assets and
+drives GNM submits; the current gate (task 29) is a NULL-object deref in
+the workload item path. The splash goal sits in Phase 3: it needs
+libSceVideodec over ffmpeg + the GDI present path (ADR-017).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

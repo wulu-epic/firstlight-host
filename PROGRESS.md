@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-11-29 (session 21 - the NULL-slot crash decoded to a SHUTDOWN: the real failure is the init-stage-2 workload gate)
+- **Last updated:** 2026-12-01 (session 28d - container gate root-caused and CLOSED: a cache version mismatch + our guest-heap free-list leak; the boot now runs into the engine workload)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -39,32 +39,29 @@ Legend: ✅ done - 🚧 in progress - ⛔ blocked (needs user input) - 📋 plan
 
 ## Current Phase
 
-**The boot side is nearly closed (sessions 22-27).** The shader-cache
-workload chain runs end to end: the fios2 callback's 4th argument and
-the attr-less FH-first seek family (`13b5ee6`), the sceFiosFHPread
-positional read (`2d97e46`), the guest-heap integrity fix (`ffbaef5`),
-the resource-registry miss decoded (sessions 24-25), and the ADR-014
-revision to deferred fios2 completion delivery (`941e62e` - the
-synchronous completion collapsed the engine's workload chain into one
-submit and skipped the container-creation phase). The boot parks
-HEALTHY (EXIT=124, zero guest crashes, zero trap aborts).
+**The boot-side gate chain is closed (sessions 22-28d).** The shader-cache
+workload runs end to end (fios2 callback ABI + FH-first seek family,
+`sceFiosFHPread` positional read, deferred-completion delivery, ADR-014
+revision); the state-9 gate closed (28b: delivery is worker-thread-only,
+callback arg2 carries the op HANDLE); the container gate closed
+(28c-28d: the "missing" registry key `0x68a09bd572ba7bab` was a v1.04
+shader-cache chunk our dump arrangement never served - E29 - and our
+guest-heap free list leaked every allocation's own block until a
+264-byte alloc returned NULL - E31, `ad505cd`). The engine now loads
+further assets (`lang_english_text.xpps`), drives GNM submits, and hits
+the current gate (E32): a memset through a NULL object in the workload
+item path.
 
-**The state-9 gate is CLOSED (session 28b):** the wedge was our own
-deferred-completion delivery running callbacks inline inside fios2
-stubs - the engine's non-nestable lock dance (`Lock; inc` / `dec; if 0:
-Unlock`) then left the host mutex held forever (E13). Delivery is now
-worker-thread-only, and the callback's arg2 carries the real op HANDLE
-(ADR-016 revision). The boot advances past state 9 into the container
-phase, whose first real step hits a registry miss: the dispatcher
-(`0x4eb2a0`) queried with key `0x68a09bd572ba7bab` (never registered)
-returns NULL and the caller derefs `[r12+0x98]` (E14 - the next gate,
-task 29).
+**Current gate (task 29, session 28e):** decode the memset-through-NULL
+caller chain in the workload item path (anchored in E32). Prime suspect:
+`NwOHMRM2Ppw` = `sceFiosFileExistsSync` is still an unimplemented trap
+returning garbage - implement it TDD, call-site pinned first.
 
-Remaining surface after that: the KCAP `.xpps` shader container + the
-present/flip path (first pixels, ~2 focused sessions), GNM submit +
-cmdproc (Phase 3), the Fios2 remainder (PSARC archive layer, DH/Stat),
-and the unverified shapes (Rtc, SystemServiceGetStatus, dialogs) +
-sscanf/Json2.
+Remaining surface after that: the present/flip path (first pixels via
+libSceVideodec over ffmpeg + the GDI `PresentFrame` seam, ADR-017,
+~3-5 sessions), GNM submit + cmdproc (Phase 3), the Fios2 remainder
+(PSARC archive layer, DH/Stat), and the unverified shapes (Rtc,
+SystemServiceGetStatus, dialogs) + sscanf/Json2.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
@@ -340,6 +337,42 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
+  a data-arrangement bug in our dump handling + a real free-list bug in
+  our guest heap):** (1) E29: the "missing" registry key
+  `0x68a09bd572ba7bab` is a chunk record of the **v1.04**
+  `all_shaders.xpps` (675,448 B / 114 chunks, record at 0x33308) - the
+  dump's update tree was never extracted (session 15 pulled 5 entries),
+  so `--game-root update;base` served the v1.00 base cache to the v1.04
+  eboot. E21's "never constructed" was correct probing of the wrong
+  file; the whole constructor chase (E15-E28) was an artifact. Update
+  tree extracted (244 files, 4.24 GB). (2) E31: the follow-on crash was
+  OUR guest-heap free list - `Mspace::UnlinkFree` never cleared
+  `freeList_` for the head block, so every allocation left its own live
+  block free-listed until small allocs returned NULL (`ad505cd`,
+  regression test). Tooling: `fl::pfs::OpenGameTree` + flpkg
+  ls/extract now work on bare PFSC without 5 GB of scratch (`d799bc2`,
+  `6ae8273` - the friction that caused the partial extraction).
+  Observed-value failure logs on the allocation stubs (`9b1e235`).
+  E32: the boot now runs into the workload sub-work (lang cache load +
+  GNM submits) and dies on a memset-through-NULL in the item path -
+  `NwOHMRM2Ppw` (`sceFiosFileExistsSync`, still a trap returning
+  garbage) is the prime suspect. Skill: -7.4 gained the
+  negative-evidence-inputs rule (verified improvement, revision log).
+  298 tests, both toolchains green.
+- **2026-11-30 (session 28c - the container-phase miss mapped to a
+  never-constructed table; ADR-017):** Wrote the splash present seam
+  decision (GDI first, Vulkan behind `PresentFrame`) under user
+  direction (ADR-017). Mapped the whole miss: the dispatcher is an
+  inline hash-walk over message-group handler tables (E16), the crash
+  caller `0x4eaab0` is a 3-lookup provider resolver (E24), keys are
+  hash101 FX names (djb2 x101, case-folded - `clear`/`copy_texture_ramp`
+  verified), the KCAP TOC declares 103 chunks of which 67 are the
+  registered kind-12 tables (E25), and live probes showed the missing
+  key NEVER registers through any path (E21-E26) - concluding "the
+  table is never constructed" (correct probes, wrong file - see 28d).
+  Two own-instrument errors logged honestly (stack-slot
+  mis-anchoring; a mid-instruction decode start).
 - **2026-11-30 (session 28b - the state-9 wedge FIXED; the boot enters
   the container phase):** Root cause (E13): our deferred completion
   delivered callbacks INLINE inside fios2 stubs, and the engine's
