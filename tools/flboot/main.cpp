@@ -58,6 +58,7 @@
 #include "nids/nid_derive.h"
 #include "nids/trap_map.h"
 #include "hle/libnetctl.h"
+#include "hle/libaudio_out.h"
 #include "nids/worklist.h"
 
 namespace {
@@ -89,6 +90,9 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibcTimeMath(reg);
     fl::hle::InstallLibnetctl(reg);
     fl::hle::InstallServiceErrorStubs(reg);
+    // After the generated error stubs: these override the generic error
+    // returns with call-site-pinned contracts (E54/E57).
+    fl::hle::InstallLibaudioOut(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);
     fl::hle::InstallVideoOut(reg);
