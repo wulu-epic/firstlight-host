@@ -165,8 +165,8 @@ int CmdPfs(int argc, char** argv) {
     if (argc < 3) {
         std::printf("usage: flpkg pfs probe <pkg>\n"
                     "       flpkg pfs decrypt <pkg> <out> [--new-crypt]\n"
-                    "       flpkg pfs extract <image.dec> <outDir> [--file <path>]\n"
-                    "       flpkg pfs ls <image.dec> [path]\n");
+                    "       flpkg pfs extract <image> <outDir> [--file <path>]\n"
+                    "       flpkg pfs ls <image> [path]\n");
         return 2;
     }
     const std::string mode = argv[1];

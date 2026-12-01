@@ -7,7 +7,7 @@
 
 #include "base/log.h"
 #include "pkg/blob_source.h"
-#include "pfs/pfsc_reader.h"
+#include "pfs/game_tree.h"
 #include "pfs/pfs_volume.h"
 #include "pfs/pfs_walk.h"
 
@@ -31,6 +31,7 @@ std::string MagicHex(const fl::pfs::PfsVolume& vol, uint64_t ino) {
 
 // Chain (docs/formats.md, VERIFIED): decrypted outer PFS image ->
 // uroot/pfs_image.dat (PFSC v2) -> inner PFS -> game tree under "uroot".
+// OpenGameTree also accepts a bare PFSC (pfs_image.dat).
 int ListChain(const std::string& imagePath, const std::string& subPath) {
     std::string err;
     std::shared_ptr<FileBlobSource> img = FileBlobSource::Open(imagePath, &err);
@@ -38,34 +39,9 @@ int ListChain(const std::string& imagePath, const std::string& subPath) {
         FL_LOG("open failed: %s", err.c_str());
         return 1;
     }
-    auto outer = fl::pfs::PfsVolume::Open(img, &err);
-    if (!outer) {
-        FL_LOG("outer PFS open failed: %s", err.c_str());
-        return 1;
-    }
-    std::shared_ptr<fl::pkg::BlobSource> pfscFile;
-    uint64_t pfscIno = 0;
-    if (!outer->Lookup("uroot/pfs_image.dat", &pfscIno, &err)) {
-        FL_LOG("pfs_image.dat not found: %s", err.c_str());
-        return 1;
-    }
-    if (!outer->OpenFileSource(pfscIno, &pfscFile, &err)) {
-        FL_LOG("pfs_image.dat source failed: %s", err.c_str());
-        return 1;
-    }
-    auto pfsc = fl::pfs::PfscReader::Open(pfscFile, &err);
-    if (!pfsc) {
-        FL_LOG("PFSC open failed: %s", err.c_str());
-        return 1;
-    }
-    FL_LOG("PFSC: block=0x%llx chunks=%llu uncompressed=%llu",
-           static_cast<unsigned long long>(pfsc->blockSize()),
-           static_cast<unsigned long long>(pfsc->chunkCount()),
-           static_cast<unsigned long long>(pfsc->Size()));
-    auto inner = fl::pfs::PfsVolume::Open(
-        std::shared_ptr<fl::pkg::BlobSource>(pfsc.release()), &err);
+    auto inner = fl::pfs::OpenGameTree(img, &err);
     if (!inner) {
-        FL_LOG("inner PFS open failed: %s", err.c_str());
+        FL_LOG("game tree open failed: %s", err.c_str());
         return 1;
     }
 
@@ -99,9 +75,10 @@ int ListChain(const std::string& imagePath, const std::string& subPath) {
 
 int CmdLs(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: flpkg pfs ls <image.dec> [path]\n"
-                    "  <image.dec>  decrypted outer PFS image (flpkg pfs decrypt)\n"
-                    "  [path]       tree-relative subdirectory to list\n");
+        std::printf("usage: flpkg pfs ls <image> [path]\n"
+                    "  <image>  decrypted outer PFS image (flpkg pfs decrypt)\n"
+                    "           or a bare PFSC container (pfs_image.dat)\n"
+                    "  [path]   tree-relative subdirectory to list\n");
         return 2;
     }
     return ListChain(argv[1], argc >= 3 ? argv[2] : "");

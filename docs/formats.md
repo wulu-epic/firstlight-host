@@ -138,10 +138,22 @@ Update pkg: 64,784 chunks x 64 KiB ~ 3.96 GiB uncompressed.
 
 ## eboot.bin (VERIFIED -> update pkg, 18,185,397 bytes)
 
-Tooling: `flpkg pfs extract <image.dec> <outDir> [--file <path>]` runs the
+Tooling: `flpkg pfs ls|extract <image> <outDir> [--file <path>]` runs the
 full chain (outer PFS ~ pfs_image.dat ~ PFSC ~ inner PFS ~ tree rooted at
-`uroot`). Verified byte-identical to the python reference (SHA-256
+`uroot`) and accepts EITHER input shape: a decrypted outer image or a
+bare PFSC (`pfs_image.dat`). `fl::pfs::OpenGameTree`
+(`src/pfs/game_tree.cpp`, magic-sniffed) opens the game tree without
+materializing an intermediate pfs_image.dat copy. Verified byte-identical
+to the python reference (SHA-256
 693dc18504f30ae106bcd33cbb0c1d29a3dbbdb330754ee9dc2194ca6b56e240).
+
+Layering rule (learned the hard way, E29): a layered `--game-root`
+(update over base) MUST serve the update's file for every path the
+update ships - a fallback to an older layer for an updated file is a
+silent version mismatch. The v1.04 eboot's container gate crashed on a
+resource key that exists only in the v1.04 all_shaders.xpps (675,448 B,
+114 chunks) while the v1.00 base copy (549,496 B, 103 chunks) was being
+served. Extract each update tree completely before layering.
 
 Fake-signed PS4 **SELF** (magic 0x1D3D154F); ELF at offset 0x160:
 x86-64 (EM_X86_64), e_type 0xFE10 (SCE executable), OS/ABI 9 (FreeBSD),
