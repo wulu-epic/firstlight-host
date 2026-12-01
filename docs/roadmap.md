@@ -29,6 +29,10 @@ present path.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
+Presenter path (ADR-017): the splash milestone presents through a
+`PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
+Phase 3 swaps the Vulkan swapchain behind the same seam.
+
 PM4 command processor (DCB/CCB/ACB + doorbell submit), render targets,
 descriptors, image metadata (HTILE/CMASK), flip/present. Shader translation
 for the programs the game actually submits (shadPS4-derived, GPL).

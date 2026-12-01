@@ -214,3 +214,27 @@ investigation: a completion delivered INLINE inside a stub re-enters
 the engine's non-nestable fios2 lock dance and wedges the host mutex
 (PROGRESS E12-E13) - delivery is therefore worker-thread-only, never
 inline (`fios2_stubs_never_deliver_completions_inline`).
+
+## ADR-017: PresentFrame seam - GDI first, Vulkan behind the same seam (2026-11-30)
+
+**Decision:** The splash milestone presents decoded video frames through
+a `PresentFrame(pixels, w, h)` seam whose first implementation is a GDI
+`StretchDIBits` blit into a Win32 window. Phase 3 swaps in a Vulkan
+swapchain presenter behind the SAME interface. (User decision
+2026-11-30: "start with gdi then go to vulkan".)
+
+**Rationale:** GNM -> Vulkan is settled (ADR-001) - GDI physically cannot
+render game frames, so Vulkan is coming regardless. The question was only
+which presenter serves the MILESTONE of first pixels (the game's splash
+video: ffmpeg H.264 decode of the .bsf + a window). GDI reaches it in
+1-2 days vs 1-2 weeks for a Vulkan swapchain, and ~80-90% of the splash
+work is permanent either way (the Win32 window, input, the ffmpeg decode
+pipeline, the frame queue - the game plays more videos and cutscenes
+later). Only the single blit function is throwaway.
+
+**Consequences:** The presenter interface is the only coupling point -
+decode and window code must not include GDI headers beyond the presenter
+implementation file. Phase 3 replaces that one file's guts with a Vulkan
+swapchain + a staging upload; no callers change. The seam also gives
+Phase 3 a reference renderer: a known-good GDI frame next to the Vulkan
+one catches swapchain color/stride bugs on day one.
