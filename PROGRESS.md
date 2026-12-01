@@ -351,7 +351,8 @@ exonerates the others.
   `freeList_` for the head block, so every allocation left its own live
   block free-listed until small allocs returned NULL (`ad505cd`,
   regression test). Tooling: `fl::pfs::OpenGameTree` + flpkg
-  ls/extract now work on bare PFSC without 5 GB of scratch (`d799bc2`,
+  ls/extract now work on bare PFSC without re-materializing the
+  2.55 GB PFSC first (`d799bc2`,
   `6ae8273` - the friction that caused the partial extraction).
   Observed-value failure logs on the allocation stubs (`9b1e235`).
   E32: the boot now runs into the workload sub-work (lang cache load +
