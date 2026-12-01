@@ -664,6 +664,20 @@ run caught that variance - flboot sets 3).  After the fix:
 pipeline runs end to end from the game's own entry point to a
 presented frame.**  Tests 335 (clang+MSVC green).
 
+### E69 (user-run finding) - the tp-heal loop guard
+
+An interactive run refaulted `mov rcx, fs:[0]` (guest 0x60ba57) ~49k
+times at one rip while the heal kept logging success: the wrfsbase-set
+FS.base was not sticking through the exception resume in that run
+(healthy runs heal ~13 times at scattered rips and proceed).  Fixed
+the WORSE half: the heal now (a) verifies the restore by reading the
+TP back, (b) bounds same-site heals to 8 and then emits one
+`[tp-heal STUCK]` report with the readback value before falling
+through to the normal fault report (no more spam/hang), and (c) logs
+heals rate-limited (first 5 + every 25th).  The readback value in the
+STUCK line is the discriminator for the next round (wrfsbase not
+taking vs exception-resume clobber).
+
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
   a data-arrangement bug in our dump handling + a real free-list bug in

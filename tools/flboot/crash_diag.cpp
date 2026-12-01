@@ -146,16 +146,48 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
             // crash class). No recorded TCB = a real fault; report it.
             void* healed = fl::host::HealThreadPointer();
             if (healed != nullptr) {
+                // LOOP GUARD + VERIFICATION: a wrfsbase-set FS.base can
+                // fail to survive the exception resume (observed: one
+                // run refaulted `mov rcx, fs:[0]` 49k times while the
+                // heal kept claiming success).  Verify the write took
+                // and bound same-site retries so a stuck heal reports
+                // once instead of spamming.
                 static unsigned long heals = 0;
                 heals += 1;
-                std::fprintf(stderr,
-                             "flboot: [tp-heal #%lu] fs access fault at rip=%016llx(g=0x%llx) "
-                             "access=%p; restored tcb=%p tid=%lu\n",
-                             heals, static_cast<unsigned long long>(c->Rip),
-                             static_cast<unsigned long long>(c->Rip - g_loadBias),
-                             accessAddr, healed,
-                             static_cast<unsigned long>(GetCurrentThreadId()));
-                return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+                static uint64_t lastRip = 0;
+                static unsigned sameSite = 0;
+                if (c->Rip == lastRip) {
+                    ++sameSite;
+                } else {
+                    lastRip = c->Rip;
+                    sameSite = 0;
+                }
+                const bool verified =
+                    fl::host::GetThreadPointer() == healed;
+                if (!verified || sameSite > 8) {
+                    std::fprintf(stderr,
+                                 "flboot: [tp-heal STUCK] rip=%016llx(g=0x%llx) "
+                                 "fs_readback=%p expected=%p sameSite=%u heals=%lu "
+                                 "- not retrying; report follows\n",
+                                 static_cast<unsigned long long>(c->Rip),
+                                 static_cast<unsigned long long>(c->Rip - g_loadBias),
+                                 fl::host::GetThreadPointer(), healed, sameSite,
+                                 heals);
+                    std::fflush(stderr);
+                    // fall through to the normal fault report
+                } else {
+                    if (heals <= 5 || heals % 25 == 0) {
+                        std::fprintf(stderr,
+                                     "flboot: [tp-heal #%lu] fs access fault at rip=%016llx(g=0x%llx) "
+                                     "access=%p; restored tcb=%p tid=%lu%s\n",
+                                     heals, static_cast<unsigned long long>(c->Rip),
+                                     static_cast<unsigned long long>(c->Rip - g_loadBias),
+                                     accessAddr, healed,
+                                     static_cast<unsigned long>(GetCurrentThreadId()),
+                                     heals == 5 ? " (further heals log every 25th)" : "");
+                    }
+                    return EXCEPTION_CONTINUE_EXECUTION;  // retry the instruction
+                }
             }
         }
     }
