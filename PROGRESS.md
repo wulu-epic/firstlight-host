@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-01 (session 28d - container gate root-caused and CLOSED: a cache version mismatch + our guest-heap free-list leak; the boot now runs into the engine workload)
+- **Last updated:** 2026-12-01 (session 28e - three workload-item gates closed (crash-filter guard, `Reallocalign` arg order, truthful `sceFiosFileExistsSync`); the boot now loads five lang/audio caches + `pulse.sprig`; open gate: registry-element format-desc zero, populator pinned to engine fn 0x3823b0)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every

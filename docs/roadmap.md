@@ -16,14 +16,16 @@ mounting + Fios2 layered mount, video out, pad, libc surface. Driven by
 the real import worklist (510 unique NIDs; 483 named). Status: the boot
 runs through CRT, heap, threads, Fios2, the full VideoOut surface, the
 shader-cache workload, the state-9 gate (28b: completion delivery is
-worker-thread-only; the callback's arg2 carries the op HANDLE), and the
-container gate (28c-28d: the "missing" resource key was a v1.04
-shader-cache chunk our dump arrangement never served, and our
-guest-heap free list leaked each allocation's own block - both fixed,
-`6ae8273`/`d799bc2`/`ad505cd`). The boot now loads further assets and
-drives GNM submits; the current gate (task 29) is a NULL-object deref in
-the workload item path. The splash goal sits in Phase 3: it needs
-libSceVideodec over ffmpeg + the GDI present path (ADR-017).
+worker-thread-only; the callback's arg2 carries the op HANDLE), the
+container gate (28c-28d: a v1.04 shader-cache chunk our dump
+arrangement never served + a guest-heap free-list leak, both fixed),
+and the workload-item gates (28e: a crash-filter recursion, a swapped
+`Reallocalign` ABI, and an always-true `sceFiosFileExistsSync` trap -
+all fixed; the boot now loads five lang/audio caches + `pulse.sprig`).
+The current gate (task 29) is a registry-element format-desc zero; its
+populator chain is pinned to engine fn 0x3823b0 (PROGRESS E46). The
+splash goal sits in Phase 3: it needs libSceVideodec over ffmpeg + the
+GDI present path (ADR-017).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

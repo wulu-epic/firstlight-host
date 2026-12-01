@@ -17,11 +17,11 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
 | `base` | logging (`FL_LOG`), `FL_SYSV_ABI` macro | - |
 | `crypto` | SHA-1/256, AES-XTS/CBC, RSA private (BCrypt); fake keysets (ADR-007) | - |
 | `pkg` | PKG container, EKPFS key recovery, blob sources | `crypto` |
-| `pfs` | PFS/PFSC volumes, extraction, inode/dirent decoding | `crypto` |
+| `pfs` | PFS/PFSC volumes, extraction, inode/dirent decoding, layered game tree (update over base) | `crypto` |
 | `elf` | SELF/ELF64 parsing: headers, segments, sections, entry, dynlib imports, NID derivation | - |
 | `mem` | address space: commit RWX pages, translate vaddr->host ptr; direct memory | - |
 | `nids` | import registry (module, lib, NID)->stub; trap map (ADR-006); guest-call TP shim (ADR-013); JSON worklist | `base`,`host` |
-| `host` | thread-pointer (fsbase) discipline: set/get, per-thread self-heal (ADR-013) | - |
+| `host` | thread-pointer (fsbase) discipline: set/get, per-thread self-heal (ADR-013); crash-report guard (one report per thread, never re-entrant) | - |
 | `loader` | bring-up: parse->map->resolve->patch GOT->entry; TLS template (Variant II), SCE relocs | `elf`,`mem`,`nids` |
 | `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions, ADR-014 rev), video out, pad, GNM boot stubs | `nids`,`mem`,`host` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
