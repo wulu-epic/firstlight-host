@@ -452,25 +452,47 @@ not recorded here).
 Tree roots: `art/cache` (KCAP packages + psarc), `art/movies/{cutscene,tv,ui}`
 (all video), `art/ui/vshell`, `sce_module`, `sce_sys`.
 
-**KCAP (`.xpps`) layout** - decoded from `all_shaders.xpps` (549,496 B) in
-session 25 (the game's own 8-read access pattern confirmed every field):
+**KCAP (`.xpps`) layout** - decoded from `all_shaders.xpps` in session 25
+(the game's own read access pattern confirmed the header fields) and
+re-pinned byte-exact in session 28d across BOTH cache builds - the base
+game's and the v1.04 update's replacement:
 
-| Offset | Size | Field | all_shaders.xpps |
+| Offset | Size | Field | base / v1.04 |
 |---|---|---|---|
 | 0x00 | 4 | magic `KCAP` | `4b434150` |
-| 0x04 | 4 | version | 13.12 (0x0d / 0x0c) |
+| 0x04 | 4 | version | 13.12 (0x0d / 0x0c) in both |
 | 0x18 | 4 | header size | 152 |
-| 0x1c | 4 | index size | 1552 (67 x 24 + padding) |
-| 0x28 | 4 | data offset | 1704 (header + index) |
-| 0x2c | 4 | data size | 547,792 |
-| 0x98 | - | chunk index | 67 records x 24 B: {key(u64), h2(u64), count(u64)} |
+| 0x1c | 4 | index size | 1552 / 1736 |
+| 0x28 | 4 | data offset | 1704 / 1888 (header + index) |
+| 0x2c | 4 | data size | 547,792 / 673,560 |
+| 0x1a8 | 4 | chunk count | 103 / 114 |
+| 0x1b8 / 0x1e0 | - | chunk TOC | count x 12 B: `{size u32, cumoff u32, type u32}` |
 
-The chunk keys are the engine's runtime resource keys: all 67 keys the
-engine registers into its resource registry (the kind-12 containers) are
-literally these chunk keys. Chunk data starts at decreasing-size block
-starts (0x6d0, 0x2980, ... 0x27eb0). The game reads the file in exactly 8
-fios2 preads: 152 B header, 1552 B index, then 6 payloads covering the
-rest of the file.
+TOC `cumoff` is relative to the data offset and chunks are contiguous
+(`size[i] + cumoff[i] == cumoff[i+1]`, verified for every entry of both
+builds). Type classes: `0xb0010` = the kind-12 resource table the engine
+registers into its runtime registry (67 base / 72 v1.04); `0xc0010` =
+key-bearing payload object (30 / 36); single `0x30010`, `0x60010`,
+`0x100010`, `0x120100` blocks; and `0x160100` (base) / `0x140100`
+(v1.04) big pages.
+
+Each chunk's data block carries a 24 B record `{key u64, h2 u64,
+count u64}` at block+0x28 (base record starts: 0x6d0, 0x2980, ...).
+**Chunk keys are hash101 of FX names** - a djb2 variant `h = h*101 + c`
+over CASE-FOLDED (lowercased) name bytes, 64-bit (verified:
+hash101("copy_texture_ramp") = 0x27e19c68a977125e with h2 0x2cd70eb6;
+hash101("clear") = 0x26cbd7dc3; hash101("decompress") = 0xfd1ebec609833b61).
+The engine registers every kind-12 chunk into its resource registry under
+its key; the registry bucket hash is hi32 ^ lo32 of the key.
+
+**Version discipline (session 28d, E29):** the v1.04 update REPLACES
+this file - 16 chunk keys exist only in the v1.04 build, including
+`0x68a09bd572ba7bab` (record at file 0x33308), whose absence from the
+base copy crashed the container gate in session 28c. The game reads the
+v1.04 file in exactly 9 fios2 preads (152 B header, 1736 B index, then
+payloads); the base build's pattern is 8 preads (152 B header, 1552 B
+index, then payloads). Serving the base copy to the v1.04 eboot is a
+silent version mismatch - see the layering rule under Tooling.
 
 **The boot splash is VIDEO, not engine-rendered:**
 `art/movies/cutscene/splash_america.bsf` (22.6 MB). The .bsf "container" is a
