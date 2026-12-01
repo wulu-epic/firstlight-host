@@ -45,6 +45,7 @@ add_library(fl_host STATIC
   src/hle/libc_stdio.cpp
   src/hle/libnetctl.cpp
   src/hle/libaudio_out.cpp
+  src/hle/libnet.cpp
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
   src/hle/printf_engine.cpp
@@ -168,6 +169,7 @@ add_executable(fl_tests
   tests/libkernel_services_test.cpp
   tests/libnetctl_test.cpp
   tests/libaudio_out_test.cpp
+  tests/libnet_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
 )
