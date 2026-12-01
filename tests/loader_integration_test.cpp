@@ -5,6 +5,11 @@
 // uses. Entry runs via loader::InvokeEntry (kernel-style transfer).
 #include "test_harness.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -12,6 +17,8 @@
 #include "fixtures/fixture_min.h"
 #include "loader/bootstrap.h"
 #include "loader/process_image.h"
+#include "mem/address_space.h"
+#include "seh_op_runner.h"
 
 namespace {
 int g_order = 0;
@@ -111,4 +118,68 @@ TEST(loader_preserves_guest_layout_for_riprelative_code) {
     CHECK(code != nullptr);
     CHECK(got != nullptr);
     CHECK_EQ(static_cast<size_t>(got - code), kFixtureGotVaddr - kFixtureEntry);
+}
+
+namespace {
+struct DeepStackArgs {
+    uint64_t entry;
+    fl::loader::EntryParams params;
+    bool ok = false;
+};
+void runDeepEntry(void* v) {
+    auto* a = static_cast<DeepStackArgs*>(v);
+    a->ok = fl::loader::InvokeEntry(a->entry, &a->params, &testExit);
+}
+}  // namespace
+
+TEST(host_stack_reserve_covers_guest_recursion) {
+    // Contract (session 29, E48): the guest runs on the HOST thread
+    // stack - InvokeEntry transfers with the live rsp and there is no
+    // dedicated guest stack - while the engine recurses in 0x878-byte
+    // frames and returns through epilogue pops. The default 1 MiB PE
+    // stack reserve overflowed mid-boot (faulting guest epilogues, then
+    // a stdio blow-up downstream). flboot and fl_tests link with
+    // /STACK:16 MiB (CMakeLists); assert the running thread's stack span
+    // directly - a stack-overflow fault cannot be SEH-contained (the
+    // handler needs stack itself), so the regression must fail CLEANLY.
+    // Span via VirtualQuery walk (no GetThreadStackLimits API-level
+    // gate): a stack local's region chain runs down to the stack's
+    // allocation base.
+    char probe = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    CHECK(VirtualQuery(&probe, &mbi, sizeof mbi) != 0);
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(mbi.AllocationBase);
+    const ULONG_PTR here = reinterpret_cast<ULONG_PTR>(&probe);
+    CHECK(here > base);
+    CHECK(here - base >= (8ull << 20));
+}
+
+TEST(entry_survives_deep_stack_use) {
+    // Behavioral companion to the span assertion: the stack grows
+    // page-by-page on demand (Windows commits one guard page at a time -
+    // a big sub rsp + single touch faults, which is what __chkstk probes
+    // for). Guest frames are < 4 KiB so they grow gradually; this entry
+    // walks 4 MiB of pages the same way and must survive.
+    fl::mem::AddressSpace as;
+    CHECK(as.Commit(0x30000, 0x100, fl::mem::Prot::ReadWriteExecute));
+    static const uint8_t kDeep[] = {
+        0x48, 0x83, 0xEC, 0x10,                     // sub rsp, 16 (frame room)
+        0x48, 0xB8, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // mov rax, 0x400
+        0x48, 0x89, 0xE1,                          // mov rcx, rsp
+        0x88, 0x01,                                // mov [rcx], al (touch page)
+        0x48, 0x81, 0xE9, 0x00, 0x10, 0x00, 0x00,  // sub rcx, 0x1000
+        0x48, 0xFF, 0xC8,                          // dec rax
+        0x75, 0xF2,                                // jnz -14 (back to the touch)
+        0x48, 0x83, 0xC4, 0x10,                    // add rsp, 16
+        0x48, 0x83, 0xC4, 0x10,                    // add rsp, 16 (entry contract)
+        0xC3,                                      // ret (synthetic return)
+    };
+    CHECK(as.WriteBytes(0x30000, kDeep));
+    DeepStackArgs args{};
+    args.entry = reinterpret_cast<uint64_t>(as.Translate(0x30000));
+    args.params.argc = 1;
+    if (fl::loader::SupportsEntryInvocation()) {
+        CHECK(fl::test::RunOpSeh(&runDeepEntry, &args));  // a fault is a failure, not a crash
+        CHECK(args.ok);
+    }
 }

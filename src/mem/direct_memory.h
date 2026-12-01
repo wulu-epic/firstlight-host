@@ -12,8 +12,14 @@ class AddressSpace;
 
 class DirectMemory {
   public:
-    // The pool is [0, poolBytes). Default matches a base console budget.
-    static constexpr uint64_t kPoolBytes = 4ull << 30;
+    // The pool is [0, poolBytes). Base-console direct budget =
+    // ORBIS_KERNEL_TOTAL_MEM (5248 MiB) - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE
+    // (64 MiB) = 5184 MiB (shadPS4 memory.h constants, hardware-verified;
+    // the TLOU2 verifier math in shadPS4 issue #789 confirms the
+    // derivation). The old 4 GiB default was carved to exhaustion by the
+    // engine's video pool (session 29, E47): its 16-64 MiB surface
+    // requests failed and every surface base stayed 0.
+    static constexpr uint64_t kPoolBytes = (5248ull - 64ull) << 20;
 
     DirectMemory() : poolBytes_(kPoolBytes) {}
     explicit DirectMemory(uint64_t poolBytes) : poolBytes_(poolBytes) {}

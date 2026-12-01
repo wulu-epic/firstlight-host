@@ -52,11 +52,14 @@ further assets (`lang_english_text.xpps`), drives GNM submits, and hits
 the current gate (E32): a memset through a NULL object in the workload
 item path.
 
-**Current gate (task 29, session 28e):** the registry-element format-desc
-zero (E42 below) - the memset-through-NULL consumer at guest 0x1bde25
-reaches it through 0x719990 returning 0 on a zero packed desc. Decode
-the populator of the element's +0x100c0..+0x10100 block (the 0x1bexx
-lea-followed stores) and fix in our layer.
+**Current gate (task 29, sessions 28e-29):** the registry-element
+format-desc zero (E42 below) is ROOT-CAUSED and FIXED at the HLE layer
+(session 29): our `sceKernelGetDirectMemorySize` answered 4 GiB while
+the engine derives its video pool from it - the pool starved, every
+surface allocation returned 0, and the zero base fields cascaded into
+the 0x719990-zero memset (E47/E48). A second defect surfaced behind
+it (E49): a deterministic garbage-args crash in ntdll from the
+record-build recursion (0xbd82b4 chain). That is the live gate.
 
 Remaining surface after that: the present/flip path (first pixels via
 libSceVideodec over ffmpeg + the GDI `PresentFrame` seam, ADR-017,
@@ -102,11 +105,24 @@ memset writes through dst=0x20 (VCRUNTIME140D+0x23600, rdi=0, rcx=rdx=
 | E44 | The gate's element is a STATIC registry row (guest **0xf84740**, 0xf920-stride; the crash rbx 0xf94740 = its runtime address). Its +0x100c0..+0x10100 descriptor block has NO rip-relative writers in EITHER address domain (write-opcode scan of all rip-relative forms) - the dword at +0x100e4 that 0x719990 reads is written through a register pointer or never populated. The element has ~110 `lea` xrefs; the 0x1bexx function family (same region as the 0x1bde25 memset site) both reads and writes it | FACT (scan) | writer scan logs, lea xref scan; PROCESS SLIP: the first scan targeted the runtime address as the guest VA (skill §7.4 address-domain, third hit this project) - caught because the output window looked wrong; always state the domain before scanning |
 | E45 | **The fios2 read path is VERIFIED CLEAN.** A BIGREAD probe (kept as observability, size >= 1 MiB, logs offset/size/got/head-bytes) shows 1 MiB preads whose heads are zero-interleaved-with-data inside one file; ground truth (raw python read of the SAME host file - `base/art/cache/lang_english_text.xpps`, 4,877,204 B - at the SAME offsets) matches the probe byte-for-byte. The zero blocks are REAL cache payload, not our reader. (The lang caches come from the BASE layer by design - the update ships none of them.) The desc-zero gate is ENGINE-SIDE: next is the population decode of the packed desc at element+0x100e4 (likely parsed-field copy from these very payloads) | FACT (byte-exact ground truth) | boot_28e_g.log BIGREAD lines vs the direct file reads |
 | E46 | **The populator chain is PINNED.** The gate function 0x1bdd10 (rdi = the giant object guest 0xf84740) builds a sub-object at obj+0x100ac via `call 0x3823b0(rdi=subobj, esi=3, edx=1, rcx=&{0x10001}, r8d=0x2f, ...)`, then reads the sub-object's **+0x28** desc (r12 = obj+0x100d4 = subobj+0x28) through 0x719990. 0x3823b0 (the same 0x38xxxx family as the workload items) has ZERO import-thunk calls in 0x600 bytes = pure engine code - so its writes to [subobj+0x28] are the populator, and my earlier "no writers exist" scans all missed them because they assumed the ELEMENT as base (disp 0x100e4) when the real base is the SUB-OBJECT (disp 0x28) - the skill's probe-mis-anchoring class, second time this session. Next: find which helper of 0x3823b0 writes [subobj+0x28] and under what condition it writes 0 | FACT (synced decode) | capstone decode of 0x1bdd10 (full fn) + the 0x3823b0 call-site args |
+| E47 | **The "desc zero" belief was WRONG (28e's probes were mis-anchored).** Session-29 transient INT3 probes (reverted before commit) on the gate chain: the descriptor at subobj+0x28 is FULLY POPULATED (bytes `80 0b 09 02 7f 00 f0 07 ff 23 00 00 00 00 00 00 28 88 00 00 ce 01 ...`; desc10 = 0x00040714 packed) yet classifier 0x719990 returned 0. Disassembly (D = 0x76d0): the surface base at [desc+0] is written by `call 0x61ee0` (pool alloc) then `shr rax, 8` (0x381d05..0x381d12) - and the ALLOCATOR returned 0 for every >= 16 MiB surface request (probe at 0x6254a): video pool 0xf20fc0 carved to exhaustion (5 remnants, largest 15 MiB). Engine pool math at 0x61d66: `pool = (sceKernelGetDirectMemorySize() - 0x20010000 - reserve) >> 20`. Our HLE answered 4 GiB -> ~1 GiB video pool -> starved | FACT (probe + decode) | probe logs (build_out records with real bases post-fix); the 28e "zero desc" dumps were probe-anchored at the READ while the store base was the sub-object |
+| E48 | **TIER-1 FIX (RED->GREEN, this session).** `kPoolBytes` raised to the spec-correct 5184 MiB = (ORBIS_KERNEL_TOTAL_MEM 5248 - FLEXIBLE_MEMORY_BASE 64) MiB, no flexible memory requested (shadPS4 OSS constants + shadPS4#789 TLOU2 verifier math; CUSA00575 has no flexible NIDs among its 25 sceKernel imports) - pinned in `tests/libkernel_memory_test.cpp`. ALSO: the guest runs on the HOST THREAD STACK (InvokeEntry transfers with the live rsp) against the DEFAULT 1 MiB PE stack reserve while the engine recurses in 0x878-byte frames - flboot/fl_tests now link /STACK:16 MiB. RED `host_stack_reserve_covers_guest_recursion` failed at the exact assertion on 1 MiB (clean VirtualQuery span check - a stack overflow cannot be SEH-contained); GREEN after; behavioral companion `entry_survives_deep_stack_use` walks 4 MiB page-by-page (Windows commits one guard page at a time - a big sub-rsp + single touch faults). 308 tests (307 MSVC, the known clang-only delta) | FACT (RED->GREEN) | test run + the post-fix boot: 52 registry records built (was ~13), 8 MiB allocs succeed |
+| E49 | **NEW GATE (open).** The deterministic ntdll garbage crash survived the E48 fixes and moved LATER in boot. Signature (identical across runs): RtlRaiseException via KERNELBASE!MultiByteToWideChar; rax = 0x8748c0ae0f48f350 (code-bytes-looking constant), rsi = rdx = 0xbb4923fe, rcx = rdi = a VALID direct-memory object pointer, fsbase = 0 at report time. Crash-thread guest rets pin the chain to the record-build pipeline: 0x1f642b0 -> 0xbd8200/0xbd82b4 (6-deep recursion) -> 0x82353d0 -> 0x82224d0/0x82224d8 -> 0x382561 (record-builder) -> ntdll. The callee reads [rdi+0x18] and increments [rax+0x24] (RtlEnterCriticalSection-shaped). Neither constant exists statically in the eboot | FACT (boot log) | boot_29c.log; stack slots + rets in the report |
 
-**Next experiment:** decode 0x3823b0's helper that writes [subobj+0x28]
-(the packed desc 0x719990 reads) and find the condition that leaves it
-zero; then fix in our layer. (The "no rip-relative writers" scans of
-E44 are superseded by E46: the real store base is the sub-object.)
+**Next experiment:** decode 0xbd82b4's frame (the 6-deep recursion in
+the crash chain, E49): find which call of that function enters
+ntdll/CRT with the garbage rax/rsi/rdx and where its object's pointer
+fields get written; then fix in our layer. (The E46 "decode
+0x3823b0's helper" experiment is SUPERSEDED by E47: the desc was
+populated - the zero was the surface base from the starved pool.)
+
+**Session-29 hypothesis verdicts (Investigation 3):** H1 TRUE and
+FIXED (28e, fios2-exists); H2 NEGATIVE-lite (28e, ADR-015 stub); H3
+TRUE and FIXED (28e, crash-guard). The 28e "engine-side populator"
+belt (E44/E46) is SUPERSEDED by E47: the zero was in OUR HLE (the 4
+GiB DMS answer starving the engine's video pool) plus the 1 MiB host
+stack overflow (E48). The live question is E49's deterministic
+garbage-args call out of the record-build recursion.
 
 **Investigation: why `[item+0x40]` (the progress method) is NULL at the
 state-9 park (opened 2026-11-30, session 28).** PIVOT (same session,

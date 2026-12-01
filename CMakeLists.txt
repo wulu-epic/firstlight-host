@@ -189,6 +189,14 @@ add_executable(flboot
 )
 target_link_libraries(flboot PRIVATE fl_host)
 
+# The guest runs on the host thread stack (loader::InvokeEntry transfers
+# with the live rsp; there is no dedicated guest stack). The engine
+# recurses in 0x878-byte frames - the default 1 MiB PE stack reserve
+# overflowed mid-boot (session 29, E48: faulting guest epilogues, then a
+# stdio blow-up downstream). 16 MiB reserve, 64 KiB commit on demand.
+target_link_options(fl_tests PRIVATE "/STACK:0x1000000,0x10000")
+target_link_options(flboot PRIVATE "/STACK:0x1000000,0x10000")
+
 add_test(NAME unit_tests COMMAND fl_tests)
 add_test(NAME flpkg_fixture_list COMMAND flpkg list ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_pkg.bin)
 set_tests_properties(flpkg_fixture_list PROPERTIES PASS_REGULAR_EXPRESSION "UP0000-FLTEST000")

@@ -78,9 +78,21 @@ TEST(libkernel_memory_surface_works) {
     CHECK(alloc != nullptr);
     CHECK(map != nullptr);
 
-    CHECK_EQ(size(), 4ull << 30);
+    // Contract: sceKernelGetDirectMemorySize returns the DIRECT budget =
+    // base-console total (5248 MiB) minus the 64 MiB flexible base.
+    // Ground truth: shadPS4 memory.h (ORBIS_KERNEL_TOTAL_MEM = 5248_MB,
+    // ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE = 64_MB - verified
+    // hardware-accurate there) and the TLOU2 verifier math (shadPS4
+    // issue #789: expected DMS = total - flexible base - flexible set).
+    // CUSA00575 sets no flexible memory (none of the 25 sceKernel NIDs
+    // in the worklist is a flexible-memory call), so flexible set = 0.
+    // Session 29 (E47): the old 4 GiB budget was carved to exhaustion by
+    // the engine's video pool; its 16-64 MiB surface requests failed and
+    // every surface base stayed 0.
+    constexpr uint64_t kExpectedDms = (5248ull - 64ull) << 20;
+    CHECK_EQ(size(), kExpectedDms);
     uint64_t off = 0;
-    CHECK_EQ(alloc(0, 4ull << 30, 0x2000, 0x1000, 0, &off), 0u);
+    CHECK_EQ(alloc(0, kExpectedDms, 0x2000, 0x1000, 0, &off), 0u);
     void* addr = nullptr;
     CHECK_EQ(map(&addr, 0x2000, 3, 0, off, 0x1000), 0u);
     CHECK(addr != nullptr);
