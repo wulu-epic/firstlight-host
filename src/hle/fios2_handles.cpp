@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 
+#include "base/log.h"
 #include "hle/fios2_core.h"
 #include "hle/fios2_completion.h"
 #include "hle/fios2_mount.h"
@@ -105,6 +106,12 @@ int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEbadf));
     const size_t got = std::fread(buf, 1, static_cast<size_t>(size), it->second);
+    if (static_cast<size_t>(size) >= (1u << 20)) {
+        const unsigned char* p = static_cast<const unsigned char*>(buf);
+        FL_LOG("fios2: BIGREAD fh=%u off=%lld size=%d got=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x",
+               static_cast<unsigned>(fh), static_cast<long long>(std::ftell(it->second)) - got,
+               size, got, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    }
     return static_cast<int32_t>(c.Done(static_cast<int64_t>(got)));
 }
 
@@ -200,6 +207,12 @@ Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
         return op;
     }
     const size_t n = std::fread(buf, 1, static_cast<size_t>(size), f);
+    if (static_cast<size_t>(size) >= (1u << 20)) {
+        const unsigned char* p = static_cast<const unsigned char*>(buf);
+        FL_LOG("fios2: BIGREAD pread fh=%u off=%lld size=%d got=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x",
+               static_cast<unsigned>(fh), static_cast<long long>(offset), size, n,
+               p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    }
     _fseeki64(f, cur, SEEK_SET);  // pread semantics: cursor unmoved
     c.Done(0, static_cast<int64_t>(n));
     return op;
