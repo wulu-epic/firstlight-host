@@ -112,6 +112,20 @@ int32_t FL_SYSV_ABI SceFiosIOFilterRemove(int32_t filter) {
     return 0;
 }
 
+// sceFiosFileExistsSync(fh, path) -> AL-read boolean (nonzero = exists).
+// Contract pinned from the engine's own call sites (0x21bac3, 0x21bba7,
+// 0x3872dd, all "xor edi,edi; call" with the path in rsi): the caller
+// reads AL as a boolean and only then opens. The trap's 0xFFFFFFFF
+// answered "exists" for every path, so the engine opened candidates that
+// do not exist. fh is always 0 at the observed sites.
+int32_t FL_SYSV_ABI SceFiosFileExistsSync(Fios2Fh fh, const char* path) {
+    (void)fh;
+    if (path == nullptr) return 0;
+    const bool e = Fios2GetMount().Exists(path);
+    FL_LOG("fios2: fileExists '%s' -> %d", path, e ? 1 : 0);
+    return e ? 1 : 0;
+}
+
 }  // namespace
 
 void InstallLibFios2(fl::nids::Registry* reg) {
@@ -142,6 +156,7 @@ void InstallLibFios2(fl::nids::Registry* reg) {
     r("sceFiosOpCancel", reinterpret_cast<void*>(&SceFiosOpCancel));
     r("sceFiosIOFilterAdd", reinterpret_cast<void*>(&SceFiosIOFilterAdd));
     r("sceFiosIOFilterRemove", reinterpret_cast<void*>(&SceFiosIOFilterRemove));
+    r("sceFiosFileExistsSync", reinterpret_cast<void*>(&SceFiosFileExistsSync));
 }
 
 }  // namespace fl::hle

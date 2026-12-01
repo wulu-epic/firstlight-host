@@ -18,8 +18,20 @@ int32_t FL_SYSV_ABI SceGnmMapComputeQueue(uint32_t /*pipeId*/, uint32_t /*queueI
 
 uint32_t FL_SYSV_ABI SceGnmDispatchInitDefaultHardwareState(void* /*buffer*/,
                                                 uint32_t /*capacityInDwords*/) {
-    // Dwords written: 0 — no hardware-state packets yet (Phase 3); the
+    // Dwords written: 0 - no hardware-state packets yet (Phase 3); the
     // caller's buffer pointer simply does not advance.
+    return 0;
+}
+
+// ADR-015 boot-advance no-op (session 28e): sceGnmSubmitDone is reached
+// only through the engine's indirect method dispatch (no static call
+// site exists to decode - thunk 0xa6a8c0 has E8/rel32/imm/abs xrefs),
+// with the observed shape (0, workload obj, stack ctx). The trap's
+// 0xFFFFFFFF read as "failure"; 0 is the honest no-op answer. Left on
+// the call-site-unverified triage list (PROGRESS) until a consumer pins
+// the real contract.
+int32_t FL_SYSV_ABI SceGnmSubmitDone(uint64_t /*handle*/, void* /*obj*/,
+                                    void* /*ctx*/) {
     return 0;
 }
 
@@ -32,6 +44,7 @@ void InstallLibGnmBoot(fl::nids::Registry* reg) {
     r("sceGnmMapComputeQueue", reinterpret_cast<void*>(&SceGnmMapComputeQueue));
     r("sceGnmDispatchInitDefaultHardwareState",
       reinterpret_cast<void*>(&SceGnmDispatchInitDefaultHardwareState));
+    r("sceGnmSubmitDone", reinterpret_cast<void*>(&SceGnmSubmitDone));
 }
 
 }  // namespace fl::hle

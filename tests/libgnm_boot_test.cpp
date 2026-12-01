@@ -4,6 +4,8 @@
 // hardware-state init returns the number of dwords written and the caller
 // advances its buffer by that amount. Both stubs must write NOTHING.
 #include "hle/libgnm_boot.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
 #include "test_harness.h"
 
 namespace {
@@ -27,6 +29,20 @@ TEST(dispatch_init_default_hardware_state_writes_zero_words) {
     Fn fn = &fl::hle::SceGnmDispatchInitDefaultHardwareState;
     CHECK_EQ(fn(buf, 0x10000), 0u);  // nothing written -> caller does not advance
     for (auto b : buf) CHECK_EQ(b, 0xAB);
+}
+
+// ADR-015 boot-advance no-op (session 28e): sceGnmSubmitDone is reached
+// only through the engine's indirect method dispatch (no static call
+// site), with observed shape (0, workload obj, stack ctx). The trap's
+// 0xFFFFFFFF read as "failure"; the no-op answer must be 0.
+TEST(submit_done_is_a_zero_returning_boot_advance_stub) {
+    fl::nids::Registry reg;
+    fl::hle::InstallLibGnmBoot(&reg);
+    using SubmitDoneFn = int32_t(FL_SYSV_ABI*)(uint64_t, void*, void*);
+    auto fn = reinterpret_cast<SubmitDoneFn>(reg.Resolve(
+        {"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue("sceGnmSubmitDone")}));
+    CHECK(fn != nullptr);
+    CHECK_EQ(fn(0, nullptr, nullptr), 0);
 }
 
 }  // namespace

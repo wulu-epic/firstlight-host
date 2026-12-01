@@ -8,6 +8,9 @@
 
 #include "hle/fios2_core.h"
 #include "hle/fios2_handles.h"
+#include "hle/libfios2.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
 #include "test_harness.h"
 #include "base/sysv.h"
 
@@ -117,6 +120,37 @@ TEST(fios2_offsets_round_trip_above_2gb) {
 
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Contract pinned from the engine's OWN call sites (session 28e,
+// PROGRESS E42): sceFiosFileExistsSync(fh=0, path); the caller reads AL
+// as a boolean - nonzero = exists - and only then opens (0x21bac3,
+// 0x21bba7, 0x3872dd all agree). The trap's 0xFFFFFFFF answered "exists"
+// for every path, so the engine opened candidates that do not exist.
+TEST(fios2_file_exists_sync_call_site_contract) {
+    namespace fs = std::filesystem;
+    fl::hle::Fios2ResetForTest();
+    const fs::path dir = fs::temp_directory_path() / "fios2_exists_test";
+    fs::create_directories(dir / "art");
+    {
+        std::ofstream f(dir / "art" / "present.bin", std::ios::binary);
+        f << "x";
+    }
+    fl::hle::Fios2Mount mount;
+    CHECK(mount.AddLayer(dir.string()));
+    fl::hle::Fios2SetMount(mount);
+    fl::nids::Registry reg;
+    fl::hle::InstallLibFios2(&reg);
+    using ExistsFn = int32_t(FL_SYSV_ABI*)(uint64_t, const char*);
+    auto exists = reinterpret_cast<ExistsFn>(
+        reg.Resolve({"libSceFios2", "libSceFios2",
+                     fl::nids::NidValue("sceFiosFileExistsSync")}));
+    CHECK(exists != nullptr);
+    CHECK(exists(0, "/app0/art/present.bin") != 0);
+    CHECK_EQ(exists(0, "/app0/art/missing.bin"), 0);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fl::hle::Fios2ResetForTest();
 }
 
 }  // namespace
