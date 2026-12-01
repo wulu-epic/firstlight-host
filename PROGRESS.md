@@ -70,7 +70,7 @@ state-9 park (opened 2026-11-30, session 28).** PIVOT (same session,
 E5-E12): the `[item+0x40]` question resolved SECONDARY (the query
 tolerates NULL) - the investigation became "why the last sub-work op
 never completes" and landed on a wedge in OUR OWN mutex HLE (E12).
-Open until the fix lands (session 28b).
+CLOSED (session 28b - the fix landed; see the RESOLUTION below).
 
 **INVESTIGATION 2 (session 28c, opened 2026-11-30): the container-phase
 registry miss.** The state-9 gate closed (E13), the boot advances, and
