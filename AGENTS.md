@@ -54,6 +54,23 @@ compaction must be able to reconstruct state from `PROGRESS.md` alone.
    hypothesis table + the §5 evidence ledger, updated per experiment, not
    written retrospectively). An unfilled block is a process violation, the
    same class as rule 6's missing doc.
+8. **Sessions run to resolution.** A session that has taken ownership of an
+   issue - the gate, bug, or failing test named in `PROGRESS.md`'s
+   "Current gate" - does not conclude while that issue remains resolvable
+   with the access, evidence, and budget in hand. Evidence-gathering is a
+   means, not a deliverable: once the cause is pinned, the next action is
+   the TDD fix and its verification, not a wrap-up. An open issue may be
+   handed off only under one of exactly three conditions: (a) it is
+   blocked on information or a decision that only the user can provide,
+   (b) a genuine external failure (OS, toolchain, permissions, hardware)
+   prevents progress, or (c) the user explicitly instructs a stop. A
+   comfortable commit point, a well-scoped "next experiment", remaining
+   session budget, and "good enough for today" are NOT blockers; treating
+   them as stopping points is the anti-pattern this rule exists to
+   prohibit. A user-set time budget is a floor for effort, not a reason
+   to conclude early; if it expires mid-issue, the handoff must state the
+   precise residual work and why resolution did not fit. A session report
+   must not claim completion while the session's named gate is open.
 
 ## Standards
 
