@@ -4,12 +4,16 @@
 // 0x202ea0) AND its end consumer (session 22: the handler writes its
 // 4th argument, rcx, to the op's result code at +0x7c — an argument the
 // trampoline forwards without ever setting it; the wrapper-level pin
-// alone misses it):
-//   cb(rdi = attr.userPtr, esi = status, edx = event, ecx = code) -> int32
+// alone misses it). Session 28 (ADR-016 revision): ARG2 IS THE FIOS2
+// OP HANDLE - the end consumer feeds it to sceFiosOpGetActualCount /
+// sceFiosOpDelete (thunks 0xa69100 / 0xa690f0); a status value cannot
+// be a handle:
+//   cb(rdi = attr.userPtr, esi = opHandle, edx = event, ecx = code) -> int32
 // with event == 1 delivered exactly once when the op completes (the
-// trampoline's `cmp edx, 1` gate ignores every other event), status =
-// 0 on success / the negative Fios2 error otherwise, and code == the
-// result recorded into the op. The trampoline
+// trampoline's `cmp edx, 1` gate ignores every other event), opHandle =
+// the op this completion belongs to (0 when a synchronous entry fires
+// without an op), and code == 0 on success / the negative Fios2 error
+// otherwise. The trampoline
 // arg1 plays the exact role of the game's job object (identical
 // [x+0x18] -> lock inc [+0x10] pattern as the dispatcher at 0x202d33),
 // i.e. arg1 is the attr's userPtr.
@@ -27,6 +31,9 @@
 #include "hle/fios2_handles.h"
 #include "hle/fios2_mount.h"
 #include "hle/fios2_types.h"
+#include "hle/libfios2.h"
+#include "nids/import_registry.h"
+#include "nids/nid_derive.h"
 #include "host/tp.h"
 #include "loader/tls_template.h"
 #include "test_harness.h"
@@ -37,17 +44,17 @@ namespace {
 struct CallRecord {
     int calls = 0;
     void* userPtr = nullptr;
-    int32_t status = 0;
+    int32_t opHandle = -1;  // arg2: the fios2 op handle (0 = sync entry)
     int32_t event = -1;
     int32_t code = INT32_MIN;
 };
 CallRecord g_rec;
 
-int32_t FL_SYSV_ABI Recorder(void* userPtr, int32_t status, int32_t event,
+int32_t FL_SYSV_ABI Recorder(void* userPtr, int32_t opHandle, int32_t event,
                              int32_t code) {
     ++g_rec.calls;
     g_rec.userPtr = userPtr;
-    g_rec.status = status;
+    g_rec.opHandle = opHandle;
     g_rec.event = event;
     g_rec.code = code;
     return 0;
@@ -90,7 +97,7 @@ TEST(fios2_callback_fires_on_open_success) {
     fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK(g_rec.userPtr == attr.userPtr);
-    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.opHandle, 0);  // sync entries carry no op handle
     CHECK_EQ(g_rec.event, 1);
     // The 4th argument (an invisible rcx passthrough to the game's
     // handler) is the RESULT CODE: 0 on success. Unset, it arrives as
@@ -107,7 +114,7 @@ TEST(fios2_callback_fires_on_open_error_with_status) {
     fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);
     CHECK(g_rec.userPtr == attr.userPtr);
-    CHECK_EQ(g_rec.status, fl::hle::kFiosErrorEnoent);
+    CHECK_EQ(g_rec.opHandle, 0);  // sync entries carry no op handle
     CHECK_EQ(g_rec.event, 1);
     CHECK_EQ(g_rec.code, fl::hle::kFiosErrorEnoent);  // failure carries the error
 }
@@ -186,7 +193,7 @@ TEST(fios2_callback_fires_per_op_once_for_read) {
     CHECK_EQ(fl::hle::Fios2FHReadSync(&attr, fh, buf, 5), 5);
     fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 2);  // open + read, one fire each
-    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.opHandle, 0);  // sync entries carry no op handle
     CHECK_EQ(g_rec.event, 1);
 }
 
@@ -200,8 +207,57 @@ TEST(fios2_callback_fires_for_async_submit_completions) {
     fl::hle::Fios2PumpCompletions();  // deferred delivery (ADR-014 rev)
     CHECK_EQ(g_rec.calls, 1);  // completes, fires at the pump
     CHECK(g_rec.userPtr == attr.userPtr);
-    CHECK_EQ(g_rec.status, 0);
+    CHECK_EQ(g_rec.opHandle, op);  // arg2 = the op HANDLE (ADR-016 rev)
     CHECK_EQ(g_rec.event, 1);
+}
+
+TEST(fios2_callback_arg2_is_the_op_handle_even_on_error) {
+    // ADR-016 revision (session 28): arg2 is the fios2 OP HANDLE - the
+    // end consumer feeds it to sceFiosOpGetActualCount / OpDelete. It
+    // must be the handle on every completion, including failures; the
+    // result travels in arg4 (code).
+    Fixture fx;
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    g_rec = CallRecord{};
+    char buf[8] = {};
+    const fl::hle::Fios2Op op =
+        fl::hle::Fios2SubmitPread(&attr, 999, buf, 3, 0);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.opHandle, op);  // the handle, not the status
+    CHECK_EQ(g_rec.code, fl::hle::kFiosErrorEbadf);
+}
+
+TEST(fios2_stubs_never_deliver_completions_inline) {
+    // The engine's fios2 op-registry lock dance is `Lock; inc counter` /
+    // `dec counter; if 0: Unlock`: NESTED use locks N times but unlocks
+    // once, so a completion delivered INLINE inside a stub call (stubs
+    // run inside the dance, via thunks under the lock) leaves the host
+    // mutex held forever and every later cross-thread lock blocks
+    // (PROGRESS session 28, E12 - the boot's state-9 wedge). Delivery
+    // therefore happens ONLY on the completion worker thread or via an
+    // explicit Fios2PumpCompletions() - never inline in a stub.
+    Fixture fx;
+    // The fios2 stubs live behind the import registry - resolve the real
+    // sceFiosFHPread entry and call it as the game would.
+    fl::nids::Registry reg;
+    fl::hle::InstallLibFios2(&reg);
+    using PreadFn = fl::hle::Fios2Op(FL_SYSV_ABI*)(const void*, uint32_t,
+                                                  void*, int32_t, int64_t);
+    const PreadFn pread = reinterpret_cast<PreadFn>(
+        reg.Resolve({"libSceFios2", "libSceFios2",
+                     fl::nids::NidValue("sceFiosFHPread")}));
+    CHECK(pread != nullptr);
+    fl::hle::Fios2OpAttr attr = fx.Attr();
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
+    char buf[8] = {};
+    pread(&attr, fh, buf, 3, 0);  // enqueues completion 1
+    CHECK_EQ(g_rec.calls, 0);  // not delivered inline
+    pread(&attr, fh, buf, 3, 0);  // must NOT deliver #1
+    CHECK_EQ(g_rec.calls, 0);  // RED today: the stub's entry pump delivers
+    fl::hle::Fios2PumpCompletions();  // the explicit pump is the delivery point
+    CHECK_EQ(g_rec.calls, 2);
 }
 
 namespace {

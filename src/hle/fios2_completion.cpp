@@ -14,6 +14,7 @@ namespace {
 struct Pending {
     Fios2Callback cb;
     void* userPtr;
+    Fios2Op op;
     int32_t status;
 };
 
@@ -43,9 +44,10 @@ bool& Pumping() {
 
 }  // namespace
 
-void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, int32_t status) {
+void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
+                            int32_t status) {
     if (cb == nullptr) return;
-    Queue().push_back(Pending{cb, userPtr, status});
+    Queue().push_back(Pending{cb, userPtr, op, status});
     // Wake the runtime worker (no-op when it is not running - the tests).
     WorkCv().notify_all();
 }
@@ -62,7 +64,7 @@ void Fios2PumpCompletions() {
         // may have destroyed the thread pointer (ADR-013). Re-establish
         // the guest TCB before the first guest instruction.
         fl::host::EnsureThreadPointer();
-        p.cb(p.userPtr, p.status, 1, p.status);
+        p.cb(p.userPtr, p.op, 1, p.status);
     }
     Pumping() = false;
 }

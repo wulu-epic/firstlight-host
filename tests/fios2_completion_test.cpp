@@ -14,9 +14,10 @@ std::vector<int32_t>& Calls() {
     return v;
 }
 
-int32_t FL_SYSV_ABI RecordCb(void* userPtr, int32_t status, int32_t event,
+int32_t FL_SYSV_ABI RecordCb(void* userPtr, int32_t opHandle, int32_t event,
                              int32_t code) {
     (void)userPtr;
+    (void)opHandle;
     (void)event;
     Calls().push_back(code);
     return 0;
@@ -28,7 +29,7 @@ TEST(fios2_completion_defers_delivery_to_the_pump) {
     hle::Fios2CompletionReset();
     Calls().clear();
     // Enqueue: NOTHING fires until the pump (the async contract).
-    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 7);
+    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 0, 7);
     CHECK_EQ(hle::Fios2PendingCompletions(), 1u);
     CHECK_EQ(Calls().size(), 0u);
     // The pump delivers, once, with the recorded status.
@@ -45,8 +46,8 @@ TEST(fios2_completion_defers_delivery_to_the_pump) {
 TEST(fios2_completion_is_fifo_and_chained_work_lands_in_a_later_pump) {
     hle::Fios2CompletionReset();
     Calls().clear();
-    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 1);
-    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 2);
+    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 0, 1);
+    hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 0, 2);
     CHECK_EQ(hle::Fios2PendingCompletions(), 2u);
     hle::Fios2PumpCompletions();
     CHECK_EQ(Calls().size(), 2u);
@@ -63,13 +64,13 @@ TEST(fios2_completion_reentrancy_outer_pump_owns_the_drain) {
     struct Reenter {
         static int32_t FL_SYSV_ABI Cb(void*, int32_t, int32_t, int32_t) {
             Calls().push_back(-1);
-            hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 42);
+            hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 0, 42);
             hle::Fios2PumpCompletions();  // no-op: the outer pump owns the drain
             CHECK_EQ(hle::Fios2PendingCompletions(), 1u);
             return 0;
         }
     };
-    hle::Fios2EnqueueCompletion(&Reenter::Cb, nullptr, 0);
+    hle::Fios2EnqueueCompletion(&Reenter::Cb, nullptr, 0, 0);
     hle::Fios2PumpCompletions();
     CHECK_EQ(Calls().size(), 1u);  // only the outer completion ran
     CHECK_EQ(hle::Fios2PendingCompletions(), 1u);  // the chained one is queued
@@ -91,7 +92,7 @@ TEST(fios2_fire_callback_enqueues_instead_of_invoking_inline) {
     hle::Fios2Fh fh = 0;
     const int32_t o = hle::Fios2FHOpenSync(nullptr, &fh, "dummy.bin", nullptr);
     (void)o;
-    hle::Fios2FireCallback(&attr, 0);
+    hle::Fios2FireCallback(&attr, 0, 0);
     CHECK_EQ(Calls().size(), 0u);  // deferred
     CHECK_EQ(hle::Fios2PendingCompletions(), 1u);
     hle::Fios2PumpCompletions();

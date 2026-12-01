@@ -39,12 +39,18 @@ Fios2Op MakeOp(int32_t error, int64_t actualCount) {
 
 // Completion guard: every public entry routes its return through Done(),
 // which fires the attr's completion callback exactly once with the op
-// status (negative = error, else 0). ABI pinned from the game's own
-// trampoline (see fios2_types.h Fios2Callback).
+// status (negative = error, else 0). The op handle is delivered as the
+// callback's arg2 (ADR-016 revision: the end consumer feeds it to
+// sceFiosOpGetActualCount / sceFiosOpDelete); a plain synchronous call
+// carries op = 0. ABI pinned from the game's own trampoline (see
+// fios2_types.h Fios2Callback).
 struct Completion {
     const void* attr;
-    int64_t Done(int64_t rc) const {
-        Fios2FireCallback(attr, rc < 0 ? static_cast<int32_t>(rc) : 0);
+    Fios2Op op = 0;
+    int64_t Done(int64_t rc, int64_t count = 0) const {
+        const int32_t status = rc < 0 ? static_cast<int32_t>(rc) : 0;
+        if (op != 0) Ops()[op] = OpRecord{status, status == 0 ? count : 0};
+        Fios2FireCallback(attr, op, status);
         return rc;
     }
 };
@@ -53,15 +59,15 @@ std::FILE*& Slot(Fios2Fh fh) { return Table()[fh]; }
 
 }  // namespace
 
-void Fios2FireCallback(const void* attr, int32_t status) {
+void Fios2FireCallback(const void* attr, Fios2Op op, int32_t status) {
     if (attr == nullptr) return;
     const auto* a = static_cast<const Fios2OpAttr*>(attr);
     // ADR-014 revision: completion delivery is DEFERRED (the async
-    // contract). The callback is enqueued here and delivered by
-    // Fios2PumpCompletions() at the game's next clock/fios2 entry, so the
-    // engine's per-tick state machine sees the intermediate states exactly
-    // as on real hardware's fios2 worker thread.
-    Fios2EnqueueCompletion(a->callback, a->userPtr, status);
+    // contract). The callback is enqueued here and delivered later by
+    // the completion worker thread (or an explicit test pump) - never
+    // inline: the engine's fios2 lock dance assumes non-nested use
+    // (PROGRESS session 28).
+    Fios2EnqueueCompletion(a->callback, a->userPtr, op, status);
 }
 
 void Fios2HandlesReset() {
@@ -75,8 +81,8 @@ void Fios2HandlesReset() {
 }
 
 int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
-                        const void* params) {
-    const Completion c{attr};
+                        const void* params, Fios2Op op) {
+    const Completion c{attr, op};
     if (outFh == nullptr || path == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEinval));
     *outFh = 0;
     uint32_t flags = kFiosOpenRead;
@@ -90,7 +96,7 @@ int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
     const Fios2Fh fh = g_nextFh++;
     Slot(fh) = f;
     *outFh = fh;
-    return static_cast<int32_t>(c.Done(0));
+    return static_cast<int32_t>(c.Done(0, 1));
 }
 
 int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
@@ -148,24 +154,28 @@ int64_t Fios2FHGetSize(Fios2Fh fh) {
     return size;
 }
 
-int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh) {
-    const Completion c{attr};
+int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh, Fios2Op op) {
+    const Completion c{attr, op};
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEbadf));
     std::fclose(it->second);
     Table().erase(it);
-    return static_cast<int32_t>(c.Done(0));
+    return static_cast<int32_t>(c.Done(0, 1));
 }
 
 Fios2Op Fios2SubmitOpen(const void* attr, Fios2Fh* outFh, const char* path,
                         const void* params) {
-    const int32_t rc = Fios2FHOpenSync(attr, outFh, path, params);
-    return MakeOp(rc == 0 ? 0 : rc, rc == 0 ? 1 : 0);
+    // The op handle must exist BEFORE the callback fires (the callback
+    // receives it as arg2 - ADR-016 revision).
+    const Fios2Op op = MakeOp(0, 0);
+    Fios2FHOpenSync(attr, outFh, path, params, op);
+    return op;
 }
 
 Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh) {
-    const int32_t rc = Fios2FHCloseSync(attr, fh);
-    return MakeOp(rc == 0 ? 0 : rc, rc == 0 ? 1 : 0);
+    const Fios2Op op = MakeOp(0, 0);
+    Fios2FHCloseSync(attr, fh, op);
+    return op;
 }
 
 // sceFiosFHPread is attr-first 5-arg WITH a callback (pinned at the
@@ -175,19 +185,24 @@ Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh) {
 // semantics). The completion fires exactly once with code == status.
 Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
                          int32_t size, int64_t offset) {
-    const Completion c{attr};
+    // Handle first: the completion callback receives it as arg2.
+    const Fios2Op op = MakeOp(0, 0);
+    const Completion c{attr, op};
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) {
-        return MakeOp(c.Done(kFiosErrorEbadf), 0);
+        c.Done(kFiosErrorEbadf);
+        return op;
     }
     std::FILE* f = it->second;
     const int64_t cur = _ftelli64(f);
     if (_fseeki64(f, offset, SEEK_SET) != 0) {
-        return MakeOp(c.Done(kFiosErrorEinval), 0);
+        c.Done(kFiosErrorEinval);
+        return op;
     }
     const size_t n = std::fread(buf, 1, static_cast<size_t>(size), f);
     _fseeki64(f, cur, SEEK_SET);  // pread semantics: cursor unmoved
-    return MakeOp(c.Done(0), static_cast<int64_t>(n));
+    c.Done(0, static_cast<int64_t>(n));
+    return op;
 }
 
 int32_t Fios2OpWait(Fios2Op op) {

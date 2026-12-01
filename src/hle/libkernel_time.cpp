@@ -15,10 +15,6 @@ int32_t FL_SYSV_ABI sceKernelUsleep(uint32_t usec) {
 }
 
 int32_t FL_SYSV_ABI sceKernelGettimeofday(SceKernelTimeval* tv) {
-    // ADR-014 revision: the per-tick clock entry is a deferred fios2
-    // completion-delivery point (queued callbacks land between engine
-    // ticks, restoring the real-hardware async contract).
-    fl::hle::Fios2PumpCompletions();
     if (tv == nullptr) return kErrorEinval;
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto sec = std::chrono::duration_cast<std::chrono::seconds>(now);

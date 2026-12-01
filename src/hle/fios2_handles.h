@@ -10,12 +10,14 @@
 namespace fl::hle {
 
 // Synchronous family (attr-first ABI). Returns 0 / bytes / offset on
-// success, negative Fios2 error otherwise.
+// success, negative Fios2 error otherwise. The trailing op parameter is
+// the handle delivered as the callback's arg2 when a submit delegates
+// here (0 = plain synchronous call, no handle).
 int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
-                        const void* params);
+                        const void* params, Fios2Op op = 0);
 int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size);
 int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t size);
-int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh);
+int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh, Fios2Op op = 0);
 
 // Async submits run synchronously and return a completed op handle.
 Fios2Op Fios2SubmitOpen(const void* attr, Fios2Fh* outFh, const char* path,
@@ -37,12 +39,14 @@ int64_t Fios2OpGetActualCount(Fios2Op op);
 int32_t Fios2OpCancel(Fios2Op op);
 
 // Fires the attr's completion callback exactly once (ABI pinned from the
-// game's trampoline + end consumer: cb(userPtr, status, 1, code) — the
-// 4th argument is the result code the guest records into the op).
-// No-op for null attr or
+// game's trampoline + end consumer: cb(userPtr, opHandle, 1, code) -
+// ARG2 IS THE FIOS2 OP HANDLE (the end consumer feeds it to
+// sceFiosOpGetActualCount / sceFiosOpDelete), and the 4th argument is
+// the result code the guest records into the op. op is 0 when a plain
+// synchronous call fires without an op. No-op for null attr or
 // null callback. The submit family delegates to the sync family and
-// therefore fires through it — never twice.
-void Fios2FireCallback(const void* attr, int32_t status);
+// therefore fires through it - never twice.
+void Fios2FireCallback(const void* attr, Fios2Op op, int32_t status);
 
 // Drops all handle/op state (test hook, see fios2_core.h).
 void Fios2HandlesReset();

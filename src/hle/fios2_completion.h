@@ -21,11 +21,22 @@
 
 namespace fl::hle {
 
-// Queue a completion for later delivery. status is the op result code.
-void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, int32_t status);
+// Queue a completion for later delivery. status is the op result code;
+// op is the handle delivered as the callback's arg2 (ADR-016 revision:
+// the end consumer feeds it to sceFiosOpGetActualCount / OpDelete).
+void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
+                            int32_t status);
 
 // Deliver every queued completion (FIFO). Re-entrancy-safe: a pump inside
 // a pumped completion is a no-op (the outer pump drains the queue).
+//
+// DELIVERY CONTRACT (PROGRESS session 28): completions run ONLY on the
+// completion worker thread or via an explicit Fios2PumpCompletions() call
+// (tests). NEVER inline inside an HLE stub: the engine's fios2
+// op-registry lock dance (`Lock; inc counter` / `dec counter; if 0:
+// Unlock`) assumes NON-nested use - nested use locks N times but unlocks
+// once, leaving the host mutex held forever and every later cross-thread
+// lock blocked (the state-9 boot wedge).
 void Fios2PumpCompletions();
 
 // Test hooks.
