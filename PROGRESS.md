@@ -2,7 +2,13 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-01 (session 28e - three workload-item gates closed (crash-filter guard, `Reallocalign` arg order, truthful `sceFiosFileExistsSync`); the boot now loads five lang/audio caches + `pulse.sprig`; open gate: registry-element format-desc zero, populator pinned to engine fn 0x3823b0)
+- **Last updated:** 2026-12-01 (session 30 - E55-E61: the pool_alloc(-1)
+  cascade root-caused END TO END (six call-site-pinned stub contracts),
+  the ADR-017 PresentFrame seam + GNM submit-and-flip wired, and the
+  boot now RUNS THE ENGINE'S FRAME LOOP ISSUING REAL DRAW CALLS
+  (sceGnmSetVsShader / SetPsShader350 / DrawIndexAuto x8). Open gate:
+  the post-draw spin - the submit-and-flip has not fired yet; three
+  loop stubs still trap (see the standing block). Tests 330/329 green)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -39,46 +45,95 @@ Legend: ✅ done - 🚧 in progress - ⛔ blocked (needs user input) - 📋 plan
 
 ## Current Phase
 
-**The boot-side gate chain is closed (sessions 22-28d).** The shader-cache
-workload runs end to end (fios2 callback ABI + FH-first seek family,
-`sceFiosFHPread` positional read, deferred-completion delivery, ADR-014
-revision); the state-9 gate closed (28b: delivery is worker-thread-only,
-callback arg2 carries the op HANDLE); the container gate closed
-(28c-28d: the "missing" registry key `0x68a09bd572ba7bab` was a v1.04
-shader-cache chunk our dump arrangement never served - E29 - and our
-guest-heap free list leaked every allocation's own block until a
-264-byte alloc returned NULL - E31, `ad505cd`). The engine now loads
-further assets (`lang_english_text.xpps`), drives GNM submits, and hits
-the current gate (E32): a memset through a NULL object in the workload
-item path.
+**The boot pipeline reaches real draw calls (session 30).** The long
+cascade that owned sessions 28e-30 is fully root-caused and closed:
 
-**Current gate (task 29, sessions 28e-29):** the registry-element
-format-desc zero (E42 below) is ROOT-CAUSED and FIXED at the HLE layer
-(session 29): our `sceKernelGetDirectMemorySize` answered 4 GiB while
-the engine derives its video pool from it - the pool starved, every
-surface allocation returned 0, and the zero base fields cascaded into
-the 0x719990-zero memset (E47/E48). The follow-on ntdll garbage crash
-(E49) is also FIXED (E50: FILE/printf guards + the SysvFormat cap). The
-live gate is E51: a guest NULL-deref at 0x8b215b (bit-array search over
-a NULL object) after the boot reaches the NetCtl phase. E53c pinned the
-exact mechanism (pool_alloc with index -1 from an unassigned manager
-object) and E54 fixed + tested the libSceNetCtl contract gap (the boot
-now runs with ZERO trap fallbacks), but the -1 assignment gate remains
-OPEN. **HAND-OFF (session 29 -> 30, Hard Rule 8): session 29 stops here
-with the gate open after a full session of work; session 30 owns it and
-runs it to resolution.** The anatomy to use (E53c/E54): two pool-index
-globals exist (0xEFE3A8/0xEFE418); the failing alloc's index comes from
-a per-heap-object field (working object host 0x94a560 vs failing
-0x973d20); find the ASSIGn step for that field (watch the working
-object's field write) and the init condition that skips the failing
-one.
+- E55: the address-mapping slip (data segment maps `file = guest +
+  0x6140`, code/rodata `+0x76d0`) corrected and byte-verified.
+- E56: the ENTIRE pool_alloc(-1) cascade decoded gate by gate with
+  transient probes (all reverted): our `sceAudioOutInit` stub answered
+  0x80260103 where the engine's system-object init (guest 0x939780)
+  requires 0 / 0x8026000e -> init returns 2 -> resolver NULL -> fn E
+  0x34 -> the workload check (0x92a510) tears BOTH TLSF pools down ->
+  the next pool_alloc(-1) faults at 0x8b215b.  The pools were never
+  broken (every alloc probe-verified non-NULL) - it was a TEARDOWN our
+  stub error triggered.
+- E57-E59 (commits 44c11c9, 896a776, 408915e): `sceAudioOutInit`,
+  `sceAudioOutOpen/SetVolume/Close`, `sceNetErrnoLoc` + `sceNetSocket`
+  contracts - each pinned from the guest's own compare/add/call site
+  (ADR-006), each TDD'd, each verified by the crash MOVING deeper.
+- E60 (ee37008): `sceGnmDrawInitDefaultHardwareState350` (count return
+  per the consumer at 0x703ec9) + the fios2 archive family with a
+  deterministic `GetMountBufferSize` (its garbage return fed allocation
+  sizes and made runs non-deterministic).  The boot stops crashing and
+  RUNS: the frame loop issues real draws.
+- E61 (3380811): the first-pixels machinery - `src/host/present.{h,cpp}`
+  (Win32 + StretchDIBits on a UI thread, headless test seam) and
+  `src/hle/libgnm_submit.{h,cpp}` (`sceGnmSubmitAndFlipCommandBuffers`,
+  ABI pinned at guest 0x13fcdd..0x13fd08) presenting registered buffers
+  through the ADR-017 seam.
 
-Remaining surface after that: the present/flip path (first pixels via
-libSceVideodec over ffmpeg + the GDI `PresentFrame` seam, ADR-017,
-~3-5 sessions), GNM submit + cmdproc (Phase 3), and the Fios2 remainder
-(PSARC archive layer, DH/Stat) + sscanf/Json2.
+**Current gate (INVESTIGATION 4 - the post-draw spin):** the frame loop
+draws (SetVsShader / SetPsShader350 / DrawIndexAuto x8, cmdBuffer
+cursors advancing correctly) but `sceGnmSubmitAndFlipCommandBuffers`
+never fires - the loop spins in pure guest code after the draws.  Three
+loop stubs still return trap garbage: `sceUserServiceGetEvent`
+(yH17Q6NWtVg), `sceSystemServiceGetStatus` (rPo6tV8D9bM),
+`sceGnmDingDong` (bX5IbRvECXk, args 0,4,0x44,1,1,0x50).  The standing
+block below carries the hypothesis table and evidence ledger.
+
+Remaining surface after that: the real GNM 350 register-state blob and
+cmdproc (Phase 3 proper, behind the same ADR-017 seam),
+libSceVideodec over hash-pinned ffmpeg (splash), the PSARC archive
+layer (the ADR-015 mount stubs say 'psarc contents NOT yet exposed'),
+and sscanf/Json2 as the engine demands.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
+
+**INVESTIGATION 4 (session 30, opened 2026-12-01): the post-draw spin -
+the frame loop draws but never submits.** Boot log (boot_30s.log,
+run ends at the smoke timeout, no crash): the engine runs its frame
+loop - `sceUserServiceGetEvent` (1x) + `sceSystemServiceGetStatus` (1x)
++ `sceGnmDingDong(0,4,0x44,1,1,0x50)` (1x), then SetVsShader /
+SetPsShader350 / DrawIndexAuto x8 with the command-buffer cursors
+advancing correctly (0x148e9a298 -> 0x148e9ac0c on one buffer,
+0x148e8a30c on a second) - and then nothing: no further HLE activity,
+no `sceGnmSubmitAndFlipCommandBuffers` (E61's wiring is unit-tested and
+waiting). The loop spins in pure guest code after the draws.
+
+### §3 Hypothesis table
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|---|---|---|---|---|---|
+| H1 | a loop stub's garbage return stalls the frame loop before the submit: `sceUserServiceGetEvent` (yH17Q6NWtVg) / `sceSystemServiceGetStatus` (rPo6tV8D9bM) answer garbage once each, then no more HLE calls | both fire exactly once at loop entry (lines 631-632) and the loop never polls again - a 'wait for state' whose answer is garbage could park the loop in a guest-side wait | the draws happen AFTER the polls, so the loop got past them once | pin both call sites (decode the trap's ret callers), implement TDD (GetStatus -> running state; GetEvent -> no-event code), re-run | the submit fires | 1 session |
+| H2 | `sceGnmDingDong` (bX5IbRvECXk) is the GPU bell / vsync wait: its completion flag is guest memory our HLE must signal; the engine spins on the flag after building the frame | its args (0,4,0x44,1,1,0x50) look like (queue, engineId, address/offset, ...) and it fires exactly once before the draws; the spin is pure guest code | it fired BEFORE the draws and the draws proceeded | decode its call site (0x71d5xx tail-jump table region) + who writes the bell flag; implement the signal (ADR-015 style) | the loop proceeds to the submit | 1 session |
+| H3 | the frame end waits on video-out flip state (`sceVideoOutGetFlipStatus` / `IsFlipPending` - OUR stubs!) and our answer says 'pending' forever | the wait is invisible in the trap log because the stubs are BOUND (no trap line) | no flip has been submitted yet, so a pending-wait would deadlock from frame 0 (but the first frame DID draw) | read our flip-status stub answers vs the engine's compare; a transient timeout stack dump settles which wait it is | the fix is in our video-out state | half session |
+
+Cheapest discriminator for all three at once: a transient timeout stack
+dump (SIG-style: after N seconds print the rbp-chain + rip of the guest
+thread - the crash_diag walker already does this on fault; a watchdog
+timer reuses it).  Revert before commit.
+
+### §5 Evidence ledger
+
+| # | Claim | Status | Evidence |
+|---|---|---|---|
+| E62 | The engine's frame loop runs and issues real draws: SetVsShader (gAhCn6UiU4Y) x2, SetPsShader350 (5uFKckiJYRM) x2, DrawIndexAuto (GGsn7jMTxw4) x8; cmdBuffer cursors advance 0x78 bytes/draw | FACT | boot_30s.log trap census + arg streams |
+| E63 | The run ends at the smoke timeout with NO crash and no further HLE calls after the last draw - the spin is in pure guest code | FACT | boot_30s.log tail |
+| E64 | The submit-and-flip path (E61) is implemented and unit-tested (330/329 green) but never reached at runtime | FACT | tests/libgnm_submit_test.cpp; no submitAndFlip log line |
+| E65 | `sceGnmSubmitAndFlipCommandBuffersForWorkload` (Ga6r7H6Y0RI) is still a trap and does NOT appear in the run either - the engine does not reach ANY submit variant | FACT | trap census |
+
+## RESOLVED (session 30) - INVESTIGATION 3: the workload-item memset / pool_alloc(-1) cascade
+
+**Status: RESOLVED end to end (E55-E58; commits 44c11c9, 896a776,
+408915e + docs 492593a).** The E32 memset, the E47/E48 video-pool
+starvation, the E49 ntdll crash, and the E51/E53c pool_alloc(-1) crash
+were one connected story whose final root cause was our own
+`sceAudioOutInit` error return (see Current Phase for the chain).  The
+original INVESTIGATION 3 material below is retained as history; its
+hypotheses are closed (H1 = TRUE but not the feeder, fixed E42; H2 =
+negative-lite, ADR-015 stub E43; H3 = TRUE, fixed E50; the desc-zero
+belief = probe-mis-anchored, corrected E47).
 
 **INVESTIGATION 3 (session 28e, opened 2026-12-01): E32 - the
 workload-item memset through NULL, observed through a crash filter
@@ -259,20 +314,23 @@ moot for this gate.
 
 ## Next Actions (in order)
 
-1. DONE (E29/E30/E31): container phase gate (E14) was a dump-arrangement
-   version mismatch (v1.00 cache served to the v1.04 eboot) AND a
-   guest-heap free-list leak (stale head entries, E31) - both fixed.
-   NEW GATE (E32): memset-through-NULL (dst=0x20) in the workload item
-   path; implement `sceFiosFileExistsSync` first (trap returns garbage,
-   prime suspect for the missing object), then decode the caller chain.
-   Tooling follow-up: harden the crash filter against report recursion
-   on a near-exhausted stack.
-2. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
-   layout is decoded - see the session-26 entry) + the present/flip
-   path (first pixels).
-3. GNM submit when the game submits; Fios2 remainder (PSARC/DH/Stat)
-   + unverified shapes (Rtc, SystemServiceGetStatus, dialogs) as
-   demanded.
+1. **INVESTIGATION 4 - the post-draw spin (see the standing block).**
+   Cheapest first: a transient timeout stack dump of the spinning guest
+   (reuse the crash_diag walker; revert before commit).  Then pin + TDD
+   the three loop stubs: `sceUserServiceGetEvent` (yH17Q6NWtVg),
+   `sceSystemServiceGetStatus` (rPo6tV8D9bM), `sceGnmDingDong`
+   (bX5IbRvECXk).  When the submit-and-flip fires, THE WINDOW SHOWS THE
+   FIRST FRAME (the E61 machinery is wired and unit-tested) = the
+   mission's first pixels.
+2. After pixels: flush the frame loop into steady state (flip status /
+   vsync pacing), then the splash pipeline (libSceVideodec over
+   hash-pinned ffmpeg - needs the vendoring decision record).
+3. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
+   behind the ADR-017 seam (replace the PM4 NOP placeholder in
+   libgnm_draw), GCN -> SPIR-V per the game's shader set.
+4. Fios2 remainder: PSARC archive layer (the ADR-015 mount stubs must
+   grow real contents - 'psarc contents NOT yet exposed'), DH/Stat,
+   sscanf/Json2 as the engine demands.
 
 ## RESOLVED (session 26) - the resource-registry miss / boot crash
 

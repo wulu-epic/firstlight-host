@@ -19,9 +19,10 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 |---|---|
 | PKG/PFS/SELF extraction stack | ✅ Done (EKPFS/PFS XTS/PFSC verified, `flpkg`) |
 | Loader / stub runtime | ✅ Done (native entry, TLS, TP shim, crash forensics, guest heap) |
-| Orbis system libraries (HLE) | ✅ Phase 2 done (native boot runs into the engine workload; 510-NID worklist) |
+| Orbis system libraries (HLE) | ✅ Phase 2 done (the boot runs the engine's frame loop and issues real draw calls; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
-| GNM -> Vulkan renderer | 📋 Phase 3 (next: first pixels) |
+| Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
+| GNM -> Vulkan renderer | 🚧 Frame loop draws via stubs (open gate: post-draw spin); real cmdproc = Phase 3 |
 | GCN -> SPIR-V shaders | 📋 Phase 3 |
 | Audio / input / engine / polish | 📋 Planned |
 

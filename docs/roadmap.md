@@ -22,10 +22,15 @@ arrangement never served + a guest-heap free-list leak, both fixed),
 and the workload-item gates (28e: a crash-filter recursion, a swapped
 `Reallocalign` ABI, and an always-true `sceFiosFileExistsSync` trap -
 all fixed; the boot now loads five lang/audio caches + `pulse.sprig`).
-The current gate (task 29) is a registry-element format-desc zero; its
-populator chain is pinned to engine fn 0x3823b0 (PROGRESS E46). The
-splash goal sits in Phase 3: it needs libSceVideodec over ffmpeg + the
-GDI present path (ADR-017).
+Sessions 29-30 then closed the big cascade (the registry-element
+desc-zero, the video-pool starvation, the ntdll garbage crash, and the
+pool_alloc(-1) crash: six call-site-pinned stub contracts, E47-E58) and
+session 30 landed the ADR-017 present seam + submit-and-flip wiring.
+The boot now RUNS THE ENGINE'S FRAME LOOP ISSUING REAL DRAW CALLS; the
+open gate is the post-draw spin (three loop stubs still trap - see
+PROGRESS.md INVESTIGATION 4). The splash goal sits in Phase 3: it needs
+libSceVideodec over ffmpeg + the GDI present path (ADR-017, seam
+implemented).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

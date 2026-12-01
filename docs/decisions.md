@@ -217,6 +217,14 @@ inline (`fios2_stubs_never_deliver_completions_inline`).
 
 ## ADR-017: PresentFrame seam - GDI first, Vulkan behind the same seam (2026-11-30)
 
+**Status (2026-12-01, session 30): IMPLEMENTED.**
+`src/host/present.{h,cpp}` (Win32 window + StretchDIBits on a dedicated
+UI thread, headless test seam) + `src/hle/libgnm_submit.{h,cpp}`
+(`sceGnmSubmitAndFlipCommandBuffers`, ABI pinned at guest
+0x13fcdd..0x13fd08) presenting registered display buffers through the
+seam. The seam is live; the engine's submit has not fired yet (the
+post-draw spin gate - PROGRESS.md INVESTIGATION 4).
+
 **Decision:** The splash milestone presents decoded video frames through
 a `PresentFrame(pixels, w, h)` seam whose first implementation is a GDI
 `StretchDIBits` blit into a Win32 window. Phase 3 swaps in a Vulkan
@@ -238,3 +246,36 @@ implementation file. Phase 3 replaces that one file's guts with a Vulkan
 swapchain + a staging upload; no callers change. The seam also gives
 Phase 3 a reference renderer: a known-good GDI frame next to the Vulkan
 one catches swapchain color/stride bugs on day one.
+
+## ADR-018: HLE contract-stub rules - install-order override + deterministic returns (2026-12-01, session 30)
+
+**Decision:** Two hard rules for call-site-pinned contract stubs
+(the ADR-006 class that overrides a generated error stub):
+
+1. **Install-order override.** A contract stub MUST be registered AFTER
+   `InstallServiceErrorStubs` (the generated error table) - the registry
+   keeps the last registration, so installing before it silently
+   restores the generic error return. Verified by the boot log: the
+   stub's own log line must appear (session 30 lost a debug round when
+   `sceAudioOutInit` was installed first and never fired).
+2. **Deterministic returns.** Any stub whose return value feeds the
+   engine's SIZE or INDEX bookkeeping (buffer sizing, allocation counts,
+   capacity math) must return a deterministic value - never a trap
+   fallback's register garbage. Session 30 proved the cost:
+   `sceFiosArchiveGetMountBufferSize` garbage fed direct-memory
+   allocation sizes, which fragmented the pool differently every run
+   (the same boot reached 636 lines one run and crashed at 40 the next).
+   A constant honest value is strictly better than non-determinism,
+   even when the constant is a documented placeholder.
+
+**Rationale:** Both rules address failure modes that look like engine
+bugs but are harness artifacts: (1) produces "my fix did nothing", (2)
+produces "the bug moves every run". Both cost a full debug round each in
+session 30.
+
+**Consequences:** The installer list in `tools/flboot/main.cpp` keeps
+contract stubs in a block after the generated error stubs with a
+comment. Placeholder returns that feed sizing must carry a comment
+naming the follow-up (e.g. the fios2 archive mount's "psarc contents
+NOT yet exposed", the GNM draw-init's PM4 NOP placeholder pending the
+real 350 register-state blob).
