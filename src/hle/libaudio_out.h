@@ -33,8 +33,27 @@ constexpr int32_t kAudioOutErrorAlreadyInit = static_cast<int32_t>(0x8026000e);
 // calls return kAudioOutErrorAlreadyInit (the engine accepts both).
 int64_t FL_SYSV_ABI AudioOutInit();
 
+// int sceAudioOutOpen(userId, type, index, numBuf, freq, flags): the
+// engine's own gate at 0x93986a (`test eax, eax; jle fail`) requires a
+// POSITIVE port handle.  Returns an incrementing handle starting at 1.
+int64_t FL_SYSV_ABI AudioOutOpen(int64_t userId, int64_t type, int64_t index,
+                                 int64_t numBuf, int64_t freq, int64_t flags);
+
+// int sceAudioOutSetVolume(handle, mask, volumes[8]): the engine does
+// not check the return (0x93987d..0x939882); returns 0 and records the
+// volumes (honest state for a later audio backend).
+int64_t FL_SYSV_ABI AudioOutSetVolume(int64_t handle, int64_t mask,
+                                      int64_t volumesPtr);
+
+// int sceAudioOutClose(handle): returns 0 for issued handles, a
+// kErrorEinval reject (logged) for unknown ones.
+int64_t FL_SYSV_ABI AudioOutClose(int64_t handle);
+
 // Test seam: back to the un-initialized state.
 void ResetAudioOutState();
+
+// How many ports are currently open (tests).
+int AudioOutOpenCount();
 
 void InstallLibaudioOut(nids::Registry* reg);
 
