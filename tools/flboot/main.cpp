@@ -57,6 +57,7 @@
 #include "nids/nid_db.h"
 #include "nids/nid_derive.h"
 #include "nids/trap_map.h"
+#include "hle/libnetctl.h"
 #include "nids/worklist.h"
 
 namespace {
@@ -86,6 +87,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibcInternalMath(reg);
     fl::hle::InstallLibcStdlib(reg);
     fl::hle::InstallLibcTimeMath(reg);
+    fl::hle::InstallLibnetctl(reg);
     fl::hle::InstallServiceErrorStubs(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);

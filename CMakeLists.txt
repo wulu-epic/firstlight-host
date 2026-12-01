@@ -43,6 +43,7 @@ add_library(fl_host STATIC
   src/hle/libkernel_memory.cpp
   src/hle/libc_string.cpp
   src/hle/libc_stdio.cpp
+  src/hle/libnetctl.cpp
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
   src/hle/printf_engine.cpp
@@ -164,6 +165,7 @@ add_executable(fl_tests
   tests/fios2_callback_test.cpp
   tests/libc_ctype_test.cpp
   tests/libkernel_services_test.cpp
+  tests/libnetctl_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
 )
