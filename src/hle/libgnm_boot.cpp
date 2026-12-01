@@ -1,4 +1,4 @@
-// Boot-advance GNM stubs — contracts pinned from the target's own
+// Boot-advance GNM stubs - contracts pinned from the target's own
 // queue-setup wrapper (see libgnm_boot.h). These are NOT the GNM driver;
 // they let the boot proceed past queue setup to reveal the next surface.
 #include "hle/libgnm_boot.h"

@@ -1,4 +1,4 @@
-// Tests for hle/fios2_core.h — context init/terminate and the time family.
+// Tests for hle/fios2_core.h - context init/terminate and the time family.
 // Time units are host-internal and only need mutual consistency (deadlines
 // are computed as now + interval); pinned here.
 #include <cstdint>
@@ -58,7 +58,7 @@ TEST(fios2_handle_family_roundtrips_a_file) {
 
     // Synchronous handle API (attr-first ABI, pinned by call-site disasm).
     // SceFiosFH is 32-bit wide (pinned: the game loads it with a DWORD
-    // read at its FHReadSync call site) � never write past 4 guest bytes.
+    // read at its FHReadSync call site) - never write past 4 guest bytes.
     uint32_t fh = 0;
     CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "art/x.bin", nullptr), 0);
     CHECK(fh != 0);
