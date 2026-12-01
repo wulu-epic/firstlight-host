@@ -54,11 +54,23 @@ void FL_SYSV_ABI MsFree(void* mspace, void* ptr) {
     if (m != nullptr) m->Free(ptr);
 }
 
-// sceLibcMspaceReallocalign(mspace, ptr, size, alignment): realloc that
-// honors alignment (family naming + dlmalloc mspace convention).
-void* FL_SYSV_ABI MsReallocalign(void* mspace, void* ptr, size_t size, size_t alignment) {
+// sceLibcMspaceReallocalign(mspace, ptr, alignment, size): realloc that
+// honors alignment. ARG ORDER PINNED FROM THE ENGINE'S OWN CALL SITE
+// (session 28e): the table-grow helper (guest 0x380fd0 -> PLT 0xa69b30,
+// slot 0xe978f0) passes alignment in rdx and size in rcx, and grow sizes
+// are (2*cap|1)*8 - never powers of two. The family-name analogy
+// (size, alignment) was wrong and every grow returned NULL (the non-pot
+// size read as "alignment"), which the engine memset through.
+void* FL_SYSV_ABI MsReallocalign(void* mspace, void* ptr, size_t alignment, size_t size) {
     Mspace* m = LookupMspace(mspace);
-    return m == nullptr ? nullptr : m->Realign(ptr, size, alignment);
+    void* p = m == nullptr ? nullptr : m->Realign(ptr, size, alignment);
+    if (p == nullptr) {
+        FL_LOG("fl: sceLibcMspaceReallocalign FAIL mspace=%p ptr=%p align=0x%llx "
+               "size=0x%llx",
+               mspace, ptr, static_cast<unsigned long long>(alignment),
+               static_cast<unsigned long long>(size));
+    }
+    return p;
 }
 
 size_t FL_SYSV_ABI MsMallocUsableSize(void* mspace, void* ptr) {

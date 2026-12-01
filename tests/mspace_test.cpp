@@ -192,3 +192,40 @@ TEST(mspace_largest_free_tracks_exhaustion_vs_fragmentation) {
         CHECK(m.Memalign(16, 64 * 1024) != nullptr);
     }
 }
+
+TEST(mspace_reallocalign_call_site_contract_align_then_size) {
+    // Contract pinned from the engine's OWN call site (session 28e,
+    // PROGRESS E38-E40): the table-grow helper (guest 0x380fd0) passes
+    // (mspace, ptr, ALIGNMENT, SIZE) - alignment in rdx, size in rcx -
+    // and grow sizes are (2*cap|1)*8, NEVER powers of two. The stub must
+    // grow to SIZE keeping ALIGNMENT. (It was pinned by analogy as
+    // (size, alignment); every grow then returned NULL - a non-pot size
+    // read as "alignment" - and the engine memset through it.)
+    alignas(64) static uint8_t region[1 << 20];
+    fl::nids::Registry reg;
+    fl::hle::InstallLibcMspace(&reg);
+    using CreateFn = void*(FL_SYSV_ABI*)(const char*, void*, size_t, void*);
+    using MemalignFn = void*(FL_SYSV_ABI*)(void*, size_t, size_t);
+    using RealignFn = void*(FL_SYSV_ABI*)(void*, void*, size_t, size_t);
+    using UsableFn = size_t(FL_SYSV_ABI*)(void*, void*);
+    auto fn = [&reg](const char* n) {
+        return reg.Resolve({"libc", "libc", fl::nids::NidValue(n)});
+    };
+    auto create = As<CreateFn>(fn("sceLibcMspaceCreate"));
+    auto memalign = As<MemalignFn>(fn("sceLibcMspaceMemalign"));
+    auto reallocalign = As<RealignFn>(fn("sceLibcMspaceReallocalign"));
+    auto usable = As<UsableFn>(fn("sceLibcMspaceMallocUsableSize"));
+    void* handle = create("heap", region, sizeof region, nullptr);
+    CHECK(handle != nullptr);
+
+    // Engine shape: grow a small table to 0x358 bytes (0x6b*8), align 16.
+    void* p = memalign(handle, 16, 32);
+    CHECK(p != nullptr);
+    std::memset(p, 0x5a, 32);
+    void* q = reallocalign(handle, p, 16, 0x358);  // (alignment, size)
+    CHECK(q != nullptr);  // non-pot size must not be rejected
+    CHECK_EQ(reinterpret_cast<uintptr_t>(q) % 16u, 0u);
+    CHECK(usable(handle, q) >= 0x358);
+    CHECK_EQ(static_cast<int>(static_cast<uint8_t*>(q)[0]), 0x5a);  // moved
+    std::memset(q, 0, 0x358);  // full-size write must be in-bounds
+}
