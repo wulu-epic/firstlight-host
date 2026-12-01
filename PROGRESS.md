@@ -52,18 +52,59 @@ further assets (`lang_english_text.xpps`), drives GNM submits, and hits
 the current gate (E32): a memset through a NULL object in the workload
 item path.
 
-**Current gate (task 29, session 28e):** decode the memset-through-NULL
-caller chain in the workload item path (anchored in E32). Prime suspect:
-`NwOHMRM2Ppw` = `sceFiosFileExistsSync` is still an unimplemented trap
-returning garbage - implement it TDD, call-site pinned first.
+**Current gate (task 29, session 28e):** the registry-element format-desc
+zero (E42 below) - the memset-through-NULL consumer at guest 0x1bde25
+reaches it through 0x719990 returning 0 on a zero packed desc. Decode
+the populator of the element's +0x100c0..+0x10100 block (the 0x1bexx
+lea-followed stores) and fix in our layer.
 
 Remaining surface after that: the present/flip path (first pixels via
 libSceVideodec over ffmpeg + the GDI `PresentFrame` seam, ADR-017,
-~3-5 sessions), GNM submit + cmdproc (Phase 3), the Fios2 remainder
-(PSARC archive layer, DH/Stat), and the unverified shapes (Rtc,
-SystemServiceGetStatus, dialogs) + sscanf/Json2.
+~3-5 sessions), GNM submit + cmdproc (Phase 3), and the Fios2 remainder
+(PSARC archive layer, DH/Stat) + sscanf/Json2.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
+
+**INVESTIGATION 3 (session 28e, opened 2026-12-01): E32 - the
+workload-item memset through NULL, observed through a crash filter
+that recurses.** Boot log (`boot_28e.log`): the engine loads
+`lang_english_text.xpps` (KCAP preads 152/316/659248/1MiB...), fires
+`sceGnmSubmitDone` (trap `yvZ73uQUqrk`, ~8x, garbage return) and
+`sceFiosFileExistsSync` (trap `NwOHMRM2Ppw`, 2x, lang paths), then the
+memset writes through dst=0x20 (VCRUNTIME140D+0x23600, rdi=0, rcx=rdx=
+0x20, rbx=0x11ff98f60). The crash filter's own stack walk then faults
+(ntdll+0x1f4f7 write-0) and recurses down the stack until process death
+(0xc0000005 storm, rsp drops 0x1600 per level).
+
+### §3 Hypothesis table
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|---|---|---|---|---|---|
+| H1 | `sceFiosFileExistsSync` garbage return (trap returns rax=garbage) makes the engine treat a missing path as existing, then a NULL object is memset | the trap fires 2x just before the crash with lang paths; unimplemented = ADR-006 violation | the lang cache then loads fine (open + preads succeed) | pin both call sites (decode at the trap's ret), implement TDD returning real existence from the game tree, re-run | the memset disappears or moves | 1 session |
+| H2 | `sceGnmSubmitDone` (yvZ73uQUqrk) garbage return: the engine's submit-done bookkeeping stores a garbage handle, later lookup NULLs, memset at +0x20 | 8 trap hits immediately before the crash; the crash is in the workload item path (E32 anchor) | the same trap fired earlier runs without crash? (unverified) | decode the guest call sites of both traps (domain-first), see what rax feeds; implement sceGnmSubmitDone (ADR-015 boot-advance) TDD | the memset disappears | 1 session |
+| H3 | crash-filter recursion hides the true failure signature (the report code writes through NULL while walking the dying stack) | the recursion is reproducible and dominates the log | the FIRST report is intact (line 514) | TDD a re-entrancy guard in the filter (report-once per thread, no report inside a report) | exactly one report, clean unwind | half session |
+
+### §5 Evidence ledger
+
+| # | Claim | Status | Evidence |
+|---|---|---|---|
+| E33 | First crash = memset write-0x20 in VCRUNTIME140D+0x23600, rdi=0, rcx=rdx=0x20, rbx=0x11ff98f60 (heap obj), main tid | FACT | boot_28e.log line 514 |
+| E34 | The report path re-enters CrashFilter: second crash in ntdll+0x1f4f7 (write-0) with rcx=previous rsp; rsp drops 0x1600/level until process death | FACT | lines 520+, the log tail |
+| E35 | Pre-crash trap sequence: NwOHMRM2Ppw x2 (rsi=0x11ff95c92/0x11ff960c2, xmm1="lang_eng") then yvZ73uQUqrk x8, interleaved with the lang-cache preads | FACT | lines 497-513 |
+| E36 | tp-heal #3 fired at g=0x4eeb97 (registry region) earlier in the run; healed | FACT | line 495 |
+| E37 | The memset's direct caller chain is host-side: VCRUNTIME memset <- `fl::hle::LcMemset` (flboot+0x62d8c, SysV->Win64 marshalling CORRECT) <- the tp-shim dispatch (flboot+0x9daf9) <- guest **0x605511** = the engine's table-grow path: `ptr = resizeThunk(desc)` then `memset(ptr, 0, count*8)` (call at 0x60550c, byte-verified). The thunk 0x69c7f0 = "resize {size@0, align@8} block": first grow -> `sceLibcMspaceMemalign(m, 0x10, size)`, later grows -> `sceLibcMspaceReallocalign(m, oldPtr, align, size)` (slots 0xe978e8 / 0xe978f0; PLT thunks 0xa69b20/0xa69b30; helpers 0x380fb0/0x380fd0 shuffle args) | FACT | stack-slot chain + capstone decodes (file delta 0x76d0 byte-anchored on the entry prologue) |
+| E38 | **OUR `MsReallocalign` has the args SWAPPED vs the call site.** The engine passes (mspace, ptr, ALIGNMENT=0x10, SIZE) - proven by the 0x380fd0 shuffle (rdx=align, rcx=size) - while our stub declares (mspace, ptr, size, alignment) "pinned by analogy" (its own comment admits it). With the swap, the engine's size arrives as `alignment` and vice versa. The memset dst = the thunk's return = **0x20** (the fault writes 0x20; crash regs rcx/rdx are memset-INTERNAL, not call args) | FACT (swap) / OPEN (the exact 0x20 mechanism) | source read + the shuffle decode; probe pending |
+| E39 | Only two NIDs trapped in the whole run: NwOHMRM2Ppw (sceFiosFileExistsSync) x2 and yvZ73uQUqrk (sceGnmSubmitDone) x5. Reallocalign/Memalign are BOUND (no trap) | FACT | full trap census of boot_28e_b.log |
+| E41 | Reallocalign fix VERIFIED (commit 1357380): the table grows now succeed; the boot advanced into the lang-cache stage (`lang_english_text_p.xpps`, 5,588 B - a path index) and hits a NEW gate: memset(dst=0, 0, 0x240000) - the engine's own format/renderer object path. Transient LcMemset probe (reverted before commit) pinned the call site to guest **0x1bde25** (`call 0xa68f20` = the memset import) in fn 0x1bdd10: `dst = q(0x719990) << 8`, count = (([obj+0x100dc]<<6 & 0xfffffc0)+0x40) * 0x701620() << cl = 0x240000. **0x719990(&obj->f100d4) returned 0.** 0x719990's classifier (0x701210) is pure rodata bit-test tables (NO HLE calls) - the zero comes from the object's packed format desc at [obj+0x100d4+0x10/0x14] | FACT (probe) / OPEN (why the desc is zero) | probe log + synced decode |
+| E40 | **E33 MECHANISM COMPLETE.** Engine table-grow (fn 0x6053f0, synced decode): fresh init uses desc{size=0x1a8, align=0x10} -> thunk -> `MsMemalign(m, 0x10, 0x1a8)` (CORRECT order). GROW path (0x6054c8): desc{size=(2*cap\|1)*8, align=0x10}, old ptr != 0 -> thunk -> `MsReallocalign(m, oldPtr, ALIGN, SIZE)` - our SWAPPED stub reads alignment=(2*cap\|1)\*8, which is NEVER a power of two -> `Mspace::Realign` returns nullptr -> `memset(nullptr, 0, N)` -> MSVC memset's aligned loop starts at alignup(0,32)=**0x20** -> first `vmovdqa [rcx]` faults at 0x20. Explains every E33 field. The first table grow after the 67 fresh registrations is exactly the workload item path of E32 | FACT | synced capstone decode (prologue 0x6053f0; the earlier window was mid-instruction - the 3 garbage insns before 0x60548a were decode desync, caught by the address-domain rule) |
+| E42 | **H1 VERDICT: TRUE but not the 0x719 gate's feeder.** `sceFiosFileExistsSync` contract pinned from all three call sites (0x21bac3/0x21bba7/0x3872dd: `xor edi,edi; mov rsi,path; call 0xa694c0` - the caller reads AL as a boolean and only then opens) and implemented over `Fios2Mount::Exists` (contract test + commit). The trap's 0xFFFFFFFF had answered "exists" for EVERY path. With truthful answers the boot loads five caches (lang text/audio x2 each) + `pulse.sprig.xpps` and reaches the sprig-build stage - but the same 0x719990-zero memset gate (dst=0, 0x240000) still fires right after `pulse.sprig.xpps` opens | FACT (contract + boot delta) | boot_28e_f.log vs boot_28e_c.log diff; tests green |
+| E43 | **H2 verdict: NEGATIVE-lite.** `sceGnmSubmitDone` got an ADR-015 zero-returning no-op; its thunk 0xa6a8c0 has NO static call site (no E8/rel32/imm64/imm32/abs32 xrefs anywhere in the eboot - indirect method-table dispatch only), so its contract stays call-site-unverified. The gate survived its fix too | FACT (xref scan) / OPEN (contract) | scan logs + the unchanged gate |
+| E44 | The gate's element is a STATIC registry row (guest **0xf84740**, 0xf920-stride; the crash rbx 0xf94740 = its runtime address). Its +0x100c0..+0x10100 descriptor block has NO rip-relative writers in EITHER address domain (write-opcode scan of all rip-relative forms) - the dword at +0x100e4 that 0x719990 reads is written through a register pointer or never populated. The element has ~110 `lea` xrefs; the 0x1bexx function family (same region as the 0x1bde25 memset site) both reads and writes it | FACT (scan) | writer scan logs, lea xref scan; PROCESS SLIP: the first scan targeted the runtime address as the guest VA (skill §7.4 address-domain, third hit this project) - caught because the output window looked wrong; always state the domain before scanning |
+
+**Next experiment:** decode the 0x1bexx lea-followed stores into the
+element's +0x100c0..+0x10100 block (function-scoped sweeps around
+0x1be217/0x1be405/0x1be63f/0x1be96d) to find the real populator of the
+packed desc at +0x100e4, then fix in our layer.
 
 **Investigation: why `[item+0x40]` (the progress method) is NULL at the
 state-9 park (opened 2026-11-30, session 28).** PIVOT (same session,
