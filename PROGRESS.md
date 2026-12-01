@@ -513,10 +513,32 @@ graphics SUBMISSION - the mission's first half.  The pixels-on-screen
 half remains: the ADR-017 `PresentFrame(pixels,w,h)` seam + a Win32
 window + `sceVideoOutSubmitFlip` -> seam wiring.
 
+### E61 (this commit) - the ADR-017 PresentFrame seam + submit-and-flip wiring
+
+The first-pixels machinery: `src/host/present.{h,cpp}` (Win32 window +
+StretchDIBits on a dedicated UI thread, headless test seam) and
+`src/hle/libgnm_submit.{h,cpp}` (`sceGnmSubmitAndFlipCommandBuffers`,
+nid xbxNatawohc, slot 0xe97f98) with the ABI pinned from the call site
+at guest 0x13fcdd..0x13fd08.  TDD: 2 tests (the first caught a real
+robustness bug - a partial frame against the full-frame copy).
+GREEN 330 clang / 329 MSVC.
+
+### Current gate: the post-draw spin (the submit never fires)
+
+boot_30s.log: the engine runs its frame loop and issues real draws
+(SetVsShader / SetPsShader350 / DrawIndexAuto x8, the command-buffer
+cursor advancing correctly) but `sceGnmSubmitAndFlipCommandBuffers`
+never fires - the loop spins in pure guest code after the draws.
+Still-trapping loop stubs: `sceUserServiceGetEvent` (yH17Q6NWtVg),
+`sceSystemServiceGetStatus` (rPo6tV8D9bM), `sceGnmDingDong` (bX5IbRvECXk,
+args 0,4,0x44,1,1,0x50).  NEXT: pin those three contracts (or take a
+timeout stack dump of the spinning guest), the submit fires, and the
+window shows the first frame = the mission's first pixels.
+
 ### Standing
 
-Tests: 328 clang / 327 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58),
-492593a (docs), 408915e (E59), + E60.
+Tests: 330 clang / 329 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58),
+492593a (docs), 408915e (E59), ee37008 (E60), + E61.
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;

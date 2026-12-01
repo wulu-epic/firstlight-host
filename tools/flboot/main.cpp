@@ -61,6 +61,7 @@
 #include "hle/libaudio_out.h"
 #include "hle/libnet.h"
 #include "hle/libgnm_draw.h"
+#include "hle/libgnm_submit.h"
 #include "nids/worklist.h"
 
 namespace {
@@ -97,6 +98,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibaudioOut(reg);
     fl::hle::InstallLibnet(reg);
     fl::hle::InstallLibgnmDraw(reg);
+    fl::hle::InstallLibgnmSubmit(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);
     fl::hle::InstallVideoOut(reg);

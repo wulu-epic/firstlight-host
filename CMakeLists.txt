@@ -47,6 +47,7 @@ add_library(fl_host STATIC
   src/hle/libaudio_out.cpp
   src/hle/libnet.cpp
   src/hle/libgnm_draw.cpp
+  src/hle/libgnm_submit.cpp
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
   src/hle/printf_engine.cpp
@@ -77,6 +78,7 @@ add_library(fl_host STATIC
   src/host/tp.cpp
   src/host/tp_heal.cpp
   src/host/crash_guard.cpp
+  src/host/present.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
@@ -172,6 +174,7 @@ add_executable(fl_tests
   tests/libaudio_out_test.cpp
   tests/libnet_test.cpp
   tests/libgnm_draw_test.cpp
+  tests/libgnm_submit_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
 )
