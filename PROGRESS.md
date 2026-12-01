@@ -84,6 +84,9 @@ the registry: nodes `{hash, key, obj, next}`, hash = hi32^lo32, the 67
 kind-12 containers of all_shaders.xpps register their KCAP chunk keys
 via Site1 (`0x4e60b0`). This key is a class nobody registers. Question:
 who SHOULD register `0x68a09bd572ba7bab`, and why does our chain not?
+**ANSWERED (E29, 2026-11-30/12-01):** nobody registers it in our run
+because we serve the v1.00 base cache; the v1.04 cache carries the
+chunk and the same Site1 loop registers it. CLOSED.
 
 ### §3 Hypothesis table
 
@@ -92,6 +95,20 @@ who SHOULD register `0x68a09bd572ba7bab`, and why does our chain not?
 | H1 | The method install lives in a completion-callback path whose timing the deferred fios2 completion (ADR-014 rev) re-orders relative to the real async worker | SUPERSEDED (E5) | a callback-status handler writes `[item+0x40]` |
 | H2 | The method comes from the Type-512/518 factory (`0x604820`/`0x604ab0`) - the install order is inverted vs the state machine's expectation | UNTESTED | those methods write a method pointer into an item field |
 | H3 | The submit `0x387f00` itself installs it and something unwinds it | UNTESTED | `0x387f00` writes `[+0x40]` and a later path clears it |
+| H-a (E15+) | The missing group table is CONSTRUCTED by the same init flow that builds the working singletons (0x26cbd7dc3's family registered at Site1 hit #5), gated on a condition our run fails (a stub return, a missing HLE value) | SUPERSEDED (E26+E29) | - |
+| H-b (E15+) | The table comes from a data source our parse skips (a KCAP sub-entry, or a second cache file the load chain never requests) | **CONFIRMED (E29)** | the constructor's input is a payload entry our parse drops |
+| H-c (E15+) | The table is created lazily by a get-or-create lookup (`0x4e9e50` family) but the crash path (`0x4eaab0`) bypasses create-on-miss - an engine order assumption | SUPERSEDED (E26+E29) | - |
+
+### 28d session plan (max information gain): capture Site1's CALLERS per
+hit (the constructor families), then decode the singleton family's
+constructor - the missing one is its expected sibling.
+
+### 28d OUTCOME (E29-E30): H-b confirmed. The "missing" table is a
+KCAP chunk record of the **v1.04** all_shaders.xpps - which our dump
+arrangement never surfaced (the update's game tree was only partially
+extracted in session 15, so the layered --game-root served the v1.00
+BASE cache to the v1.04 eboot). Data fix verified: the old gate is
+gone; boot reaches a NEW gate (see E30).
 
 ### §5 Evidence ledger
 
@@ -141,23 +158,34 @@ open investigation must not commit with this block unfilled.
 |---|---|---|---|---|
 | - | - | - | - | - |
 
-**Next action (max information gain):** decode the kind-12 factory
-bodies (`0x604820`/`0x604ab0`) + the init chain `0x81f9c38` - find the
-constructor of the missing table (E21: never constructed) and its
-input (a payload entry our parse skips? a 7th source?)
-
-ARCHIVED (answered by E15-E21): who registers resource
+**Next action (max information gain):** decode `0x4ed48a` (the caller
+of the write-through-NULL at `0x18e454`) and the callee's prologue -
+what object is NULL despite the v1.04 chunks (E30)?
+| E22 | Probe Site1 with CALLER capture (transient) + KCAP chunk-map + message-table re-verify | ALL 67 registrations come from ONE caller `0x3911b7` (the creation loop `0x391120-0x391243`); the67 registered keys are1:1 the KCAP chunk keys of all_shaders.xpps (all 67 found in the file, offsets 0x6d0..0x27eb0; chunk sizes = the record deltas, one anomaly 0x9a0 = a bigger payload, NOT a missed record). The file has exactly 67 chunk records - none missed. The message table re-verified at clean records: `merge`+`APPEND_TBID` share key `0x26cbd7dc3` with DIFFERENT sigs (key is NOT hash(name), NOT hash(name+sig)); `clear` appears twice with different keys. The `all_shaders.xpp` string exists (file 0xba3542) but has no code refs; pack-name strings: `%s.sprig.xpp`, `pulse.sprig.xpp`, `init_sound.sprig.xpp`, `common_sound.sprig.xpp`, `art/cache/psarc/%s.psarc`, `%s#%s#chunks.psarc` | The missing table is NOT in all_shaders.xpps (67/67 accounted for). But the registry has OTHER insert paths (the `0x1db2bc`->insert-core family registering hardcoded keys NOT in the 67) - the Site1 probe sees only kind-12 chunk objects. NEXT: probe BOTH registry insert entries (`0x4eee20`, `0x4e7820`) for the complete registration stream - does the missing key EVER get inserted (any registry)? |
+| E23 | Dual insert-probe (transient): Register core `0x4eee20` + insert thunk `0x4e7820` | Complete observed insert stream = 67 chunk registrations (Site1, caller `0x4e6100`) + 4 inserts of key `0xf9f1d6feba7437e` (caller `0x1db2c1`, the signal-family init `0x1db270`, one per instance). **The missing key `0x68a09bd572ba7bab` is NEVER inserted through any observed path.** Also: `0x4e7750` is a QUERY (writes 0xff to [rcx] on miss), not an insert; `0x4eef76` (node insert core) has zero direct call callers - reached via internal jumps and the `0x4e7820` tail thunk only |
+| E24 | Crash-function full decode + hash arithmetic (python, not by hand) | The function = a 3-lookup PROVIDER RESOLVER: look up group tables by (hash, key) with hash = hi32^lo32 (verified numerically: `0x27e19c68a977125e`->0x8e968e36, `0x5184999a03c01dc3`->0x52448459, `0x68a09bd572ba7bab`->0x1a1ae07e ALL match the code constants). Each table's entries are vtable objects filtered by a version field (`[obj+8]`, windows 0x3c3+ / 0x3bf+). Lookups 1+2 SUCCEED (their keys are all_shaders chunks); lookup 3 (the missing) derefs NULL on miss - unguarded. All three groups are SIBLINGS - two are file-backed chunks, the third is file-backed NOWHERE |
+| E25 | KCAP TOC structural parse + full streamed key scan of every dumped file | **THE TOC DECLARES 103 CHUNKS (not 67!)**: 12B entries {size, off, type} at TOC+0x120, count field 0x67=103 at +0x110. Types: 67x `0xb0010` (the registered kind-12 tables!), 30x `0xc0010` (rec70-99, key-bearing ~0x1b0B objects), 1x `0x60010`, 1x `0x30010`, 1x `0x100010`, 1x `0x120100`, 2x `0x160100` (big pages). The 30 `0xc0010` chunks carry u64 key-like fields - none equals the missing key and none hashes to 0x1a1ae07e. Chunked streamed scan of ALL dumped files: the key exists ONLY in update/eboot.bin + its pfs_image.dat (the dispatcher immediate) - zero in any game data. (Also fixed my earlier whole-file MemoryError scan by streaming.) |
+| E26 | Probe the node-creation core `0x4eef76` directly (key = `[r15]`) | Exactly **67 node creations - the missing key is NEVER created at any registry level, through any path**. The hash hi^lo is computed INLINE at `0x4eef87-0x4eef8e` (the session-24 rule confirmed in code). The 4 signal-family inserts did NOT pass through `0x4eef76` (they use their own node code) - so this probe is the complete global-registry stream: 67 chunk keys only |
+| E27 | Resolver-caller probe at `0x4eb41e` (stack read) + correction | First read logged `ret=0xbd82ee` = a FORMAT STRING (`"r %d %s:%i
+"` bytes before it) - at a MID-FUNCTION probe `[rsp]` reads LOCALS, not the return chain (the probe-object mis-anchoring rule, stack variant). The session-28b "guest rets" list is the same local-slot artifact for these values |
+| E28 | Re-probe frame-relative (`[rbp+8]`) | **The resolver is called from the 0x4ea892-family ORCHESTRATOR (continuation `0x4ea9b2`)** - the function E18 anchored: it first queries the working singleton `0xdd641260752018eb` via `0x4e9e50` (which is NOT get-or-create - decoded: a multi-match query over a per-object registry at `[rdi+0x520]/[+0x528]`, cap 0xff, returns NULL on miss), then walks `0x26cbd7dc3`'s table (entry `0xf9d831c8ce`), then the 3-lookup provider resolver. The provider resolution is ONE orchestrated step |
+| E29 | Parse the UPDATE's pfs_image.dat (PFSC v2 -> inner PFS; formats mirrored from src/pfs, throwaway script) + base-vs-update all_shaders.xpps compare | **ROOT CAUSE (version mismatch):** `0x68a09bd572ba7bab` is a chunk RECORD in the **v1.04** `art/cache/all_shaders.xpps` (675,448 B, 114 TOC chunks) at file `0x33308`: `{key=0x68a09bd572ba7bab, h2=0x358b1eb5, count=1}` - the same record shape as `copy_texture_ramp` at `0x257f8` (h2=0x2cd70eb6). The BASE file (549,496 B, 103 chunks) has NO such record. The update's game tree was never extracted (session 15 pulled only 5 small entries + eboot; `flpkg pfs extract` also unconditionally re-materializes the 2.55 GB PFSC, which discouraged full extraction), so `--game-root "update;base"` served the v1.00 BASE cache to the v1.04 eboot. E21's "never constructed" was an artifact of reading the wrong file's chunk list | The table WAS file-backed all along (H-b). Fix in OUR layer = dump arrangement (extract the update tree); the 11 added v1.04 chunks register through the same Site1 creation loop |
+| E30 | Smoke run with the v1.04 `all_shaders.xpps` in place (`dump/extracted/update/art/cache/all_shaders.xpps`) | The `0x4eb450` crash is GONE. The resolver returns (continuation `0x4ea9b2`); the cache loads with 9 preads (header 152 B, TOC 1736 B vs base 1552 B, payloads 130912/97024/130944/131056/130896/41488/11240). Boot advances to a NEW gate: write-through-NULL crash at guest `0x18e454` (fault `mov [rdi],rsi`-family with rdi=0; code@rip `c3 90 90 90 c5 fc 57 c0 48 89 37 48 c7 47 08 00`; args rcx=0xc0b0d8122a8c, rsi/rbx hash-shaped), called from `0x4ed48a` (dispatcher family), outer chain unchanged `0x30cd1d -> 0x1f642b0 -> 0x81f9c38 -> 0x7fb0748 x2` | Registry-miss gate CLOSED. New question: what object does `0x4ed48a` build/query that is NULL despite the 11 new chunks - decode `0x4ed48a` + the callee's prologue and diff the v1.04 chunks against v1.00 |
+ARCHIVED (answered by E15-E21 + E29): who registers resource
 key `0x68a09bd572ba7bab` (E14) - the container phase's first real step
 derefs a registry miss. The 67 KCAP chunks registered fine (session 25);
 this key class is new. Check the Type-512/518 factory products and any
 load step our fios2 surface may be skipping (PSARC layer still open).
+RESOLVED: it is a v1.04-cache chunk (E29); the factory/PSARC leads are
+moot for this gate.
 
 ## Next Actions (in order)
 
-1. Container phase gate (E14): the dispatcher `0x4eb2a0` queried with
-   `0x68a09bd572ba7bab` returns NULL -> crash at `[r12+0x98]`. Decode
-   the key's registrar (factory product vs a later-load artifact) and
-   why our chain does not produce it. Fix in OUR layer.
+1. DONE (E29/E30): container phase gate (E14) was a dump-arrangement
+   version mismatch - fixed by extracting the v1.04 all_shaders.xpps.
+   NEW GATE (E30): write-through-NULL at guest `0x18e454` called from
+   `0x4ed48a` (dispatcher family) despite the 11 new chunks - decode
+   `0x4ed48a` + the callee and diff v1.04 vs v1.00 chunks.
 2. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
    layout is decoded - see the session-26 entry) + the present/flip
    path (first pixels).
