@@ -43,6 +43,7 @@ Mspace::Mspace(uint8_t* base, size_t size) : base_(base), size_(size) {
 
 void Mspace::UnlinkFree(Block* b) {
     if (b->freePrev != nullptr) b->freePrev->freeNext = b->freeNext;
+    else freeList_ = b->freeNext;  // b was the head
     if (b->freeNext != nullptr) b->freeNext->freePrev = b->freePrev;
     b->freePrev = b->freeNext = nullptr;
 }
@@ -194,6 +195,15 @@ size_t Mspace::InUse() const {
         b = b->next;
     }
     return used;
+}
+
+size_t Mspace::LargestFree() const {
+    std::lock_guard<std::mutex> lk(m_);
+    size_t best = 0;
+    for (Block* b = freeList_; b != nullptr; b = b->freeNext) {
+        if (b->size > best) best = b->size;
+    }
+    return best;
 }
 
 Mspace* CreateMspace(void* base, size_t size) {

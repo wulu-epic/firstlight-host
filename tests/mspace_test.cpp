@@ -161,3 +161,34 @@ TEST(mspace_stubs_roundtrip_and_reject) {
     CHECK_EQ(destroy(handle), 0);
     CHECK(memalign(nullptr, 16, 8) == nullptr);  // strict: bad handle
 }
+
+TEST(mspace_largest_free_tracks_exhaustion_vs_fragmentation) {
+    alignas(64) static uint8_t region[1 << 20];
+    fl::hle::Mspace m(region, sizeof region);
+
+    // Fresh arena: one free block spanning the region minus its header.
+    const size_t fresh = m.LargestFree();
+    CHECK(fresh > sizeof region - 256);
+
+    // A big alloc must shrink the largest free block BELOW its own payload:
+    // the remaining tail is strictly smaller, and the allocated block must
+    // no longer appear in the free list (regression: stale head entries).
+    void* big = m.Memalign(16, 512 * 1024);
+    CHECK(big != nullptr);
+    CHECK(m.LargestFree() < 512 * 1024);
+
+    // Drain-refill cycle: everything freed must be reusable - a free-list
+    // that leaks entries loses blocks and the refill fails early.
+    std::vector<void*> ps;
+    for (;;) {
+        void* p = m.Memalign(16, 64 * 1024);
+        if (p == nullptr) break;
+        ps.push_back(p);
+    }
+    CHECK(ps.size() >= 7);  // 1 MiB arena minus the 512 KiB alloc
+    for (void* p : ps) m.Free(p);
+    m.Free(big);
+    for (size_t i = 0; i < ps.size(); ++i) {
+        CHECK(m.Memalign(16, 64 * 1024) != nullptr);
+    }
+}

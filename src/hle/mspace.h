@@ -20,13 +20,19 @@ public:
     size_t UsableSize(const void* ptr) const;
     size_t Capacity() const { return size_; }
     size_t InUse() const;
+    // Largest free block payload (fragmentation indicator for failure
+    // diagnostics: 264 B can fail against either full OR shattered).
+    size_t LargestFree() const;
 
 private:
     struct Block;  // internal header
 
     Block* FindFit(size_t payload, size_t alignment) const;
     void InsertFree(Block* b);
-    static void UnlinkFree(Block* b);
+    // Must update freeList_ when b is the head: a stale head entry leaves
+    // the LIVE block in the free list (session 28d - FindFit then splits
+    // live memory and the arena leaks until small allocs fail).
+    void UnlinkFree(Block* b);
 
     uint8_t* base_;
     size_t size_;
