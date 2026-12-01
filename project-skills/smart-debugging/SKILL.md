@@ -491,6 +491,16 @@ to test code and product code. Verified construction pitfalls in this project:
   hunting for the writer of the value. A corrupt-heap crash belongs to
   the ALLOCATOR's own invariants first (validate frees; tie layout
   constants to their structs with static_assert).
+- **A confident negative inherits the trust of its inputs (session
+  28d):** "this key is registered NOWHERE / the table is NEVER
+  constructed" is only as good as the DATA the run was serving. When
+  the code under study reads versioned assets, confirm the served
+  assets MATCH the binary's version before concluding a resource is
+  missing - a v1.04 binary fed a v1.00 asset cache produced correct
+  probes, a correct-looking "never constructed" verdict, and a wholly
+  wrong investigation (the table lived in the update's cache, which
+  the dump's extraction had never surfaced). One file-version
+  comparison would have replaced a day of constructor hunting.
 
 # 8. Final Investigation Report (Tier 2 Only)
 
@@ -597,3 +607,4 @@ commit hashes and test names are the right currency.
 | 2026-11-30 | A pointer field holding a small integer is a leaked SCALAR from a shared slot, not only an overflow (body §7.4): check shared/unioned slots and stale layout constants before hunting the value's writer; allocator invariants (validated frees, static_assert'd layout constants) come first for heap corruption. | Session 23 (commit ffbaef5): the mspace free-list link held 0x30 - the allocator's own back-offset value, because kHeader (32) no longer tracked sizeof(Block) (48) and shared the freeNext slot; Free also linked foreign frees unchecked. The fix + 3 regression tests moved the smoke past the corruption to the next real decode. | session 23 |
 | 2026-11-30 | The evidence/hypothesis write is an event-bound step INSIDE §3's loop (a mandatory write loop, banner in Mission), not a checkpoint niceness in §5; §5's trigger now reads "every experiment result", and the repo carries the enforcement (a standing investigation block in PROGRESS.md; AGENTS.md gates commits on it). Also §7.4: a probe def list sizes its own storage (code shape, not a verbal rule). | The gap this rule exists for recurred in three consecutive Tier-2 sessions (21, 23, 26): the rule sat ~150 lines after the workflow and triggered on "meaningful checkpoints", which defers to session end by design. Session 26's investigation built its full evidence chain (PROGRESS.md "RESOLVED (session 26)") without the required live table and wrote it only retrospectively. The probe-array overflow likewise recurred (sessions 25 and 26) despite the known note. The failure modes were placement, trigger phrasing, and friction; this change attacks all three. | session 26 review |
 | 2026-11-30 | A field probe anchored to the entry register can read a different object: re-derive the object from the code AT the read site (body §7.4). | Session 27 state-9 decode (probes reverted, evidence in PROGRESS.md): three probe iterations read the queue's and the workload's +0x40 before the query's actual rbx (the current item, assigned two instructions earlier at 0x3925f0) was traced; both misreads looked like plausible "method pointers" (a record count 6; a float pair 0x3f80000000000000) and each required the leaked-scalar rule to catch. The correct read (item +0x40 = NULL) identified the stall's mechanism in one step. | session 27 |
+| 2026-12-01 | -7.4 extended: a confident negative inherits the trust of its inputs - before concluding a resource is NEVER produced, verify the versioned data the run consumed matches the binary's version. | Sessions 28c-28d: live probes correctly proved "the table is never constructed" while the run served the v1.00 base shader cache to the v1.04 eboot; the table was a chunk of the v1.04 cache the dump's extraction had never surfaced (E29; commits 0fa9804, b64873f). Six experiments (E21-E28) chased a phantom constructor; one file-version comparison redirected the session. | session 28d |
