@@ -83,6 +83,7 @@ add_library(fl_host STATIC
   src/pfs/inflate_raw.cpp
   src/pfs/pfsc_reader.cpp
   src/pfs/pfs_volume.cpp
+  src/pfs/game_tree.cpp
   src/pfs/pfs_walk.cpp
   src/pfs/pfs_extract.cpp
   third_party/puff/puff.c
@@ -146,6 +147,7 @@ add_executable(fl_tests
   tests/rsa_private_test.cpp
   tests/ekpfs_test.cpp
   tests/pfs_image_test.cpp
+  tests/game_tree_test.cpp
   tests/pfs_dirent_test.cpp
   tests/pfs_dinode_test.cpp
   tests/pfs_fmap_test.cpp
