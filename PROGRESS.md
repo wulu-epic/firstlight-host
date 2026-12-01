@@ -482,11 +482,41 @@ reading address 0xFFFFFFFF (rax = 0xffffffff).  Return-address cluster:
 Next: decode 0x6df9f8's function, find the -1 consumer (likely another
 index/handle field left at -1), fix.
 
+### E60 (this commit) - GNM draw-init + fios2 archive; the boot reaches DRAW CALLS
+
+Two remaining trap fallbacks were the last boot blockers:
+
+1. `sceGnmDrawInitDefaultHardwareState350` (slot 0xe97da8, nid
+   yb2cRhagD1I): the command-stream writer at guest 0x703ec4 consumes the
+   return as a DWORD COUNT (`cursor += ret*4`); the trap's garbage cursor
+   (0x548E81FFC) faulted the writer at guest 0x70425e.  Implemented with
+   a PM4 IT_NOP placeholder payload (honest: the real 350 register-state
+   blob lands with the GNM -> Vulkan phase) and the call-site count
+   return.
+2. `sceFiosArchiveGetMountBufferSize` (slot 0xe973b8, nid ERmiOK9VT0g):
+   its return feeds the engine's direct-memory allocation - the garbage
+   return fragmented the pool and made every run NON-DETERMINISTIC (the
+   valid 0xdbff0000 video-pool map at offset 0x68000000 failed only when
+   earlier garbage-fed allocs shifted).  Now deterministic (0x1000).
+   `sceFiosArchiveMount`/`Unmount` (nids pIU8u6VsLM8 / YfTBBU5nONQ, call
+   site guest 0x9f756..0x9f7a3) are ADR-015 boot-advance stubs (psarc
+   contents NOT yet exposed - the follow-up).
+
+### MILESTONE (boot_30r.log): the boot reaches GRAPHICS SUBMISSIONS
+
+No crash; the engine runs its loop and issues real draw calls:
+`sceGnmSetVsShader` -> `sceGnmSetPsShader350` -> `sceGnmDrawIndexAuto`
+(a real indexed draw, cmdBuffer=0x148e8a30c indexCount=7).  Remaining
+trap fallbacks are draw-family stubs (their returns feed the command
+stream) and libc __isfinitef.  The boot pipeline reaches the first
+graphics SUBMISSION - the mission's first half.  The pixels-on-screen
+half remains: the ADR-017 `PresentFrame(pixels,w,h)` seam + a Win32
+window + `sceVideoOutSubmitFlip` -> seam wiring.
+
 ### Standing
 
-Tests: 321 clang / 320 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58).
-Each gate fix moves the boot deeper; first pixels needs the remaining
-gates cleared then the PresentFrame seam (ADR-017).
+Tests: 328 clang / 327 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58),
+492593a (docs), 408915e (E59), + E60.
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;

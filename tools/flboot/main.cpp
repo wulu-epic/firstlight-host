@@ -60,6 +60,7 @@
 #include "hle/libnetctl.h"
 #include "hle/libaudio_out.h"
 #include "hle/libnet.h"
+#include "hle/libgnm_draw.h"
 #include "nids/worklist.h"
 
 namespace {
@@ -95,6 +96,7 @@ void InstallAll(fl::nids::Registry* reg) {
     // returns with call-site-pinned contracts (E54/E57).
     fl::hle::InstallLibaudioOut(reg);
     fl::hle::InstallLibnet(reg);
+    fl::hle::InstallLibgnmDraw(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);
     fl::hle::InstallVideoOut(reg);

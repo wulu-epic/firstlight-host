@@ -126,6 +126,47 @@ int32_t FL_SYSV_ABI SceFiosFileExistsSync(Fios2Fh fh, const char* path) {
     return e ? 1 : 0;
 }
 
+// Archive mount family (session 30, E60).  Contracts pinned from the
+// call site at guest 0x9f756..0x9f7a3: rdi=out rsi=mountPath
+// rdx=archivePath rcx=buffer r8/r9=params [rsp]=&struct{+0:dword=1};
+// the return lands at [rsp+0x1c] and the flow continues (checked later).
+// sceFiosArchiveGetMountBufferSize's return feeds the engine's buffer
+// allocation - its trap-fallback garbage fragmented the direct-memory
+// pool and made every run wobble (session 30) - so it is deterministic.
+constexpr int64_t kArchiveMountBufferSize = 0x1000;
+}  // namespace
+
+int64_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(void* params) {
+    (void)params;
+    FL_LOG("fios2: archiveGetMountBufferSize -> 0x%llx (deterministic)",
+           static_cast<unsigned long long>(kArchiveMountBufferSize));
+    return kArchiveMountBufferSize;
+}
+
+int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
+                                        const char* archivePath, void* buffer,
+                                        int64_t p8, int64_t p9, void* params) {
+    (void)buffer;
+    (void)p8;
+    (void)p9;
+    (void)params;
+    FL_LOG("fios2: archiveMount '%s' <- '%s' -> 0 (ADR-015 boot-advance; "
+           "psarc contents NOT yet exposed)",
+           mountPath ? mountPath : "(null)", archivePath ? archivePath : "(null)");
+    if (out != nullptr) *static_cast<int32_t*>(out) = 0;
+    return 0;
+}
+
+int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b) {
+    (void)a;
+    (void)b;
+    FL_LOG("fios2: archiveUnmount -> 0");
+    return 0;
+}
+
+namespace {
+// (remaining file-local helpers continue below)
+
 }  // namespace
 
 void InstallLibFios2(fl::nids::Registry* reg) {
@@ -157,6 +198,10 @@ void InstallLibFios2(fl::nids::Registry* reg) {
     r("sceFiosIOFilterAdd", reinterpret_cast<void*>(&SceFiosIOFilterAdd));
     r("sceFiosIOFilterRemove", reinterpret_cast<void*>(&SceFiosIOFilterRemove));
     r("sceFiosFileExistsSync", reinterpret_cast<void*>(&SceFiosFileExistsSync));
+    r("sceFiosArchiveGetMountBufferSize",
+      reinterpret_cast<void*>(&SceFiosArchiveGetMountBufferSize));
+    r("sceFiosArchiveMount", reinterpret_cast<void*>(&SceFiosArchiveMount));
+    r("sceFiosArchiveUnmount", reinterpret_cast<void*>(&SceFiosArchiveUnmount));
 }
 
 }  // namespace fl::hle

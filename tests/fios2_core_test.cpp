@@ -6,6 +6,8 @@
 #include <fstream>
 #include <string>
 
+#include "hle/libfios2.h"
+
 #include "hle/fios2_core.h"
 #include "hle/fios2_handles.h"
 #include "hle/libfios2.h"
@@ -154,3 +156,19 @@ TEST(fios2_file_exists_sync_call_site_contract) {
 }
 
 }  // namespace
+
+TEST(archive_mount_buffer_size_is_deterministic) {
+    const int64_t a = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr);
+    const int64_t b = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr);
+    CHECK_EQ(a, b);
+    CHECK(a >= 0x1000);
+}
+
+TEST(archive_mount_returns_success) {
+    int32_t out = -1;
+    CHECK_EQ(fl::hle::SceFiosArchiveMount(&out, "/data", "/app0/data.psarc",
+                                          nullptr, 0, 0, nullptr),
+             0);
+    CHECK_EQ(out, 0);
+    CHECK_EQ(fl::hle::SceFiosArchiveUnmount(nullptr, nullptr), 0);
+}
