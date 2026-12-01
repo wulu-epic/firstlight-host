@@ -7,6 +7,7 @@
 #include <windows.h>
 #endif
 
+#include "host/crash_guard.h"
 #include "host/tp.h"
 #include "host/tp_heal.h"
 #include "nids/nid_db.h"
@@ -20,6 +21,8 @@ namespace {
 const fl::nids::Registry* g_reg = nullptr;
 uint64_t g_tlsTcb = 0;
 uint64_t g_loadBias = 0x10000;  // guest vaddr = runtime address - bias (main.cpp kLoadBias)
+fl::host::CrashReportGuard g_reportGuard;  // report-once per thread; never
+                                           // a report inside a report (E34)
 
 
 #ifdef _WIN32
@@ -118,6 +121,15 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
             }
         }
     }
+    // REPORT ADMISSION (session 28e, E34): a fault inside this report path
+    // (unwinding a dying stack) re-entered this vectored filter and the
+    // reports recurred down the stack until the process died of the storm.
+    // The guard refuses nested and repeat reports for this thread; the
+    // refused exception keeps searching and the first report stands.
+    const unsigned long reportTid = static_cast<unsigned long>(GetCurrentThreadId());
+    if (!g_reportGuard.TryBegin(reportTid)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     std::fprintf(stderr,
                  "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx(g=0x%llx) "
                  "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
@@ -186,6 +198,15 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     {
         CONTEXT ctxCopy = *c;
         DWORD64 imageBase = 0;
+        // A frame's return slot on a dying stack may be unreadable; the
+        // deref would replace this report with a nested fault (E34).
+        const auto readable = [](uint64_t p) {
+            MEMORY_BASIC_INFORMATION m{};
+            return p >= 0x10000 &&
+                   VirtualQuery(reinterpret_cast<const void*>(p), &m,
+                                sizeof m) != 0 &&
+                   m.State == MEM_COMMIT;
+        };
         for (int frame = 0; frame < 16; ++frame) {
             const uint64_t ip = ctxCopy.Rip;
             std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(ip));
@@ -193,6 +214,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
                 RtlLookupFunctionEntry(static_cast<DWORD64>(ip), &imageBase, nullptr);
             if (rf == nullptr) {
                 // Leaf: its return address is at [rsp].
+                if (!readable(ctxCopy.Rsp)) break;
                 ctxCopy.Rip = *reinterpret_cast<uint64_t*>(ctxCopy.Rsp);
                 ctxCopy.Rsp += 8;
             } else {
@@ -205,6 +227,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         std::fprintf(stderr, "\n");
     }
     std::fflush(stderr);
+    g_reportGuard.Finish(reportTid);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif

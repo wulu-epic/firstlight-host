@@ -72,6 +72,7 @@ add_library(fl_host STATIC
   src/hle/equeue.cpp
   src/host/tp.cpp
   src/host/tp_heal.cpp
+  src/host/crash_guard.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
@@ -127,6 +128,7 @@ add_executable(fl_tests
   tests/mspace_test.cpp
   tests/libc_math_test.cpp
   tests/host_tp_test.cpp
+  tests/crash_guard_test.cpp
   tests/tls_template_test.cpp
   tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
