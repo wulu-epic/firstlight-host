@@ -206,7 +206,11 @@ not the result status. Ground truth: both wrappers (`0x202ea0`,
 `0x204940`) forward the int to the end consumer, which feeds it to
 `sceFiosOpGetActualCount` / `sceFiosOpDelete` (thunks `0xa69100` /
 `0xa690f0`) - a status value cannot be a handle. The corrected
-contract is `cb(userPtr, opHandle, event=1, code)`. Our deferred pump
-currently passes the result code in arg2 (latent bug, benign today:
-handle 0 -> EINVAL -> the part-copy skips); the fix carries the handle
-through `Fios2EnqueueCompletion` (PROGRESS session 28, E10).
+contract is `cb(userPtr, opHandle, event=1, code)`. Fixed the same
+day (session 28b): the deferred queue carries the handle and the
+submits create it before firing (`fios2_callback_arg2_is_the_op_
+handle_even_on_error`). A companion defect found in the same
+investigation: a completion delivered INLINE inside a stub re-enters
+the engine's non-nestable fios2 lock dance and wedges the host mutex
+(PROGRESS E12-E13) - delivery is therefore worker-thread-only, never
+inline (`fios2_stubs_never_deliver_completions_inline`).

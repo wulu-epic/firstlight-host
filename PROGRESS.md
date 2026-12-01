@@ -49,19 +49,16 @@ synchronous completion collapsed the engine's workload chain into one
 submit and skipped the container-creation phase). The boot parks
 HEALTHY (EXIT=124, zero guest crashes, zero trap aborts).
 
-**The current gate is decoded to mechanism (session 28):** the state-9
-budgeted streaming loader waits on 6 sub-work entries (the KCAP payload
-reads of all_shaders.xpps). Five complete; the sixth's op never reports
-done. The delivery side is healthy (all 8 fios2 completions enqueue and
-deliver), but the read-completion callback for the sixth op reaches
-`scePthreadMutexLock` and NEVER RETURNS: the engine's fios2 op-registry
-lock dance (a manual recursion counter paired with our recursive
-HostMutex) diverges, our mutex stays held, and the next cross-thread
-lock blocks forever. The session-27 "missing progress method"
-(`[item+0x40]`) is secondary - the query tolerates NULL. Next (28b):
-TDD the HostMutex divergence + a latent callback-ABI bug (our pump
-passes the result code where the op HANDLE belongs - the contract is
-`cb(userPtr, opHandle, event=1, code)`, ADR-016 revision).
+**The state-9 gate is CLOSED (session 28b):** the wedge was our own
+deferred-completion delivery running callbacks inline inside fios2
+stubs - the engine's non-nestable lock dance (`Lock; inc` / `dec; if 0:
+Unlock`) then left the host mutex held forever (E13). Delivery is now
+worker-thread-only, and the callback's arg2 carries the real op HANDLE
+(ADR-016 revision). The boot advances past state 9 into the container
+phase, whose first real step hits a registry miss: the dispatcher
+(`0x4eb2a0`) queried with key `0x68a09bd572ba7bab` (never registered)
+returns NULL and the caller derefs `[r12+0x98]` (E14 - the next gate,
+task 29).
 
 Remaining surface after that: the KCAP `.xpps` shader container + the
 present/flip path (first pixels, ~2 focused sessions), GNM submit +
@@ -82,7 +79,7 @@ Open until the fix lands (session 28b).
 
 | # | Hypothesis | Status | Prediction |
 |---|---|---|---|
-| H1 | The method install lives in a completion-callback path whose timing the deferred fios2 completion (ADR-014 rev) re-orders relative to the real async worker | UNTESTED | a callback-status handler writes `[item+0x40]` |
+| H1 | The method install lives in a completion-callback path whose timing the deferred fios2 completion (ADR-014 rev) re-orders relative to the real async worker | SUPERSEDED (E5) | a callback-status handler writes `[item+0x40]` |
 | H2 | The method comes from the Type-512/518 factory (`0x604820`/`0x604ab0`) - the install order is inverted vs the state machine's expectation | UNTESTED | those methods write a method pointer into an item field |
 | H3 | The submit `0x387f00` itself installs it and something unwinds it | UNTESTED | `0x387f00` writes `[+0x40]` and a later path clears it |
 
@@ -102,6 +99,10 @@ Open until the fix lands (session 28b).
 | E10 | ABI ground truth: the fios2-op trampoline `0x202ea0` == the attr wrapper `0x204940` shape | `cb(userPtr, HANDLE, event=1, code)`: arg1=userPtr (struct whose `+0x18` = the engine op), **arg2 = the fios2 OP HANDLE** (fed to `sceFiosOpGetActualCount`), arg3=event (must be 1), arg4=code. Both wrappers: `mov eax,esi; mov rsi,rdi; cmp edx,1` | **LATENT ABI BUG (our layer):** our pump calls `cb(userPtr, status, 1, status)` - arg2 should be the op HANDLE, not the result code. With status=0, GetActualCount(0) returns EINVAL (negative) so the part-copy is skipped and 5/6 ops complete anyway - but the real handle must flow through (fix with the mutex fix next session). Thunks named: `0xa68eb0`=memcpy, `0xa690f0`=sceFiosOpDelete, `0xa69100`=sceFiosOpGetActualCount |
 | E11 | Watchdog thread sample at the park | ALL threads in ntdll waits - no thread spinning in guest code; a wedged/blocked thread is consistent (a mutex wait lands in ntdll) | Rules out the infinite-list-walk spin; points at a BLOCK |
 | E12 | **DECISIVE bisection probes:** `cb-lock` (`0x2049f6`, the cb's `scePthreadMutexLock` site) vs `after-thunks` (`0x204b23`) | **`cb-lock=8 hits`, `after-thunks=7`, `cb-skip-path=7`** - the 8th callback (entry 5) reaches the lock call and NEVER RETURNS | **THE WEDGE IS IN OUR OWN MUTEX HLE.** The engine's fios2 op-registry lock dance (a manual recursion counter `[global+8]` paired with our recursive HostMutex) diverges - our mutex stays HELD and the next cross-thread lock blocks forever. H6 (precise): the HostMutex depth diverges from the guest's counter (the once-init race `[global+0xc]` between the boot thread's poll `0x204640` and the worker's callback, and/or a same-thread pump re-entry under the session-26 re-lock tolerance). Run-to-run variance (which entry wedges) = timing. NEXT (session 28b): TDD the divergence in `HostMutex`/`scePthreadMutexLock`/`Init`, plus the E10 handle fix |
+| E13 | **Session 28b root cause + FIX (TDD).** Constructive analysis of HostMutex vs the dance: the dance is `Lock; inc counter` / `dec counter; if 0: Unlock` - NESTED use calls Lock N times but Unlock ONCE, so our depth ends at N-1 and m_ is held FOREVER. The nesting source was OUR delivery: fios2 stub entries pumped completions synchronously, and stubs run inside the dance (thunks under the lock - the poll `0x204640` calls `sceFiosOpGetActualCount` in its critical section) | **FIX:** delivery is worker-thread-only (plus explicit test pumps); the 7 inline `Fios2PumpCompletions()` calls in libfios2.cpp/libkernel_time.cpp removed. Second fix (E10): `Fios2EnqueueCompletion` carries the op HANDLE; the submits create the handle BEFORE firing (the old `MakeOp(c.Done(...))` fired before the handle existed) | Tests RED first (`(g_rec.opHandle) == (0)` failed), GREEN after. **VERIFIED:** the boot clears state 9 - the 6 sub-work entries complete and the state machine advances into the container phase (the old park is gone) |
+| E14 | **The next gate (container phase, task 29):** after the advance, GUEST CRASH `0xc0000005` at `0x4eb450(g=0x4eb450)` `access=read 0x98`, `rcx=68a09bd572ba7bab` | The resource-registry DISPATCHER (`0x4eb2a0`) queried with key `0x68a09bd572ba7bab` - the key session 24 flagged as never registered - returns NULL and the caller derefs `[r12+0x98]` | The container phase first real step wants a resource class we never register. Task 29: who registers `0x68a09bd572ba7bab` (a factory product? a later-load artifact?) and why our chain does not |
+
+**RESOLUTION (session 28b):** the state-9 gate is CLOSED. Root cause: our deferred-completion delivery ran callbacks inline inside fios2 stubs, which the engine non-nestable lock dance turned into a permanently-held host mutex (E12-E13). Fixed by worker-only delivery + the op-handle ABI fix (E10); verified by the boot advancing into the container phase (E14).
 
 **None open.** This block is the mandatory write surface (skill:
 MANDATORY WRITE LOOP). When a Tier-2 investigation starts, open it;
@@ -125,17 +126,18 @@ open investigation must not commit with this block unfilled.
 |---|---|---|---|---|
 | - | - | - | - | - |
 
-**Next action (max information gain):**
+**Next action (max information gain):** decode who registers resource
+key `0x68a09bd572ba7bab` (E14) - the container phase's first real step
+derefs a registry miss. The 67 KCAP chunks registered fine (session 25);
+this key class is new. Check the Type-512/518 factory products and any
+load step our fios2 surface may be skipping (PSARC layer still open).
 
 ## Next Actions (in order)
 
-1. Session 28b: TDD the mutex divergence in HostMutex /
-   scePthreadMutexLock / Init (the once-init race `[global+0xc]` + the
-   re-lock depth vs the guest's recursion counter) AND the fios2
-   callback handle fix (cb arg2 = the op HANDLE, not the result code -
-   the pump must carry the handle through Fios2EnqueueCompletion). The
-   wedged scenario is known exactly (standing block E12); entry-5's
-   read (9344 B @ 540152) reproduces it.
+1. Container phase gate (E14): the dispatcher `0x4eb2a0` queried with
+   `0x68a09bd572ba7bab` returns NULL -> crash at `[r12+0x98]`. Decode
+   the key's registrar (factory product vs a later-load artifact) and
+   why our chain does not produce it. Fix in OUR layer.
 2. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
    layout is decoded - see the session-26 entry) + the present/flip
    path (first pixels).
@@ -284,6 +286,20 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 28b - the state-9 wedge FIXED; the boot enters
+  the container phase):** Root cause (E13): our deferred completion
+  delivered callbacks INLINE inside fios2 stubs, and the engine's
+  fios2 lock dance (`Lock; inc counter` / `dec counter; if 0: Unlock`)
+  is non-nestable - nested use locks N times, unlocks once, and our
+  HostMutex stayed held forever. Fix: delivery is worker-thread-only
+  (the 7 inline pumps removed); the callback's arg2 now carries the
+  real op HANDLE (the old `MakeOp(c.Done(...))` fired before the handle
+  existed). TDD: `fios2_callback_arg2_is_the_op_handle_even_on_error`
+  + `fios2_stubs_never_deliver_completions_inline` (RED first). Boot
+  verification: the 6 sub-work entries complete and the state machine
+  advances - the state-9 park is GONE. New gate (E14): the container
+  phase's first step crashes at the dispatcher `0x4eb450` with key
+  `0x68a09bd572ba7bab` (never registered) - task 29.
 - **2026-11-30 (session 28 - the state-9 gate decoded to mechanism; the
   wedge is in OUR OWN mutex HLE):** The gate = state 9 -> 10 (`0x38ff20`)
   when the 6 sub-work entries (the KCAP payload reads) complete; five
