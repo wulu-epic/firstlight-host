@@ -414,6 +414,80 @@ status must be 4 - so the boot advances past the shader-cache stage.
 (entry) splits H1/H2/H3 simultaneously; H4 is decoded only if that run
 exonerates the others.
 
+## Session 30 (2026-11-30) - E55-E58: the pool-alloc(-1) cascade root-caused end to end; two gates fixed
+
+### E55 - the address-mapping slip was mine (4th address slip), corrected
+
+The probe `ret=` values are HOST addresses; the true failing call site is
+guest 0x8fb5b5 (ret 0x8fb5ba) which loads `edi = [0xEFE3A8]` - the pool-0
+index global.  File mapping corrected and byte-verified: the code/rodata
+segment maps `file = guest + 0x76d0`, the data segment maps
+`file = guest + 0x6140` (the vtable at guest 0xE90460 lives at file
+0xE965A0 - reading it at +0x76d0 produced the wrong table and cost a
+full decode round).
+
+### E56 - the full cascade (every gate decoded + probe-verified)
+
+Transient page-watch + one-shot INT3 probes (all reverted) mapped the
+entire failure chain:
+
+1. pool-0 (12 MiB) and pool-1 (10 MiB) are created fine - tlsf_create
+   receives the full sizes and EVERY pool_alloc SUCCEEDS (probe-verified:
+   0x4308, 0x800, 0x520, 0x78-byte allocs all non-NULL).
+2. The workload init check (0x92a510) runs 6 gates; GATE 4 failed -
+   fn D (0x901440 -> fn E 0x901040) returned 0x34 ('not found').
+3. fn E's table grow (0x9008e0) is fine; the 0x34 came from fn E's
+   resolver call (0x939470) returning NULL.
+4. The resolver builds a system object (0x78 pool-1 alloc - fine),
+   constructs it (vtable at guest 0xE90460), calls vtable[2] = the init
+   at guest 0x939780; the init must return 1.
+5. The init gates on the thunk at guest 0xa69da0 (slot 0xe97a28, nid
+   JfEPXVxhFqA = sceAudioOutInit): 0 = ok, 0x8026000e = already-init ok,
+   anything else -> return 2 ('not ready') - the compare is the guest's
+   own at 0x9397af..0x9397b8.
+6. Our generated error stub returned 0x80260103 -> init=2 -> resolver
+   NULL -> fn E 0x34 -> check (0x92a510) returns 2 -> its caller (check X
+   0x927f70) returns 2 -> the workload init's cleanup (0x8dabd9) DESTROYED
+   both TLSF pools (writing -1 to 0xEFE3A8/0xEFE418) -> the next
+   pool_alloc(-1) dispatched into entry[-1] (the dispatcher 0x8b1300 has
+   no bounds check) -> obj 0 -> the tlsf bit-search faulted at guest
+   0x8b215b.
+
+### E57 (commit 44c11c9) - sceAudioOutInit contract
+
+`src/hle/libaudio_out.{h,cpp}`: first call 0, later calls 0x8026000e
+(the engine's accepted already-init value).  Install AFTER
+InstallServiceErrorStubs - the first attempt was silently overwritten by
+the generated error stub (caught by the missing boot-log line).  TDD:
+3 tests.  Verified: the boot log shows 'sceAudioOutInit -> 0' then
+'-> 0x8026000e (already init)'.
+
+### E58 (commit 896a776) - sceAudioOutOpen/SetVolume/Close contracts
+
+The init's next gate (0x939862) requires sceAudioOutOpen to return a
+handle > 0 (`test eax, eax; jle fail` at 0x93986a).  Real NIDs from the
+import records (flinspect --slot, never guessed): Open ekNvsT22rsY
+(slot 0xe98150), Close s1--uE9mBFw (0xe98158), SetVolume b+uAV89IlxE
+(0xe98170).  Contracts: Open returns incrementing handles from 1;
+SetVolume/Close return 0; unknown handle = logged kErrorEinval.  TDD:
+3 more tests.  VERIFIED (boot_30o.log): Open -> 1 and SetVolume -> 0
+fire, the four big buffer allocations proceed (0xe00000, 0x1200000,
+0x2400000, 0x300d00), and the crash MOVES to a new site.
+
+### Current gate: guest 0x6df9f8 (NEW - after the audio gate cleared)
+
+The boot allocates the four big buffers and faults at guest 0x6df9f8
+reading address 0xFFFFFFFF (rax = 0xffffffff).  Return-address cluster:
+0x57c2f4/0x57c0c0 (a caller pair), 0x6cfd68, 0x1147db4/0x1147cb5.
+Next: decode 0x6df9f8's function, find the -1 consumer (likely another
+index/handle field left at -1), fix.
+
+### Standing
+
+Tests: 321 clang / 320 MSVC.  HEAD chain: 44c11c9 (E57), 896a776 (E58).
+Each gate fix moves the boot deeper; first pixels needs the remaining
+gates cleared then the PresentFrame seam (ADR-017).
+
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
   a data-arrangement bug in our dump handling + a real free-list bug in
