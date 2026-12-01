@@ -90,7 +90,7 @@ evidence - never guessed. MSVC note (ADR-003): register-capture variadic stubs
 are exercised on clang-cl only; MSVC tests cover the same engine via the v*
 family.
 
-### ADR-013: Guest-call TP shim + self-healing fault recovery
+## ADR-013: Guest-call TP shim + self-healing fault recovery
 The game's TLS access reads `fs:[0]` and the TCB is established via `wrfsbase` (a host-ABI
 contract the PS4 codegen assumes). Windows preserves FS.base across ordinary calls but
 destroys it on waitable transitions (pinned by `tests/host_tp_test.cpp`), and async APC/timer
