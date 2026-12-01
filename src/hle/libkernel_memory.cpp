@@ -1,5 +1,6 @@
 #include "hle/libkernel_memory.h"
 
+#include "base/log.h"
 #include "base/sysv.h"
 #include "hle/kernel_errors.h"
 #include "mem/address_space.h"
@@ -32,7 +33,16 @@ mem::AddressSpace& Space() { return HleAddressSpace(); }
 uint32_t FL_SYSV_ABI AllocDirect(uint64_t start, uint64_t end, uint64_t len,
                                  uint64_t alignment, int32_t /*memoryType*/,
                                  uint64_t* offset) {
-    return Pool().Allocate(start, end, len, alignment != 0 ? alignment : 0x1000, offset);
+    const uint32_t rc =
+        Pool().Allocate(start, end, len, alignment != 0 ? alignment : 0x1000, offset);
+    if (rc != 0) {
+        FL_LOG("fl: sceKernelAllocateDirectMemory FAIL rc=0x%x start=0x%llx end=0x%llx "
+               "len=0x%llx align=0x%llx",
+               rc, static_cast<unsigned long long>(start),
+               static_cast<unsigned long long>(end), static_cast<unsigned long long>(len),
+               static_cast<unsigned long long>(alignment));
+    }
+    return rc;
 }
 
 uint32_t FL_SYSV_ABI ReleaseDirect(uint64_t offset, uint64_t len) {
@@ -42,7 +52,13 @@ uint32_t FL_SYSV_ABI ReleaseDirect(uint64_t offset, uint64_t len) {
 uint32_t FL_SYSV_ABI MapDirect(void** addr, uint64_t len, int32_t prot, int32_t /*flags*/,
                                uint64_t offset, uint64_t /*alignment*/) {
     (void)prot;  // host pages are RW; RWX only where code runs (documented)
-    return Pool().Map(Space(), kDirectMapBase, addr, len, offset);
+    const uint32_t rc = Pool().Map(Space(), kDirectMapBase, addr, len, offset);
+    if (rc != 0) {
+        FL_LOG("fl: sceKernelMapDirectMemory FAIL rc=0x%x len=0x%llx offset=0x%llx",
+               rc, static_cast<unsigned long long>(len),
+               static_cast<unsigned long long>(offset));
+    }
+    return rc;
 }
 
 uint64_t FL_SYSV_ABI GetDirectMemorySize() { return Pool().PoolSize(); }

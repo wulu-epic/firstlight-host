@@ -1,6 +1,7 @@
 #include "hle/libc_mspace.h"
 
 
+#include "base/log.h"
 #include "base/sysv.h"
 #include "hle/mspace.h"
 #include "nids/nid_derive.h"
@@ -15,7 +16,13 @@ namespace {
 void* FL_SYSV_ABI MsCreate(const char* name, void* base, size_t size, void* opt) {
     (void)name;
     (void)opt;
-    return CreateMspace(base, size);
+    void* h = CreateMspace(base, size);
+    if (h == nullptr) {
+        FL_LOG("fl: sceLibcMspaceCreate FAIL name=%s base=%p size=0x%llx",
+               name != nullptr ? name : "(null)", base,
+               static_cast<unsigned long long>(size));
+    }
+    return h;
 }
 
 int32_t FL_SYSV_ABI MsDestroy(void* mspace) {
@@ -26,7 +33,20 @@ int32_t FL_SYSV_ABI MsDestroy(void* mspace) {
 // sceLibcMspaceMemalign(mspace, alignment, size) — call-site verified.
 void* FL_SYSV_ABI MsMemalign(void* mspace, size_t alignment, size_t size) {
     Mspace* m = LookupMspace(mspace);
-    return m == nullptr ? nullptr : m->Memalign(alignment, size);
+    void* p = m == nullptr ? nullptr : m->Memalign(alignment, size);
+    if (p == nullptr) {
+        FL_LOG("fl: sceLibcMspaceMemalign FAIL mspace=%p align=0x%llx size=0x%llx "
+               "capacity=0x%llx inUse=0x%llx largestFree=0x%llx",
+               mspace, static_cast<unsigned long long>(alignment),
+               static_cast<unsigned long long>(size),
+               static_cast<unsigned long long>(m != nullptr ? m->Capacity() : 0),
+               static_cast<unsigned long long>(m != nullptr ? m->InUse() : 0),
+               static_cast<unsigned long long>(m != nullptr ? m->LargestFree() : 0));
+    } else if (size >= (1ull << 20)) {
+        FL_LOG("fl: sceLibcMspaceMemalign BIG size=0x%llx -> %p",
+               static_cast<unsigned long long>(size), p);
+    }
+    return p;
 }
 
 void FL_SYSV_ABI MsFree(void* mspace, void* ptr) {
