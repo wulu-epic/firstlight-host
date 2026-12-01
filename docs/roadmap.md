@@ -19,11 +19,13 @@ shader-cache workload (the 8 KCAP preads of all_shaders.xpps), the
 engine's container-creation phase, and PARKS HEALTHY (EXIT=124, zero
 guest crashes, zero trap aborts - sessions 22-26: the fios2 ABI re-pins,
 the mspace heap-integrity fix, and the ADR-014 revision to async
-completion delivery). Session 27 decoded the remaining boot gate to one
-field: the state-9 streaming loader waits on the current item's progress
-method (`[item+0x40]`), which the submit never installed - fix that and
-the shader stage completes. The splash goal sits in Phase 3: it needs
-libSceVideodec over ffmpeg + a real present path.
+completion delivery). Session 28 decoded the remaining boot gate to
+mechanism: the state-9 streaming loader waits on 6 sub-work reads, and
+the last one's completion callback wedges inside OUR mutex HLE (the
+engine's fios2 lock dance diverges from HostMutex) - fix that plus the
+callback-handle ABI bug and the shader stage completes. The splash
+goal sits in Phase 3: it needs libSceVideodec over ffmpeg + a real
+present path.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

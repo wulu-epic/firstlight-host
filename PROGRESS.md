@@ -49,16 +49,19 @@ synchronous completion collapsed the engine's workload chain into one
 submit and skipped the container-creation phase). The boot parks
 HEALTHY (EXIT=124, zero guest crashes, zero trap aborts).
 
-**The current gate is decoded to one field (session 27):** the engine's
-workload state machine advances 2->6->7->8->9 and parks at state 9 (the
-budgeted streaming loader), waiting on the current item's PROGRESS
-METHOD (`[item+0x40]`) - which is NULL. The query (guest `0x3870d0`)
-skips the call, so the item's progress (`[item+0x60]` = 1, stale) never
-advances and the state never advances. The item WAS created by the
-submit (guest `0x387f00`) - its `[+0x68]` holds the recorder's packed
-args `{4, 0x1c}` - but the method was never installed. Next: why
-`[item+0x40]` is NULL (the submit path's method installation vs the
-deferred-completion timing).
+**The current gate is decoded to mechanism (session 28):** the state-9
+budgeted streaming loader waits on 6 sub-work entries (the KCAP payload
+reads of all_shaders.xpps). Five complete; the sixth's op never reports
+done. The delivery side is healthy (all 8 fios2 completions enqueue and
+deliver), but the read-completion callback for the sixth op reaches
+`scePthreadMutexLock` and NEVER RETURNS: the engine's fios2 op-registry
+lock dance (a manual recursion counter paired with our recursive
+HostMutex) diverges, our mutex stays held, and the next cross-thread
+lock blocks forever. The session-27 "missing progress method"
+(`[item+0x40]`) is secondary - the query tolerates NULL. Next (28b):
+TDD the HostMutex divergence + a latent callback-ABI bug (our pump
+passes the result code where the op HANDLE belongs - the contract is
+`cb(userPtr, opHandle, event=1, code)`, ADR-016 revision).
 
 Remaining surface after that: the KCAP `.xpps` shader container + the
 present/flip path (first pixels, ~2 focused sessions), GNM submit +
@@ -69,11 +72,11 @@ sscanf/Json2.
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
 **Investigation: why `[item+0x40]` (the progress method) is NULL at the
-state-9 park (opened 2026-11-30, session 28).** The item is created by
-the submit at guest `0x387f00` (recorder path, packed args
-`{4, 0x1c}` = 0x40000001c in `[+0x68]`) but its progress-method slot
-`[+0x40]` is never installed; the query `0x3870d0` skips the NULL call
-and state 9 spins.
+state-9 park (opened 2026-11-30, session 28).** PIVOT (same session,
+E5-E12): the `[item+0x40]` question resolved SECONDARY (the query
+tolerates NULL) - the investigation became "why the last sub-work op
+never completes" and landed on a wedge in OUR OWN mutex HLE (E12).
+Open until the fix lands (session 28b).
 
 ### §3 Hypothesis table
 
@@ -126,11 +129,13 @@ open investigation must not commit with this block unfilled.
 
 ## Next Actions (in order)
 
-1. Why [item+0x40] (the progress method) is NULL at the state-9 park:
-   the submit path (0x387f00) method installation vs the deferred
-   completion timing (ADR-014 rev). This is the boot's last gate before
-   the shader stage completes. (Session 27 decoded the stall to exactly
-   this field; see the session-27 log entry.)
+1. Session 28b: TDD the mutex divergence in HostMutex /
+   scePthreadMutexLock / Init (the once-init race `[global+0xc]` + the
+   re-lock depth vs the guest's recursion counter) AND the fios2
+   callback handle fix (cb arg2 = the op HANDLE, not the result code -
+   the pump must carry the handle through Fios2EnqueueCompletion). The
+   wedged scenario is known exactly (standing block E12); entry-5's
+   read (9344 B @ 540152) reproduces it.
 2. The shader-cache parse (all_shaders.xpps = KCAP; the header/index
    layout is decoded - see the session-26 entry) + the present/flip
    path (first pixels).
@@ -279,6 +284,23 @@ status must be 4 - so the boot advances past the shader-cache stage.
 exonerates the others.
 
 ## Recent Log
+- **2026-11-30 (session 28 - the state-9 gate decoded to mechanism; the
+  wedge is in OUR OWN mutex HLE):** The gate = state 9 -> 10 (`0x38ff20`)
+  when the 6 sub-work entries (the KCAP payload reads) complete; five
+  complete, the sixth's op never reports done (poll `0x204640`:
+  `[op+0x1c8]==2`). Elimination chain (write-loop, block E1-E12):
+  delivery healthy (all 8 completions enqueue AND deliver), the
+  read-completion callback's done-gate reached by 5/6 ops, and the
+  decisive bisection `cb-lock=8 hits / after-thunks=7` - the wedged
+  callback reaches `scePthreadMutexLock` and never returns. The engine's
+  fios2 op-registry lock dance (manual recursion counter + our
+  recursive HostMutex) diverges and the mutex stays held. Also found:
+  the callback contract is `cb(userPtr, opHandle, event=1, code)` (arg2
+  is a HANDLE - ADR-016 revision; our pump passes the result code -
+  latent bug, queued with the fix). Transient probes + delivery logs
+  reverted. Skill §7.4: long linear sweeps from a correct start desync
+  across embedded data and report confident zeros - function-scoped
+  search only. Both toolchains green (291 tests).
 - **2026-11-30 (session 27 - the 64-bit fios2 fix + the state-9 stall
   DECODED to one missing method pointer):** (1) `fix: 64-bit fios2 file
   offsets` (f55870b): std::fseek/ftell take 32-bit long on Windows and

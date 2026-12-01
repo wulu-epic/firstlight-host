@@ -9,9 +9,14 @@
 namespace fl::hle {
 
 // Completion callback, pinned from the game's own trampoline (file-vaddr
-// 0x202ea0): called as cb(userPtr, status, event, code) with event == 1
-// at completion and a negative Fios2 error in status/code on failure.
-// The 4th argument is an INVISIBLE passthrough — the trampoline forwards
+// 0x202ea0): called as cb(userPtr, opHandle, event, code) with event == 1
+// at completion and a negative Fios2 error in code on failure. ARG2 IS
+// THE FIOS2 OP HANDLE, not a status (session 28: the end consumer feeds
+// it to sceFiosOpGetActualCount and sceFiosOpDelete - thunks 0xa69100 /
+// 0xa690f0). KNOWN BUG (tracked, PROGRESS session 28): the deferred
+// pump currently passes the result code in arg2; it must carry the
+// handle through Fios2EnqueueCompletion.
+// The 4th argument is an INVISIBLE passthrough - the trampoline forwards
 // rcx untouched to its handler (guest 0x202ec0), which uses it as the
 // RESULT CODE: 0 = success, anything else is written to op->+0x7c and
 // read back as the error (session 21: host garbage in rcx aborted the

@@ -200,3 +200,13 @@ SITE: sibling functions in one library can carry different argument
 shapes (Fios2: open/read = attr-first, seek/tell/getsize = FH-first
 attr-less - session 22's two crashes). `tests/fios2_callback_test.cpp`
 and `tests/host_tp_test.cpp` cover both halves.
+
+**Revision (2026-11-30, session 28):** arg2 is the fios2 OP HANDLE,
+not the result status. Ground truth: both wrappers (`0x202ea0`,
+`0x204940`) forward the int to the end consumer, which feeds it to
+`sceFiosOpGetActualCount` / `sceFiosOpDelete` (thunks `0xa69100` /
+`0xa690f0`) - a status value cannot be a handle. The corrected
+contract is `cb(userPtr, opHandle, event=1, code)`. Our deferred pump
+currently passes the result code in arg2 (latent bug, benign today:
+handle 0 -> EINVAL -> the part-copy skips); the fix carries the handle
+through `Fios2EnqueueCompletion` (PROGRESS session 28, E10).
