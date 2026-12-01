@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 #endif
 
 #include "host/crash_guard.h"
@@ -15,6 +16,43 @@
 #include "nids/import_registry.h"
 
 namespace fl::bootdiag {
+#ifdef _WIN32
+// One unwind step in its own no-unwind function (skill §7: contain the
+// blast radius): RtlVirtualUnwind dereferences frame slots unguarded and
+// FAULTS on a dying stack - the E34 "second crash" inside the report IS
+// this walk faulting, which truncated the chain to one frame. SEH here
+// keeps the frames printed so far and stops cleanly. EstablisherFrame
+// must be a real out-param: RtlVirtualUnwind WRITES it (NULL = write-0,
+// the exact fault signature of the old walk).
+static bool StepUnwind(CONTEXT* ctx, DWORD64* imageBase) {
+    const uint64_t ip = ctx->Rip;
+    __try {
+        RUNTIME_FUNCTION* rf =
+            RtlLookupFunctionEntry(static_cast<DWORD64>(ip), imageBase, nullptr);
+        if (rf == nullptr) {
+            // Leaf: its return address is at [rsp].
+            MEMORY_BASIC_INFORMATION m{};
+            if (ctx->Rsp < 0x10000 ||
+                VirtualQuery(reinterpret_cast<const void*>(ctx->Rsp), &m,
+                             sizeof m) == 0 ||
+                m.State != MEM_COMMIT) {
+                return false;
+            }
+            ctx->Rip = *reinterpret_cast<uint64_t*>(ctx->Rsp);
+            ctx->Rsp += 8;
+        } else {
+            ctx->Rip = 0;
+            DWORD64 establisher = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, *imageBase, ip, rf, ctx,
+                             nullptr, &establisher, nullptr);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;  // walk faulted on the dying stack; frames so far stand
+    }
+    return ctx->Rip != 0 && ctx->Rip != ip;
+}
+#endif
+
 namespace {
 
 
@@ -198,31 +236,21 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     {
         CONTEXT ctxCopy = *c;
         DWORD64 imageBase = 0;
-        // A frame's return slot on a dying stack may be unreadable; the
-        // deref would replace this report with a nested fault (E34).
-        const auto readable = [](uint64_t p) {
-            MEMORY_BASIC_INFORMATION m{};
-            return p >= 0x10000 &&
-                   VirtualQuery(reinterpret_cast<const void*>(p), &m,
-                                sizeof m) != 0 &&
-                   m.State == MEM_COMMIT;
-        };
-        for (int frame = 0; frame < 16; ++frame) {
+        for (int frame = 0; frame < 24; ++frame) {
             const uint64_t ip = ctxCopy.Rip;
-            std::fprintf(stderr, " %016llx", static_cast<unsigned long long>(ip));
-            RUNTIME_FUNCTION* rf =
-                RtlLookupFunctionEntry(static_cast<DWORD64>(ip), &imageBase, nullptr);
-            if (rf == nullptr) {
-                // Leaf: its return address is at [rsp].
-                if (!readable(ctxCopy.Rsp)) break;
-                ctxCopy.Rip = *reinterpret_cast<uint64_t*>(ctxCopy.Rsp);
-                ctxCopy.Rsp += 8;
-            } else {
-                ctxCopy.Rip = 0;
-                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ip, rf, &ctxCopy,
-                                 nullptr, nullptr, nullptr);
+            const HMODULE hm = reinterpret_cast<HMODULE>(
+                RtlPcToFileHeader(reinterpret_cast<void*>(ip),
+                                  reinterpret_cast<void**>(&imageBase)));
+            char modName[64] = "?";
+            if (hm != nullptr) {
+                GetModuleBaseNameA(GetCurrentProcess(), hm, modName, sizeof modName);
             }
-            if (ctxCopy.Rip == 0 || ctxCopy.Rip == ip) break;
+            std::fprintf(stderr, " %s+0x%llx", modName,
+                         static_cast<unsigned long long>(ip - imageBase));
+            if (!StepUnwind(&ctxCopy, &imageBase)) {
+                std::fprintf(stderr, " <walk-stop>");
+                break;
+            }
         }
         std::fprintf(stderr, "\n");
     }

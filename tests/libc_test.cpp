@@ -9,6 +9,7 @@
 #include "base/sysv.h"
 #include "hle/libc_all.h"
 #include "hle/printf_engine.h"
+#include "seh_op_runner.h"
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
 #include "test_harness.h"
@@ -280,4 +281,126 @@ TEST(libc_registration_complete_for_verified_set) {
         "frexpf", "ldexpf", "pow", "powf", "tanf",
     };
     for (const char* n : names) CHECK(f.Fn(n) != nullptr);
+}
+
+TEST(libc_vsnprintf_enforces_the_buffer_cap) {
+    // Contract (session 29, E50): the format engine must ENFORCE the
+    // caller's cap. The vendored engine's _vsnprintf hardcodes
+    // maxlen=(size_t)-1 and our SysvFormat dropped its `n` entirely, so
+    // every local `char buf[4096]` format in the stubs was unbounded: a
+    // long format smashed the printf engine's own frames (the saved
+    // `out` callback slot under _ntoa_format) and the next callback
+    // jump went through garbage (boot_29d: the crash inside `call rax`
+    // under _ntoa_format). The cap holds, output is NUL-terminated at
+    // the cap, and the return is the untruncated length (C99 snprintf).
+    LibcFixture f;
+    using VsnprintfFn = int32_t (FL_SYSV_ABI*)(char*, size_t, const char*, void*);
+    auto vsnprintf_fn = As<VsnprintfFn>(f.Fn("vsnprintf"));
+    char buf[8];
+    std::memset(buf, 0xAA, sizeof buf);
+    fl::hle::SysvVaCtx ctx{};
+    ctx.va_list.gp_offset = 0;
+    ctx.va_list.fp_offset = offsetof(fl::hle::SysvVaCtx, reg_save_area.fp);
+    ctx.va_list.reg_save_area = &ctx.reg_save_area;
+    CHECK_EQ(vsnprintf_fn(buf, 4, "AAAAAAAA", &ctx.va_list), 8);  // true length
+    CHECK_EQ(buf[3], '\0');                                       // NUL at the cap
+    CHECK_EQ(static_cast<unsigned char>(buf[4]), 0xAAu);          // untouched past cap
+    CHECK_EQ(static_cast<unsigned char>(buf[7]), 0xAAu);
+}
+
+
+namespace {
+struct FileOpArgs {
+    void* fn;
+    void* a;
+    void* b;
+    void* c;
+    void* d;
+    int kind = 0;  // 0 open/read, 1 vfprintf
+    unsigned long long ret;
+};
+void runFileOp(void* v) {
+    auto* x = static_cast<FileOpArgs*>(v);
+    using OpenFn = void* (FL_SYSV_ABI*)(const char*, const char*);
+    using RdFn = unsigned long long (FL_SYSV_ABI*)(void*, unsigned long long,
+                                                   unsigned long long, void*);
+    using VfFn = int (FL_SYSV_ABI*)(void*, const char*, void*);
+    // dispatch by the slot the test filled: a=first arg, b=second, d=fourth
+    if (x->kind == 1) {
+        x->ret = static_cast<unsigned long long>(reinterpret_cast<VfFn>(x->fn)(
+            x->a, static_cast<const char*>(x->b), x->c));
+    } else if (x->c == nullptr) {
+        x->ret = reinterpret_cast<unsigned long long>(
+            reinterpret_cast<OpenFn>(x->fn)(static_cast<const char*>(x->a),
+                                            static_cast<const char*>(x->b)));
+    } else {
+        x->ret = reinterpret_cast<RdFn>(x->fn)(x->a, reinterpret_cast<unsigned long long>(x->b),
+                                               reinterpret_cast<unsigned long long>(x->c), x->d);
+    }
+}
+}  // namespace
+
+TEST(libc_file_stubs_reject_garbage_pointers_honestly) {
+    // Contract (session 29, E49): a FILE stub reached with a garbage
+    // string or an unknown handle must answer honestly - reject with an
+    // error and a log carrying the guest caller and observed pointers
+    // (skill §7.4) - and must never forward garbage into the host CRT.
+    // Observed failure (boot_29c.log): fopen(path, mode) with one
+    // unmapped pointer faults inside the host CRT's
+    // MultiByteToWideChar and kills the process. A fault inside the
+    // probe is itself the RED result (RunOpSeh contains it).
+    LibcFixture f;
+    auto* bogus = reinterpret_cast<void*>(static_cast<uintptr_t>(0xbb4923feull));
+    {
+        FileOpArgs x{};
+        x.fn = f.Fn("fopen");
+        x.a = const_cast<char*>("ok.txt");
+        x.b = bogus;
+        CHECK(fl::test::RunOpSeh(&runFileOp, &x));  // must not fault
+        CHECK_EQ(x.ret, 0ull);                     // honest NULL
+    }
+    {
+        FileOpArgs x{};
+        x.fn = f.Fn("fopen");
+        x.a = bogus;
+        x.b = const_cast<char*>("rb");
+        CHECK(fl::test::RunOpSeh(&runFileOp, &x));
+        CHECK_EQ(x.ret, 0ull);
+    }
+    {
+        FileOpArgs x{};
+        x.fn = f.Fn("fread");
+        x.a = const_cast<char*>("buf8bytes");
+        x.b = reinterpret_cast<void*>(1);
+        x.c = reinterpret_cast<void*>(8);
+        x.d = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));  // unknown handle
+        CHECK(fl::test::RunOpSeh(&runFileOp, &x));
+        CHECK_EQ(x.ret, 0ull);  // honest zero-count
+    }
+}
+
+TEST(libc_vfprintf_rejects_unknown_streams_honestly) {
+    // Contract (session 29, E50): the printf family's FILE-taking
+    // entries carry the same guard as the plain FILE ops. Observed
+    // failure (boot_29g.log, RtlVirtualUnwind chain: LcFprintf ->
+    // ucrtbased x6 -> ntdll refcount crash): the engine calls fprintf
+    // with a stream that is not a host FILE*; LcFprintf's fputs(stream)
+    // crashed inside the DEBUG CRT's file-lock path (the "FILE" fields
+    // read as code bytes). The guard rejects and logs the guest caller
+    // (skill §7.4) instead of forwarding garbage into the CRT.
+    LibcFixture f;
+    using VfprintfFn = int (FL_SYSV_ABI*)(void*, const char*, void*);
+    fl::hle::SysvVaCtx ctx{};
+    ctx.va_list.gp_offset = 0;
+    ctx.va_list.fp_offset = offsetof(fl::hle::SysvVaCtx, reg_save_area.fp);
+    ctx.va_list.reg_save_area = &ctx.reg_save_area;
+    FileOpArgs x{};
+    x.fn = f.Fn("vfprintf");
+    x.a = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));  // unknown stream
+    x.b = const_cast<char*>("ok");
+    x.c = &ctx.va_list;
+    x.d = reinterpret_cast<void*>(1);  // marks the vfprintf shape
+    x.kind = 1;
+    CHECK(fl::test::RunOpSeh(&runFileOp, &x));  // must not fault
+    CHECK(x.ret != 0ull);                      // nonzero = honest error (sign-agnostic)
 }
