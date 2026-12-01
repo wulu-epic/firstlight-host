@@ -30,8 +30,8 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **330 tests (clang) / 329
-(MSVC)** - the known clang-only delta is one variadic-math test.
+are documented in the header). Current suite: **335 tests (both
+toolchains)**.
 
 ## Fixtures
 

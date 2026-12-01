@@ -30,6 +30,24 @@ At the end of every work session you MUST update `PROGRESS.md` (status table +
 "Recent log") and commit it alongside your work. An agent that wakes up after
 compaction must be able to reconstruct state from `PROGRESS.md` alone.
 
+## Pre-Compaction Protocol - trigger phrase: **"compact prep"**
+
+When the user says **"compact prep"** (or "prep for compaction"), they want this
+session's state made compaction-safe.  Do exactly this, in order, then stop:
+
+1. **Close the loop**: finish or revert any in-flight work (transient probes
+   REVERTED, `git status` clean); both toolchains build + all tests green.
+2. **Docs audit against reality** - verify every claim with a grep whose output
+   you actually SEE (never trust a remembered edit): PROGRESS.md header /
+   Current Phase / standing investigations (hypothesis + evidence tables) /
+   Next Actions / Recent Log; README + roadmap status rows; architecture
+   Components table; testing.md suite count + fixture list; decisions.md ADR
+   statuses; worklist counts.  Fix every drift; `git diff` each doc edit
+   before committing (anti-fabrication); commit docs-only.
+3. **Confirm with the wake-up anchor** and end the reply with exactly
+   **COMPACT-READY**: repo path, HEAD hash, test count (from a real run),
+   current gate, first next action, and where the playbook lives.
+
 ## Hard Rules (never break, no exceptions)
 
 1. **Never commit game data.** No dumps, no decrypted binaries, no assets, no

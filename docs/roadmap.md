@@ -26,11 +26,12 @@ Sessions 29-30 then closed the big cascade (the registry-element
 desc-zero, the video-pool starvation, the ntdll garbage crash, and the
 pool_alloc(-1) crash: six call-site-pinned stub contracts, E47-E58) and
 session 30 landed the ADR-017 present seam + submit-and-flip wiring.
-The boot now RUNS THE ENGINE'S FRAME LOOP ISSUING REAL DRAW CALLS; the
-open gate is the post-draw spin (three loop stubs still trap - see
-PROGRESS.md INVESTIGATION 4). The splash goal sits in Phase 3: it needs
-libSceVideodec over ffmpeg + the GDI present path (ADR-017, seam
-implemented).
+The boot now RUNS THE ENGINE'S FRAME LOOP AND PRESENTS 1920x1080
+FRAMES (`present frame #1` - FIRST PIXELS; the post-draw spin was the
+PM4 fence-packet EXECUTION gap, closed by the instant-GPU fence model,
+ADR-019).  The open gate is frame-loop cadence (PROGRESS.md
+INVESTIGATION 5); then the splash (libSceVideodec over ffmpeg through
+the GDI seam) and Phase 3 rendered content.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

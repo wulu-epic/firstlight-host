@@ -279,3 +279,28 @@ comment. Placeholder returns that feed sizing must carry a comment
 naming the follow-up (e.g. the fios2 archive mount's "psarc contents
 NOT yet exposed", the GNM draw-init's PM4 NOP placeholder pending the
 real 350 register-state blob).
+
+## ADR-019: instant-GPU model for PM4 fence packets (2026-12-01, session 31)
+
+**Status:** Accepted, implemented.
+
+**Context:** the engine's frame loop submits work, then waits on GPU
+fence counters written by PM4 `FENCE` packets (header 0xC0054902, 7
+dwords, layout byte-verified against the live queue ring - E67).  With
+no GPU the counters never advance and the loop spins forever (the
+post-draw gate).
+
+**Decision:** the Phase-2 "instant GPU": `sceGnmDingDong` (the queue
+kick) executes every fence packet in `[begin, cursor)` at kick time -
+writes the (address, value) into guest memory and NOP-stamps the packet
+header for idempotence (re-execution overwrites the same value).  The
+counter address is validated as committed writable guest memory before
+any write.  This is an ADR-015-class honest placeholder: only the fence
+SEMANTICS the engine's bookkeeping requires are executed; draw content
+stays placeholder NOPs until Phase 3.
+
+**Consequences:** the frame loop runs to
+`sceGnmSubmitAndFlipCommandBuffers` and presents frames (`present frame
+#1` - FIRST PIXELS).  The model extends to any counter family the loop
+waits on (acquire-mem, interrupts).  Phase 3 replaces it with real
+Vulkan signals behind the same seam.
