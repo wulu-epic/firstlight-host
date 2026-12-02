@@ -30,8 +30,14 @@ The boot now RUNS THE ENGINE'S FRAME LOOP AT ~11 FPS, PRESENTING
 1920x1080 FRAMES CONTINUOUSLY (MILESTONE 1), and plays the game's own
 boot SPLASH VIDEO 1:1 through fl::media (MILESTONE 2; vendored LGPL
 ffmpeg, ADR-020).  Next: Phase 3 rendered content and Track 2 - the
-engine's own movie player driving the same pipeline (libSceVideodec
-HLE).
+engine's own movie player driving the same pipeline (the libSceVideodec
+HLE LANDED in session 32: six contracts over `fl::media`; the remaining
+gate is the REQUEST side - the request builder 0x2fa260 / submitter
+0x5c97f0 / attach 0x2fba10 chain stays dormant while the movie worker
+sits ready (see PROGRESS round 6 map), and the FE state field's parking
+value 9 is written by `41 89 57 6c` at 0x191a3b from a caller-side
+register (round 9-10) - the state-setter's edx=9 provenance is the
+direct next step).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
