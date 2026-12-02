@@ -238,6 +238,10 @@ int main(int argc, char** argv) {
     // from its static object (probe-pinned, libgnm_queue.h E66).
     fl::hle::SetGnmQueueWriterRuntime(
         kLoadBias + fl::hle::kGnmQueueObjectGuestVa + 0x10);
+    // Trap-dispatch fence hook (ADR-019): the engine emits fences between
+    // kicks and waits before the next kick, so kick-time-only execution
+    // deadlocks the frame loop; every GNM trap processes pending fences.
+    fl::hle::GnmQueueInstallTrapHook();
     // ADR-014 revision: fios2 completions are delivered on the runtime
     // worker thread (the real-hardware async contract).
     fl::hle::Fios2CompletionStartWorker();

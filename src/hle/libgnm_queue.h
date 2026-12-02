@@ -63,6 +63,40 @@ uint64_t FL_SYSV_ABI GnmDingDong(int64_t queueId, int64_t ringUsedDwords,
 
 void InstallLibgnmQueue(nids::Registry* reg);
 
+// Process pending fence packets in the queue ring now (idempotent;
+// safe to call from any context that owns the guest-thread contract).
+void GnmQueueProcessPending();
+
+// Guard used by the command-buffer scan: true when [addr, addr+bytes)
+// is committed, readable host memory.
+bool ReadableRange(uint64_t addr, uint64_t bytes);
+
+// Execute the counter-writing PM4 packet families in [begin, end):
+//   0xC0054902 fence      (7d): addr=d3:d4, value=d5:d6 (E67 byte-pinned)
+//   0xC0044700 event-write (6d): addr=d2|(d3&0xffff)<<32, value=d4:d5
+//   0xC0055000 EOP-write   (7d): addr=d2:d3, value=d4:d5 (5000-emitter
+//     stores decoded at guest 0x7053a5: d2=r8lo d3=r8hi d4=vlo d5=vhi)
+// Every executed packet is NOP-stamped (idempotent rescans).  0xc0055800
+// packets are NOT executed (field layout unverified; observed instances
+// carry sentinel addresses and would write nothing).
+int ExecuteCounterPackets(uint32_t* begin, uint32_t* end);
+
+// Execute the counter packets of `count` submitted command buffers
+// (the sceGnmSubmitAndFlipCommandBuffers cbPtrs/cbSizes arrays).  Sizes
+// are in BYTES (verified against the live frame buffer: the writer
+// cursor span was 2104 bytes for the same cbSizes value).  Returns the
+// number of counters executed.
+int GnmExecuteCommandBuffers(const uint64_t* cbPtrs, const uint32_t* cbSizes,
+                             int count);
+
+// Install the trap-dispatch hook: every libSceGnmDriver trap processes
+// the ring's pending fence packets first (ADR-019).  The engine emits
+// fences between kicks and waits on them before the next kick, so
+// kick-time-only execution deadlocks the frame loop (observed: frame #2
+// stalled at the fence wait after its mid-build kick).  The executor is
+// idempotent (NOP-stamped packets), so continuous rescans are safe.
+void GnmQueueInstallTrapHook();
+
 }  // namespace fl::hle
 
 #endif  // FL_HLE_LIBGNM_QUEUE_H_

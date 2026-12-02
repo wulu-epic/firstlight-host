@@ -5,6 +5,7 @@
 #include "../base/log.h"
 #include "../base/sysv.h"
 #include "../host/present.h"
+#include "libgnm_queue.h"
 #include "nids/nid_derive.h"
 #include "video_out_state.h"
 
@@ -37,6 +38,13 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
            static_cast<long long>(count), static_cast<long long>(videoHandle),
            static_cast<long long>(bufferIndex),
            static_cast<long long>(flipMode));
+    // Instant-GPU (ADR-019): the frame command buffers carry the
+    // counter-writing packets (0xc0044700 event-writes bound to the
+    // engine's fence slots) that the frame loop waits on.  Execute them
+    // at submit - the GPU-completion semantics our model implements.
+    fl::hle::GnmExecuteCommandBuffers(
+        reinterpret_cast<const uint64_t*>(cbPtrs),
+        reinterpret_cast<const uint32_t*>(cbSizes), static_cast<int>(count));
     const auto& bufs =
         GlobalVideoOutService().Buffers(static_cast<int32_t>(videoHandle));
     if (bufferIndex >= 0 &&
@@ -45,6 +53,12 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
         host::PresentFrame(bufs[static_cast<size_t>(bufferIndex)], kPresentWidth,
                            kPresentHeight);
         ++g_flipCount;
+        // Instant-GPU flip completion (ADR-019): the present is
+        // synchronous, so the flip is done the moment it is submitted.
+        // The engine's frame loop waits on the completed-flip count it
+        // polls via sceVideoOutGetFlipStatus - this is what advances it.
+        GlobalVideoOutService().SubmitFlip(static_cast<int32_t>(videoHandle),
+                                           static_cast<int32_t>(bufferIndex));
     } else {
         FL_LOG("fl: submitAndFlip REJECT buffer index %lld (registered %zu)",
                static_cast<long long>(bufferIndex), bufs.size());

@@ -3,6 +3,7 @@
 #include "libgnm_queue.h"
 
 #include <cstdio>
+#include <cstring>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -12,6 +13,7 @@
 #include "base/log.h"
 #include "base/sysv.h"
 #include "nids/nid_derive.h"
+#include "nids/trap_map.h"
 
 namespace fl::hle {
 namespace {
@@ -38,28 +40,117 @@ bool WritableCounterAddr(uint64_t addr) {
 
 }  // namespace
 
+bool ReadableRange(uint64_t addr, uint64_t bytes) {
+    if (addr == 0 || bytes == 0) return false;
+#ifdef _WIN32
+    uint64_t a = addr;
+    const uint64_t end = addr + bytes;
+    while (a < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(a), &mbi, sizeof mbi) ==
+            0)
+            return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        const DWORD prot = mbi.Protect & 0xFF;
+        if (prot == PAGE_NOACCESS || prot == PAGE_EXECUTE) return false;
+        a = reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    return true;
+#else
+    (void)addr;
+    (void)bytes;
+    return true;
+#endif
+}
+
 int ExecuteFencePackets(uint32_t* begin, uint32_t* end) {
+    return ExecuteCounterPackets(begin, end);
+}
+
+int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     if (begin == nullptr || end == nullptr || end <= begin) return 0;
     int executed = 0;
-    for (uint32_t* p = begin; p + 7 <= end; ++p) {
-        if (p[0] != kPm4FenceHeader) continue;
-        // d1 carries the 0x500/0x600 selector above the 6-bit type
-        // (live ring dump E67: 0x62f = 0x600 | type 0x2f).
-        if ((p[1] & 0xF00) != 0x500 && (p[1] & 0xF00) != 0x600) continue;
-        const uint64_t addr = static_cast<uint64_t>(p[3]) |
-                              (static_cast<uint64_t>(p[4]) << 32);
+    for (uint32_t* p = begin; p < end; ++p) {
+        uint64_t addr = 0;
+        uint64_t value = 0;
+        int size = 0;
+        if (p[0] == kPm4FenceHeader && p + 7 <= end) {
+            // d1 carries the 0x500/0x600 selector above the 6-bit type
+            // (live ring dump E67: 0x62f = 0x600 | type 0x2f).
+            if ((p[1] & 0xF00) != 0x500 && (p[1] & 0xF00) != 0x600) continue;
+            addr = static_cast<uint64_t>(p[3]) |
+                   (static_cast<uint64_t>(p[4]) << 32);
+            value = static_cast<uint64_t>(p[5]) |
+                    (static_cast<uint64_t>(p[6]) << 32);
+            size = 7;
+        } else if (p[0] == 0xC0044700u && p + 6 <= end) {
+            // Event-write (6d).  d3's top 16 bits are flag bits; the
+            // address high dword is its low 16 bits (live frame cb:
+            // d2=0x48000000 d3=0x40000001 -> addr 0x148000000).
+            addr = static_cast<uint64_t>(p[2]) |
+                   ((static_cast<uint64_t>(p[3]) & 0xFFFFu) << 32);
+            value = static_cast<uint64_t>(p[4]) |
+                    (static_cast<uint64_t>(p[5]) << 32);
+            size = 6;
+        } else if (p[0] == 0xC0055000u && p + 7 <= end) {
+            // EOP-write (7d): d2:d3=addr, d4:d5=value (emitter stores
+            // decoded at guest 0x7053a5).  d6 is control, not value.
+            addr = static_cast<uint64_t>(p[2]) |
+                   (static_cast<uint64_t>(p[3]) << 32);
+            value = static_cast<uint64_t>(p[4]) |
+                    (static_cast<uint64_t>(p[5]) << 32);
+            size = 7;
+        } else {
+            continue;
+        }
         if (!WritableCounterAddr(addr)) {
-            FL_LOG("fl: gnm fence SKIP addr=%llx (not a writable counter) "
-                   "- packet left as-is",
+            FL_LOG("fl: gnm counter SKIP *%llx (not writable) - packet "
+                   "left as-is",
                    static_cast<unsigned long long>(addr));
             continue;
         }
-        *reinterpret_cast<uint32_t*>(addr) = p[5];
+        *reinterpret_cast<uint64_t*>(addr) = value;
         p[0] = kPm4NopHeader;  // consumed: idempotent rescans
-        FL_LOG("fl: gnm fence EXEC *%llx = %x (instant GPU)",
-               static_cast<unsigned long long>(addr), p[5]);
+        FL_LOG("fl: gnm counter EXEC *%llx = %llx (instant GPU)",
+               static_cast<unsigned long long>(addr),
+               static_cast<unsigned long long>(value));
         ++executed;
-        p += 6;  // skip the rest of the 7-dword packet
+        p += size - 1;  // the loop's ++p steps the last dword
+    }
+    return executed;
+}
+
+int GnmExecuteCommandBuffers(const uint64_t* cbPtrs, const uint32_t* cbSizes,
+                             int count) {
+    if (cbPtrs == nullptr || count <= 0) return 0;
+    if (!ReadableRange(reinterpret_cast<uint64_t>(cbPtrs),
+                       static_cast<uint64_t>(count) * 8)) {
+        FL_LOG("fl: gnm submit cb array %p unreadable - skipped",
+               static_cast<const void*>(cbPtrs));
+        return 0;
+    }
+    int executed = 0;
+    for (int i = 0; i < count; ++i) {
+        const uint64_t cbHost = cbPtrs[i];
+        // Sizes are BYTES (verified against the live frame buffer: the
+        // writer cursor span 2104 bytes for the same cbSizes value).
+        // Bound the scan defensively.
+        const uint32_t sizeBytes = cbSizes != nullptr ? cbSizes[i] : 0;
+        if (cbHost == 0 || sizeBytes == 0 || sizeBytes > 0x100000 ||
+            !ReadableRange(cbHost, sizeBytes)) {
+            FL_LOG("fl: gnm submit cb[%d] SKIP ptr=%llx size=%u bytes",
+                   i, static_cast<unsigned long long>(cbHost), sizeBytes);
+            continue;
+        }
+        auto* b = reinterpret_cast<uint32_t*>(cbHost);
+        const int n =
+            ExecuteCounterPackets(b, b + (sizeBytes / sizeof(uint32_t)));
+        if (n > 0) {
+            FL_LOG("fl: gnm submit cb[%d] %llx +%u bytes -> %d counters "
+                   "executed",
+                   i, static_cast<unsigned long long>(cbHost), sizeBytes, n);
+        }
+        executed += n;
     }
     return executed;
 }
@@ -91,6 +182,31 @@ uint64_t FL_SYSV_ABI GnmDingDong(int64_t queueId, int64_t ringUsedDwords,
            "(instant GPU)",
            static_cast<long long>(queueId), fences);
     return 0;  // kicked; the call-site return is not consumed (E66)
+}
+
+void GnmQueueProcessPending() {
+    if (g_writerRuntime == 0) return;
+    const auto* w = reinterpret_cast<const uint64_t*>(g_writerRuntime);
+    auto* begin = reinterpret_cast<uint32_t*>(w[0]);
+    auto* end = reinterpret_cast<uint32_t*>(w[1]);
+    auto* cursor = reinterpret_cast<uint32_t*>(w[2]);
+    if (begin != nullptr && cursor > begin && cursor <= end) {
+        ExecuteFencePackets(begin, cursor);
+    }
+}
+
+namespace {
+
+void TrapHook(const char* module) {
+    if (module != nullptr && std::strstr(module, "GnmDriver") != nullptr) {
+        GnmQueueProcessPending();
+    }
+}
+
+}  // namespace
+
+void GnmQueueInstallTrapHook() {
+    nids::TrapMap::SetPreRecordHook(&TrapHook);
 }
 
 void InstallLibgnmQueue(nids::Registry* reg) {

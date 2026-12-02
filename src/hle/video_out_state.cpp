@@ -49,12 +49,20 @@ int32_t VideoOutService::SetFlipRate(int32_t handle, int32_t rate) {
     return 0;
 }
 
+int32_t VideoOutService::SubmitFlip(int32_t handle, int32_t bufferIndex) {
+    auto it = ports_.find(handle);
+    if (it == ports_.end()) return -1;
+    it->second.flips += 1;
+    it->second.currentBuffer = bufferIndex;
+    return 0;
+}
+
 int32_t VideoOutService::GetFlipStatus(int32_t handle, GuestFlipStatus* out) {
     auto it = ports_.find(handle);
     if (it == ports_.end() || out == nullptr) return -1;
     std::memset(out, 0, sizeof(*out));
-    out->num = it->second.flips;   // completed flips (Phase 3 wires the counter)
-    out->currentBuffer = -1;       // no buffer current until the first flip
+    out->num = it->second.flips;  // completed flips (submit == done, ADR-019)
+    out->currentBuffer = it->second.currentBuffer;
     return 0;
 }
 

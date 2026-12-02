@@ -22,7 +22,7 @@ void WriteFence(uint32_t* p, uint64_t addr, uint32_t value, uint32_t selector) {
 }  // namespace
 
 TEST(gnm_fence_executes_write_packet) {
-    uint32_t counter = 0;
+    uint64_t counter = 0;  // 8-byte slot: the engine waits with qword compares
     uint32_t ring[16];
     std::memset(ring, 0, sizeof ring);
     WriteFence(ring, reinterpret_cast<uint64_t>(&counter), 42, 0x600);
@@ -32,7 +32,7 @@ TEST(gnm_fence_executes_write_packet) {
 }
 
 TEST(gnm_fence_stamps_consumed_packets_idempotent) {
-    uint32_t counter = 0;
+    uint64_t counter = 0;  // 8-byte slot: the engine waits with qword compares
     uint32_t ring[16];
     std::memset(ring, 0, sizeof ring);
     WriteFence(ring, reinterpret_cast<uint64_t>(&counter), 7, 0x500);
@@ -57,7 +57,7 @@ TEST(gnm_fence_skips_garbage_and_unmapped) {
 }
 
 TEST(gnm_fence_skips_misaligned_address) {
-    uint32_t counter = 0;
+    uint64_t counter = 0;  // 8-byte slot: the engine waits with qword compares
     uint32_t ring[16];
     std::memset(ring, 0, sizeof ring);
     WriteFence(ring, reinterpret_cast<uint64_t>(&counter) + 1, 5, 0x600);
@@ -66,7 +66,7 @@ TEST(gnm_fence_skips_misaligned_address) {
 }
 
 TEST(gnm_dingdong_executes_ring_fences) {
-    uint32_t counter = 0;
+    uint64_t counter = 0;  // 8-byte slot: the engine waits with qword compares
     uint32_t ring[16];
     std::memset(ring, 0, sizeof ring);
     WriteFence(ring, reinterpret_cast<uint64_t>(&counter), 21, 0x600);
@@ -79,4 +79,49 @@ TEST(gnm_dingdong_executes_ring_fences) {
     CHECK_EQ(ret, 0u);
     CHECK_EQ(counter, 21u);
     CHECK_EQ(ring[0], fl::hle::kPm4NopHeader);
+}
+
+// Event-write (0xc0044700) and EOP (0xc0055000) families, byte-pinned
+// against the live frame command buffer (INVESTIGATION 5): d3's top 16
+// bits are flag bits for 4700 (addr high = its low 16 bits).
+TEST(gnm_counter_packets_event_write_families) {
+    static uint64_t slots[2] = {0xDEADBEEFCAFEBABEull, 0ull};
+    uint32_t stream[] = {
+        // 0xc0044700 (6d): addr high in d3's low 16 bits, flags on top.
+        0xC0044700u, 0x00000504u, 0u, 0x40000000u, 3u, 0u,
+        0xC0001000u, 0x00000000u,
+        // 0xc0055000 (7d): addr = d2:d3, value = d4:d5; d6 is control.
+        0xC0055000u, 0x60000000u, 0u, 0u, 0x1234u, 0u, 0x200u,
+    };
+    const uintptr_t base = reinterpret_cast<uintptr_t>(&slots[0]);
+    stream[2] = static_cast<uint32_t>(base & 0xFFFFFFFFu);
+    stream[3] = 0x40000000u | static_cast<uint32_t>(base >> 32);
+    stream[10] = static_cast<uint32_t>((base + 8) & 0xFFFFFFFFu);
+    stream[11] = static_cast<uint32_t>((base + 8) >> 32);
+    const int n = fl::hle::ExecuteCounterPackets(stream, stream + 15);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(slots[0], 3u);
+    CHECK_EQ(slots[1], 0x1234u);
+    // Idempotent: nothing re-executes.
+    CHECK_EQ(fl::hle::ExecuteCounterPackets(stream, stream + 15), 0);
+}
+
+// The submit surface executes the counters of the submitted command
+// buffers (the frame loop's tbl[0] wait is satisfied by the 0xc0044700
+// event-writes inside them).
+TEST(gnm_submit_command_buffers_execute_counters) {
+    static uint64_t counter = 0;
+    uint32_t cb[] = {
+        0xC0044700u, 0x504u, 0u, 0x40000000u, 7u, 0u,
+    };
+    const uintptr_t base = reinterpret_cast<uintptr_t>(&counter);
+    cb[2] = static_cast<uint32_t>(base & 0xFFFFFFFFu);
+    cb[3] = 0x40000000u | static_cast<uint32_t>(base >> 32);
+    const uint64_t ptrs[1] = {reinterpret_cast<uint64_t>(cb)};
+    const uint32_t sizes[1] = {24};  // bytes (verified semantics)
+    CHECK_EQ(fl::hle::GnmExecuteCommandBuffers(ptrs, sizes, 1), 1);
+    CHECK_EQ(counter, 7u);
+    // Invalid cb pointer is skipped honestly, never crashes.
+    const uint64_t badPtrs[1] = {0x10u};
+    CHECK_EQ(fl::hle::GnmExecuteCommandBuffers(badPtrs, sizes, 1), 0);
 }

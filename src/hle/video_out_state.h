@@ -21,7 +21,11 @@ class VideoOutService {
     int32_t UnregisterBuffers(int32_t handle, int32_t startIndex);
     int32_t SetFlipRate(int32_t handle, int32_t rate);
 
-    // Flip accounting (wired to the Gnm present path in Phase 3).
+    // Flip accounting (instant-GPU model, ADR-019: a flip completes at
+    // submit time because the present is synchronous).  SubmitFlip
+    // advances the completed-flip count the engine polls via
+    // GetFlipStatus - its frame loop waits on that count.
+    int32_t SubmitFlip(int32_t handle, int32_t bufferIndex);
     int32_t GetFlipStatus(int32_t handle, GuestFlipStatus* out);
     int32_t IsFlipPending(int32_t handle) const;
 
@@ -32,6 +36,7 @@ class VideoOutService {
         std::vector<void*> buffers;
         uint64_t flips = 0;
         int32_t flipRate = 0;
+        int32_t currentBuffer = -1;
     };
     std::map<int32_t, Port> ports_;
     int32_t nextHandle_ = 1;

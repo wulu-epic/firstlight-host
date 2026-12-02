@@ -43,6 +43,15 @@ class TrapMap {
     static uint64_t Record(uint64_t id, uint64_t ret, uint64_t xa, uint64_t xb,
                            uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                            uint64_t a5, uint64_t a6);
+
+    // Optional pre-record hook (module name of the trapping import),
+    // called on the guest thread before the trap is logged.  The GNM
+    // queue installs one to process pending fence packets continuously
+    // (ADR-019): the engine emits fences between kicks and waits on
+    // them before the next kick, so kick-time-only execution deadlocks.
+    using PreRecordHook = void (*)(const char* module);
+    static void SetPreRecordHook(PreRecordHook hook);
+    static PreRecordHook preRecordHook_;
     static TrapMap* live_;  // the map receiving Record() calls
 };
 

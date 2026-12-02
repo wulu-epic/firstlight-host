@@ -116,3 +116,28 @@ TEST(video_out_surface_fully_registered) {
     CHECK(f.Fn("libSceVideoOut", "sceVideoOutSetBufferAttribute") != nullptr);
     CHECK(f.Fn("libSceVideoOut", "sceVideoOutModeSetAny_") != nullptr);
 }
+
+// Regression (INVESTIGATION 5, H1): the completed-flip count fed to
+// sceVideoOutGetFlipStatus was dead (always 0), so the engine's frame
+// loop waited `tbl[0] >= 2` forever and stalled after frame #1.  The
+// instant-GPU model completes a flip at submit time.
+TEST(video_out_submit_flip_advances_completed_count) {
+    fl::hle::VideoOutService svc;
+    void* bufs[2] = {nullptr, nullptr};
+    CHECK_EQ(svc.Open(1, 0), 1);
+    CHECK_EQ(svc.RegisterBuffers(1, 0, bufs, 2), 0);
+    fl::hle::GuestFlipStatus st{};
+    CHECK_EQ(svc.GetFlipStatus(1, &st), 0);
+    CHECK_EQ(st.num, 0u);
+    CHECK_EQ(st.currentBuffer, -1);
+    CHECK_EQ(svc.SubmitFlip(1, 1), 0);
+    CHECK_EQ(svc.GetFlipStatus(1, &st), 0);
+    CHECK_EQ(st.num, 1u);
+    CHECK_EQ(st.currentBuffer, 1);
+    CHECK_EQ(svc.SubmitFlip(1, 0), 0);
+    CHECK_EQ(svc.GetFlipStatus(1, &st), 0);
+    CHECK_EQ(st.num, 2u);
+    CHECK_EQ(st.currentBuffer, 0);
+    // Unknown handle fails honestly (no silent success).
+    CHECK_EQ(svc.SubmitFlip(99, 0), -1);
+}
