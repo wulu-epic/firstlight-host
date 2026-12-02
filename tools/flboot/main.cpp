@@ -65,6 +65,10 @@
 #include "hle/libgnm_queue.h"
 #include "hle/libgnm_state.h"
 #include "hle/libgnm_submit.h"
+#include "hle/libvideodec.h"
+#ifdef FL_HAVE_FFMPEG
+#include "media/ffmpeg_decoder.h"
+#endif
 #include "nids/worklist.h"
 
 namespace {
@@ -105,6 +109,14 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibgnmState(reg);
     fl::hle::InstallLibgnmSubmit(reg);
     fl::hle::InstallSmallServices(reg);
+    fl::hle::InstallLibVideodec(reg);
+#ifdef FL_HAVE_FFMPEG
+    // Track 2 backend: the vendored LGPL ffmpeg decodes the game's
+    // .bsf elementary streams through the video_decoder seam.
+    fl::hle::SetVideodecDecoderFactory([]() -> fl::media::VideoDecoder* {
+        return new fl::media::FFmpegDecoder();
+    });
+#endif
     fl::hle::InstallPad(reg);
     fl::hle::InstallVideoOut(reg);
 }

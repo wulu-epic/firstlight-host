@@ -50,6 +50,7 @@ add_library(fl_host STATIC
   src/hle/libgnm_queue.cpp
   src/hle/libgnm_state.cpp
   src/hle/libgnm_submit.cpp
+  src/hle/libvideodec.cpp
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
   src/hle/printf_engine.cpp
@@ -196,6 +197,7 @@ add_executable(fl_tests
   tests/libgnm_queue_test.cpp
   tests/libgnm_state_test.cpp
   tests/libgnm_submit_test.cpp
+  tests/libvideodec_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
   tests/media_yuv_test.cpp
