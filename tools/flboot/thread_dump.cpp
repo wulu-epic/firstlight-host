@@ -43,16 +43,127 @@ bool SafeReadSlots(uint64_t rsp, uint64_t* out, int n) {
 constexpr uint64_t kGuestLo = 0x11000;
 constexpr uint64_t kGuestHi = 0x11000 + 0x1000000;
 
+// The frame-loop wait spin (guest 0x60bb40: rdtsc backoff) - a thread
+// parked here is in `while (tbl[slot] < target) spin(0x32)`, decoded at
+// guest 0x239190: slot=[r12+0x124], target=[r12+0x130], tbl=*r13.
+constexpr uint64_t kWaitSpinLo = 0x61bb00;
+constexpr uint64_t kWaitSpinHi = 0x61bc00;
+
+bool SafeReadU64(uint64_t addr, uint64_t* out) {
+    __try {
+        *out = *reinterpret_cast<const uint64_t*>(addr);
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
+
 void DumpThread(HANDLE th, DWORD tid) {
     if (SuspendThread(th) == static_cast<DWORD>(-1)) return;
     CONTEXT ctx{};
-    ctx.ContextFlags = CONTEXT_CONTROL;
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     if (!GetThreadContext(th, &ctx)) {
         ResumeThread(th);
         return;
     }
     const uint64_t rip = ctx.Rip;
     const uint64_t rsp = ctx.Rsp;
+    // Wait-state introspection (frame-loop stall analysis): when the
+    // thread is in the decoded wait spin, dump slot/target + the
+    // counter table entries - the exact discriminator for what the
+    // loop is waiting on.
+    if (rip >= kWaitSpinLo && rip < kWaitSpinHi) {
+        uint64_t slot = 0, target = 0, tbl = 0, obj = ctx.R12;
+        const bool gotSlot = SafeReadU64(obj + 0x124, &slot);
+        const bool gotTarget = SafeReadU64(obj + 0x130, &target);
+        const bool gotTbl = SafeReadU64(ctx.R13, &tbl);
+        std::fprintf(stderr,
+                     "watchdog:   WAITSPIN obj=0x%llx slot=%lld(u64@0x%llx) "
+                     "target=%lld(u64@0x%llx) tblptr=0x%llx\n",
+                     static_cast<unsigned long long>(obj),
+                     static_cast<long long>(gotSlot ? slot : -1),
+                     static_cast<unsigned long long>(obj + 0x124),
+                     static_cast<long long>(gotTarget ? target : -1),
+                     static_cast<unsigned long long>(obj + 0x130),
+                     static_cast<unsigned long long>(gotTbl ? tbl : 0));
+        if (gotTbl && tbl != 0) {
+            for (int i = 0; i < 6; ++i) {
+                uint64_t v = 0;
+                if (SafeReadU64(tbl + i * 8, &v)) {
+                    std::fprintf(stderr, "watchdog:     tbl[%d]=%lld\n", i,
+                                 static_cast<long long>(v));
+                }
+            }
+        }
+        // Frame command-buffer dump: the counter-writing event packets
+        // (0xc0044700 family) are emitted into the FRAME's cmd-buffer
+        // writer at [obj+0x1dca0]+8, not the queue ring.
+        // Queue-object field dump: find the frame cmd-buffer writers
+        // (the kick's ringUsedDwords/mainUsedDwords imply a second
+        // writer alongside the ring writer at +0x10).
+        for (int i = 0; i < 16; ++i) {
+            uint64_t v = 0;
+            if (SafeReadU64(0x7FAA3A0ull + i * 8, &v) && v != 0) {
+                std::fprintf(stderr, "watchdog:   qobj[+%02x]=0x%llx\n", i * 8,
+                             static_cast<unsigned long long>(v));
+            }
+        }
+        uint64_t fobj = 0, fbegin = 0, fcursor = 0;
+        if (SafeReadU64(obj + 0x1dca0, &fobj) && fobj != 0 &&
+            SafeReadU64(fobj + 8 + 0x00, &fbegin) &&
+            SafeReadU64(fobj + 8 + 0x10, &fcursor) && fcursor > fbegin &&
+            fcursor - fbegin < 0x20000) {
+            std::fprintf(stderr,
+                         "watchdog:   FRAMECB writer=0x%llx [0x%llx, 0x%llx) "
+                         "%llu bytes\n",
+                         static_cast<unsigned long long>(fobj + 8),
+                         static_cast<unsigned long long>(fbegin),
+                         static_cast<unsigned long long>(fcursor),
+                         static_cast<unsigned long long>(fcursor - fbegin));
+            int fshown = 0;
+            for (uint64_t a = fbegin; a + 4 <= fcursor && fshown < 560; a += 4) {
+                uint64_t w = 0;
+                if (!SafeReadU64(a, &w)) break;
+                if ((fshown % 8) == 0) {
+                    std::fprintf(stderr, "watchdog:     %04x:", fshown * 4);
+                }
+                std::fprintf(stderr, " %08x", static_cast<uint32_t>(w));
+                if ((fshown % 8) == 7) std::fprintf(stderr, "\n");
+                ++fshown;
+            }
+            if ((fshown % 8) != 0) std::fprintf(stderr, "\n");
+        }
+        // Ring packet scan: the stall moment is the right time to see
+        // what packet families wrote (or failed to write) the counters.
+        // Writer object at guest 0x7F9A3A0+0x10 = RUNTIME 0x7FAA3B0
+        // (data-segment objects map at guest+0x10000, like the code):
+        // begin@+0 end@+8 cursor@+0x10.
+        uint64_t begin = 0, cursor = 0;
+        const uint64_t writer = 0x7FAA3B0ull;
+        if (SafeReadU64(writer + 0x00, &begin) &&
+            SafeReadU64(writer + 0x10, &cursor) && cursor > begin &&
+            cursor - begin < 0x100000) {
+            std::fprintf(stderr,
+                         "watchdog:   RING [0x%llx, 0x%llx) %llu bytes\n",
+                         static_cast<unsigned long long>(begin),
+                         static_cast<unsigned long long>(cursor),
+                         static_cast<unsigned long long>(cursor - begin));
+            int shown = 0;
+            // Raw dword dump (E67: decode packet layouts by hand from
+            // bytes, never from a guessed size field).
+            for (uint64_t a = begin; a + 4 <= cursor && shown < 88; a += 4) {
+                uint64_t w = 0;
+                if (!SafeReadU64(a, &w)) break;
+                if ((shown % 8) == 0) {
+                    std::fprintf(stderr, "watchdog:     %04x:", shown * 4);
+                }
+                std::fprintf(stderr, " %08x", static_cast<uint32_t>(w));
+                if ((shown % 8) == 7) std::fprintf(stderr, "\n");
+                ++shown;
+            }
+            if ((shown % 8) != 0) std::fprintf(stderr, "\n");
+        }
+    }
     const std::string stub = StubAt(g_reg, rip);
     char line[256];
     std::snprintf(line, sizeof(line), "watchdog: tid=%lu rip=0x%llx rsp=0x%llx %s",
