@@ -9,7 +9,7 @@
 // kernel-style contract. The game runs natively until it calls trapped
 // imports (or exits).
 //
-// Usage: flboot <path-to-eboot.bin> [--max-traps N]
+// Usage: flboot <path-to-eboot.bin> [--game-root LAYERS] [--no-splash]
 #include <csetjmp>
 #include <cstdint>
 #include <cstdio>
@@ -76,7 +76,6 @@ namespace {
 jmp_buf g_exitJmp;
 const fl::nids::Registry* g_reg = nullptr;
 uint64_t g_tlsTcb = 0;
-uint64_t g_trapBudget = 50;
 
 void FL_SYSV_ABI GameExit() { longjmp(g_exitJmp, 1); }
 
@@ -130,7 +129,7 @@ int main(int argc, char** argv) {
     setvbuf(stderr, nullptr, _IONBF, 0);
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: flboot <path-to-eboot.bin> [--max-traps N] "
+                     "usage: flboot <path-to-eboot.bin> [--game-root LAYERS] "
                      "[--game-root <updateDir;baseDir>]\n");
         return 2;
     }
@@ -138,7 +137,6 @@ int main(int argc, char** argv) {
     unsigned watchdogSeconds = 0;
     bool noSplash = false;
     for (int i = 2; i + 1 < argc; ++i) {
-        if (std::string(argv[i]) == "--max-traps") g_trapBudget = std::strtoull(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
         if (std::string(argv[i]) == "--watchdog-seconds")
             watchdogSeconds = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));

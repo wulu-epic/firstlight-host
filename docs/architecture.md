@@ -27,7 +27,8 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
   queue-kick AND at submit over the frame command buffers (ADR-019),
   submit-and-flip -> the ADR-017 seam; zero-trap HLE surface - the
   13-member state-emitter family carries call-site-pinned contracts,
-  E76-E78) | `nids`,`mem`,`host` |
+  E76-E78); libSceVideodec movie-decoder pump (six contracts over `fl::media`) | `nids`,`mem`,`host` |
+| `media` | video seam: `VideoDecoder` (Annex-B in -> I420 frames out, EOS flush per E74), I420->BGRA, `SplashPlayer` (retries / black / error policy); vendored LGPL ffmpeg backend behind `FL_HAVE_FFMPEG` | `base` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
 | `shaders` | GCN ISA -> SPIR-V (phase 3) | - |
 | `game` | engine-specific hooks/fixes (phase 4-5) | `hle`,`gnm` |

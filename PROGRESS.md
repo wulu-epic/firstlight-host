@@ -124,10 +124,27 @@ requests; runtime probes pinned the exact gap:
 - The videodec pump (0x2f7bb0) and create (0x2f7f00) both wait on
   that same queue.
 
-Hunt targets for next session: the queue PUSH (the sibling writing
-the bucket lists near 0x2fa400-0x2fab80), the dispatcher for event
-hash 0x455070a4de794992 (the requester's 0xbca80 -> 0xbc940 bus
-call), and WHO is supposed to call the push on the real PS4.
+ROUND 6 (definitive): the request pipeline is FULLY MAPPED and
+PROVEN INACTIVE end-to-end.  The splash-getter caches its handle at
+[obj+0x30]; the SIBLING submitter 0x5c97f0 reads that handle and
+builds a TYPE-3 request through the builder 0x2fa260(manager,
+nameHandle, type, prio) -> allocates the 0x2848-byte request
+(0x69d920), ctors it (0x2f48a0), appends to the manager's request
+table [manager+0x90] then the scheduler 0x2f9160 -> attach 0x2fba10.
+Counting probes on ALL of it (submitter, its build call site, the
+builder, the attach): **ZERO fires in 120s of boot** - while the
+splash-getter itself fires once.  No code path (chunk starter
+0x5c983b, manifest 0x2fb1dd, sascade 0x5d3be7, the by-name family)
+ever builds a request.  The movie system is up (worker runs) with a
+dead request side.
+
+Hunt targets for next session: the vtable/dispatch entry that should
+call the submitter 0x5c9670->0x5c97f0 pair (continuation-style), the
+state transition that arms it (st6c=9 observed all boot; writers of
+[state+0x6c] are hidden behind alias pointers - none of the 335
+[reg+0x6c] store sites nor any rip-relative store targets the state
+global 0xF2D4C0), and the event-bus dispatcher for hash
+0x455070a4de794992 (0xbca80 -> 0xbc940).
 
 ### E76 - one module can hide TWO opposite return conventions (session 32)
 
