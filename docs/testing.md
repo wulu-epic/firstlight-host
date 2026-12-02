@@ -30,9 +30,12 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **338 tests (clang) /
-337 (MSVC)** - the delta is `libc_capture_variadic_stubs_clang_cl_only`
-(named clang-cl-only by design).
+are documented in the header). Current suite: **346 tests (clang) /
+345 (MSVC)** - the delta is `libc_capture_variadic_stubs_clang_cl_only`
+(named clang-cl-only by design).  Media tests (8) cover the I420->BGRA
+converter, the splash player's pacing with fakes, and real H.264
+decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled
+only when the vendored ffmpeg is present - FL_HAVE_FFMPEG).
 
 ## Fixtures
 

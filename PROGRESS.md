@@ -2,15 +2,13 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-01 (session 31 wrap - **MILESTONE 1: STEADY
-  FRAME LOOP ACHIEVED**: the post-frame-1 stall root-caused (the
-  frame loop's fence-slot counters are written by 0xc0044700
-  EVENT-WRITE packets inside the frame command buffers - the
-  cbPtrs/cbSizes args the submit stub already had - executed at submit
-  now), the video-out flip counter wired (was dead), and the E69
-  fs-heal stuck path closed with in-handler emulation (the exception
-  resume clobbers FS.base - proven).  ~11 fps steady, frames tick
-  indefinitely.  Tests 338 green, both toolchains)
+- **Last updated:** 2026-12-02 (session 32 - **MILESTONE 2: SPLASH VIDEO
+  PLAYING** - the game's own `splash_america.bsf` (368 frames, 1080p
+  High@yuv420p) decodes through vendored LGPL ffmpeg and presents via
+  the ADR-017 seam at 1:1 (368/368 frames in 12.1s; user-confirmed
+  beautiful).  The .bsf format = raw Annex-B H.264 (E73); fl::media
+  seam + TDD; presentation fixed to native size + HALFTONE + DPI-aware
+  (E75).  Tests 346 clang / 345 MSVC)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -75,25 +73,46 @@ cascade that owned sessions 28e-30 is fully root-caused and closed:
   ABI pinned at guest 0x13fcdd..0x13fd08) presenting registered buffers
   through the ADR-017 seam.
 
-**Current state (session 31 wrap): MILESTONE 1 - STEADY FRAME LOOP -
-ACHIEVED.** The engine's frame loop runs continuously (~11 fps, 1373
-submits in a 120s run, buffers alternating, frames ticking
-indefinitely; was 1 frame per boot). The stall root cause (H1
-down to the code): the loop waits `tbl[slot] >= target` on engine
-fence-slot counters, and the counter-writing 0xc0044700 EVENT-WRITE
-packets live in the FRAME command buffers (cbPtrs/cbSizes args the
-submit stub already had) - not the queue ring the instant-GPU
-scanned. Now executed at submit (byte-verified packet layouts), plus
-the video-out completed-flip counter (was a dead constant) and the
-E69 fs-read emulation (the exception resume clobbers FS.base -
-proven by the readback discriminator).
+**Current state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
+(user-confirmed).** The boot plays the game's own splash
+(`art/movies/cutscene/splash_america.bsf`) through fl::media before the
+guest entry: raw Annex-B H.264 (the .bsf "container" is none - E73) ->
+vendored LGPL ffmpeg 8.1 (hash-pinned, ADR-004, docs/third-party.md) ->
+I420 -> BGRA -> the ADR-017 seam, 368/368 frames at the stream's 30 fps.
+Presentation: window sized to the frame at 1:1, HALFTONE scaling,
+DPI-aware (E75 - the first run looked like a 720p upscale).
 
-Remaining surface: the real GNM 350 register-state blob and cmdproc
-(Phase 3 proper, behind the same ADR-017 seam) = rendered content,
-libSceVideodec over hash-pinned ffmpeg (splash; user decision pending:
-LGPL vs GPL ffmpeg build), the PSARC archive layer (the ADR-015 mount
-stubs say 'psarc contents NOT yet exposed'), and sscanf/Json2 as the
-engine demands.
+Next milestones: M3 rendered content (Phase 3: the real 350 register
+state + GNM->Vulkan behind the same seam) and Track 2 - the engine's
+own movie player driving the same pipeline (libSceVideodec HLE over
+fl::media; the 6 NIDs are imported and untouched; the player code is
+`ne/movie.cpp`, gated on engine state obj+0x6c != 2 - the gate hunt).
+
+### E73 - .bsf = raw Annex-B H.264 (identify formats from magic bytes)
+
+No container parser was needed: the files start `00 00 00 01 06` (SEI
+with the x264 user-data string) - pure elementary streams.  A whole
+demuxer was designed before this check and died on the spot.  ALWAYS
+hexdump the first 16 bytes of an unknown asset format first.
+
+### E74 - ES decoders need an explicit flush contract
+
+The first decode produced 2 of 3 frames: the parser/decoder holds the
+final access unit until end-of-stream is signaled.  The seam contract
+is `Feed(nullptr, 0)` = flush; the player calls it after the last read
+and the tests pin it.  Without it the LAST frames of every movie are
+silently lost - which for a short splash is most of the content.
+
+### E75 - presentation quality is part of correctness
+
+The decode was pixel-perfect and the result still looked "720p": the
+window was created at a fixed 1280x720 and StretchDIBits ran with the
+default nearest-neighbor mode, plus system-DPI virtualization adding a
+blur layer.  Fixes: size the window once to the frame (aspect-fit to
+the work area; 1:1 when it fits), HALFTONE stretch mode,
+SetProcessDPIAware.  When a presented image looks wrong, verify the
+PRESENTATION CHAIN (window size -> blit mode -> DPI) before suspecting
+the pixels.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
@@ -376,12 +395,17 @@ moot for this gate.
 
 ## Next Actions (in order)
 
-1. The splash pipeline: libSceVideodec over hash-pinned ffmpeg (the
-   vendoring decision record is a user decision - LGPL vs GPL build).
-2. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
+1. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
    behind the ADR-017 seam (replace the PM4 NOP placeholder in
    libgnm_draw), GCN -> SPIR-V per the game's shader set.  This is
-   what turns the clear/black first frame into rendered content.
+   what turns the clear/black engine frames into rendered content.
+2. Track 2 (engine-driven splash): the libSceVideodec HLE family (6
+   NIDs from import records: QueryResourceInfo 0x567ca9c8b180e095,
+   Flush 0x92a79d522ea0e88d, Reset 0xc05ff5ff0e20c07f, Decode
+   0xcbbc289318b945ab, DeleteDecoder 0xdd975c5d18294953, CreateDecoder
+   0xe585f2018b1148aa) over fl::media + the gate hunt for the movie
+   player state (ne/movie.cpp path built from 'movies/%s/%s.bsf'; the
+   splash-name builder at guest 0x5c9670 is gated on obj+0x6c != 2).
 3. The Update* shader trap family (sceGnmUpdateVsShader V31V01UiScY
    etc.): deterministic dword-count returns per ADR-018 rule 2 - the
    remaining per-frame trap surface (cadence + correctness).

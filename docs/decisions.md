@@ -311,3 +311,30 @@ executed; draw content stays placeholder NOPs until Phase 3.
 The model extends to any counter family the loop waits on
 (acquire-mem, interrupts).  Phase 3 replaces it with real Vulkan
 signals behind the same seam.
+
+## ADR-020: splash display bridge through the ADR-017 seam (2026-12-02, session 32)
+
+**Status:** Accepted, implemented (Milestone 2).
+
+**Context:** the game's own movie player (`ne/movie.cpp`) drives its
+videos through libSceVideodec and displays the decoded frames through
+its GNM texture draws - which our placeholder draw pipeline cannot show
+until Phase 3.  The engine's playback state has not yet been reached in
+our boots (the splash-name builder at guest 0x5c9670 is gated on an
+engine-state field), and the milestone the ladder agreed with the user
+is a VISIBLE splash through the ADR-017 seam.
+
+**Decision:** fl::media (Annex-B seam + vendored LGPL ffmpeg backend,
+docs/third-party.md) decodes the game's own `splash_america.bsf` and
+presents it through `fl::host::PresentFrame` at boot, before the guest
+entry owns the loop.  This is an ADR-015-class honest bridge: the
+window shows the game's own asset through the real decode pipeline;
+nothing is faked about the content.  The same pipeline is the intended
+backend for the libSceVideodec HLE (6 imported NIDs), so Track 2
+(engine-driven playback) retires this bridge without new decode code.
+
+**Consequences:** the splash plays 1:1 (368/368 frames at the stream's
+30 fps, HALFTONE scaling, DPI-aware).  `--no-splash` skips it.  The
+bridge is explicitly temporary host-side sequencing; when the engine's
+movie player reaches its state, it drives the same fl::media seam and
+the host-side boot trigger is removed.

@@ -19,10 +19,11 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 |---|---|
 | PKG/PFS/SELF extraction stack | ✅ Done (EKPFS/PFS XTS/PFSC verified, `flpkg`) |
 | Loader / stub runtime | ✅ Done (native entry, TLS, TP shim, crash forensics, guest heap) |
-| Orbis system libraries (HLE) | ✅ Phase 2 done (STEADY FRAME LOOP: ~11 fps continuous frames presented; 510-NID worklist) |
+| Orbis system libraries (HLE) | ✅ Phase 2 done (STEADY FRAME LOOP ~11 fps + SPLASH VIDEO via fl::media; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
 | GNM -> Vulkan renderer | 🚧 Frame loop runs at ~11 fps via placeholder stubs (instant-GPU, ADR-019); real cmdproc = Phase 3 |
+| Video / splash | ✅ Milestone 2: the game's own splash decodes and plays 1:1 (vendored LGPL ffmpeg, ADR-020 bridge; engine-driven playback = Track 2) |
 | GCN -> SPIR-V shaders | 📋 Phase 3 |
 | Audio / input / engine / polish | 📋 Planned |
 

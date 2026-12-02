@@ -27,11 +27,11 @@ desc-zero, the video-pool starvation, the ntdll garbage crash, and the
 pool_alloc(-1) crash: six call-site-pinned stub contracts, E47-E58) and
 session 30 landed the ADR-017 present seam + submit-and-flip wiring.
 The boot now RUNS THE ENGINE'S FRAME LOOP AT ~11 FPS, PRESENTING
-1920x1080 FRAMES CONTINUOUSLY (MILESTONE 1: steady frame loop; the
-post-draw spin was the PM4 fence EXECUTION gap and the frame-cmd-buffer
-counter gap - the instant-GPU model of ADR-019 executes both at kick
-and at submit).  Next: the splash (libSceVideodec over ffmpeg through
-the GDI seam) and Phase 3 rendered content.
+1920x1080 FRAMES CONTINUOUSLY (MILESTONE 1), and plays the game's own
+boot SPLASH VIDEO 1:1 through fl::media (MILESTONE 2; vendored LGPL
+ffmpeg, ADR-020).  Next: Phase 3 rendered content and Track 2 - the
+engine's own movie player driving the same pipeline (libSceVideodec
+HLE).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
