@@ -45,9 +45,39 @@ void PaintWindow(HWND hwnd) {
     bmi.bmiHeader.biCompression = BI_RGB;
     RECT rc;
     GetClientRect(hwnd, &rc);
+    // Quality scaling: the window client is rarely pixel-identical to the
+    // frame (DPI, work-area fit), and nearest-neighbor looks like a 720p
+    // upscale (observed in the Milestone 2 splash).
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, nullptr);
     StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, local.data(),
                   &bmi, DIB_RGB_COLORS, SRCCOPY);
     EndPaint(hwnd, &ps);
+}
+
+// Sizes the window once, to fit the first frame into the work area at its
+// native aspect ratio (1:1 when it fits).
+void EnsureWindowSizedFor(int w, int h) {
+    static bool sized = false;
+    if (sized || g_hwnd == nullptr || w <= 0 || h <= 0) return;
+    sized = true;
+    RECT work{};
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
+    const int availW = work.right - work.left;
+    const int availH = work.bottom - work.top;
+    double scale = 1.0;
+    if (w > availW) scale = static_cast<double>(availW) / w;
+    if (h * scale > availH) scale = static_cast<double>(availH) / h;
+    RECT wr{0, 0, static_cast<LONG>(w * scale), static_cast<LONG>(h * scale)};
+    AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    const int winW = wr.right - wr.left;
+    const int winH = wr.bottom - wr.top;
+    SetWindowPos(g_hwnd, nullptr,
+                 work.left + (availW - winW) / 2,
+                 work.top + (availH - winH) / 2,
+                 winW, winH, SWP_NOZORDER | SWP_SHOWWINDOW);
+    FL_LOG("fl: present window %dx%d for %dx%d frame (scale %.2f)",
+           winW, winH, w, h, scale);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -64,6 +94,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void UiThreadMain() {
+    SetProcessDPIAware();  // 1:1 pixels: system DPI scaling blurs the blit
     WNDCLASSA wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleA(nullptr);
@@ -103,6 +134,7 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
     }
     if (g_headless.load()) return;
     EnsureUiThread();
+    EnsureWindowSizedFor(width, height);
     {
         std::lock_guard<std::mutex> lk(g_mtx);
         g_width = width;

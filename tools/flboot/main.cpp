@@ -47,6 +47,7 @@
 #include "hle/service_error_stubs.h"
 #include "crash_diag.h"
 #include "thread_dump.h"
+#include "boot_splash.h"
 #include "host/tp.h"
 #include "loader/bootstrap.h"
 #include "hle/fios2_completion.h"
@@ -121,12 +122,17 @@ int main(int argc, char** argv) {
     }
     std::string gameRoot;
     unsigned watchdogSeconds = 0;
+    bool noSplash = false;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--max-traps") g_trapBudget = std::strtoull(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
         if (std::string(argv[i]) == "--watchdog-seconds")
             watchdogSeconds = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
     }
+    for (int i = 2; i < argc; ++i) {
+        if (std::string(argv[i]) == "--no-splash") noSplash = true;
+    }
+    std::vector<std::string> rootLayers;
     if (!gameRoot.empty()) {
         // ';'-separated layers, highest priority first (update over base).
         fl::hle::Fios2Mount mount;
@@ -139,6 +145,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "game-root layer not a directory: %s\n", layer.c_str());
                 return 2;
             }
+            if (!layer.empty()) rootLayers.push_back(layer);
             if (next == std::string::npos) break;
             pos = next + 1;
         }
@@ -260,6 +267,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "flboot: entry invocation needs clang-cl/gcc (ADR-003)\n");
         return 1;
     }
+    // Milestone 2: the game's own boot splash through the ADR-017 seam
+    // (ADR-020 bridge) - before the guest entry owns the loop.
+    if (!noSplash) fl::boot::PlayBootSplash(rootLayers);
     if (setjmp(g_exitJmp) == 0) {
         fl::loader::InvokeEntry(result.entry, &params, &GameExit);
         std::fprintf(stderr, "flboot: guest entry returned\n");
