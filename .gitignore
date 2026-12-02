@@ -25,3 +25,4 @@ worklist_test_out.json
 .idea/
 Thumbs.db
 Desktop.ini
+/vendor/
