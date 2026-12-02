@@ -149,6 +149,30 @@ that state field (write hunt: none of the 335 [reg+0x6c] store sites
 nor the rip-relative stores target the state object - the writer is
 behind an alias pointer; runtime watchpoint needed).
 
+ROUND 8 (the writer hunt cracked technique-wise): a **hardware
+write-watchpoint (DR0) on the FE state field** catches the writes
+live.  Two hits observed in a boot: #1 rip 0x191650 (value 0xFFFFFFFF
+- a reset), **#2 rip 0x191a3f (value 9 - the parking write)**, both
+in one big engine routine spanning 0x191600-0x191acf (vector-math
+heavy - the global 0xF2D4C0 is a multi-field engine object).  The
+exact store byte-anchor needs a refinement round (a 16-byte vmovups
+store overlapping the watched dword is the leading explanation for
+the mid-math RIP), but the TECHNIQUE is in hand:
+
+Lessons for the watchpoint harness (E79-E80):
+- **E79: SuspendThread(self) deadlocks the host thread.**  Arming
+  DR0 via SetThreadContext requires a SUBLIFIED-but-reached thread;
+  the guest runs on the MAIN thread (the wait-trap model), and the
+  InstallCrashFilter caller IS the main thread.  Fix: spawn a small
+  DETACHED helper thread that SuspendThread/Get/Set/Resume's the
+  main thread's real handle from outside.  (First attempt hung the
+  boot at startup with zero output: 17-line logs - the self-arm.)
+- **E80: never `#include` standard library headers inside a
+  namespace.**  The transient block sat inside fl::bootdiag and
+  `#include <thread>` there broke <ratio> with
+  "no template named 'integral_constant'" - move includes to the
+  file's top include cluster.
+
 QUIESCENT POINT: every run (35s / 120s) reaches present frame
 **exactly #2040** and then idles - the boot sequence is complete and
 the game waits.  A watchdog thread sample at that point shows the
