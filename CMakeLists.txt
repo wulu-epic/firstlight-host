@@ -48,6 +48,7 @@ add_library(fl_host STATIC
   src/hle/libnet.cpp
   src/hle/libgnm_draw.cpp
   src/hle/libgnm_queue.cpp
+  src/hle/libgnm_state.cpp
   src/hle/libgnm_submit.cpp
   src/hle/libc_stdlib.cpp
   src/hle/libc_time_math.cpp
@@ -193,6 +194,7 @@ add_executable(fl_tests
   tests/libnet_test.cpp
   tests/libgnm_draw_test.cpp
   tests/libgnm_queue_test.cpp
+  tests/libgnm_state_test.cpp
   tests/libgnm_submit_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp

@@ -63,6 +63,7 @@
 #include "hle/libnet.h"
 #include "hle/libgnm_draw.h"
 #include "hle/libgnm_queue.h"
+#include "hle/libgnm_state.h"
 #include "hle/libgnm_submit.h"
 #include "nids/worklist.h"
 
@@ -101,6 +102,7 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::InstallLibnet(reg);
     fl::hle::InstallLibgnmDraw(reg);
     fl::hle::InstallLibgnmQueue(reg);
+    fl::hle::InstallLibgnmState(reg);
     fl::hle::InstallLibgnmSubmit(reg);
     fl::hle::InstallSmallServices(reg);
     fl::hle::InstallPad(reg);
