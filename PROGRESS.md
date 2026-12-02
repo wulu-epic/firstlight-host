@@ -149,6 +149,18 @@ that state field (write hunt: none of the 335 [reg+0x6c] store sites
 nor the rip-relative stores target the state object - the writer is
 behind an alias pointer; runtime watchpoint needed).
 
+ROUND 9 (anchors pinned): the byte-dumps at the trap RIPs decode
+the exact stores.  Writer #2 (the parking '9') = `41 89 57 6c`
+(`mov [r15+0x6c], edx`) at guest 0x191a3b, with the value from
+`8b 54 01 08` (`mov edx, [rcx+rax+8]`) - a **table-driven state
+setter**: the code does `mov ecx, 3` then looks up TRANSITION-TABLE
+entry 3's field and writes it to [obj+0x6c].  Writer #1 = `49 89 44
+24 68` (`mov [r12+0x68], rax`) at 0x19164b with rax=0xffffffff00000000
+= the +0x68 flags/state reset (a qword write covering +0x6c).
+Next session: find the table (lea target just before 0x191a3b) and
+the entries, then the FSM's transition logic becomes readable -
+that is the direct path to the splash-request arming.
+
 ROUND 8 (the writer hunt cracked technique-wise): a **hardware
 write-watchpoint (DR0) on the FE state field** catches the writes
 live.  Two hits observed in a boot: #1 rip 0x191650 (value 0xFFFFFFFF
