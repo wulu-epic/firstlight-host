@@ -35,7 +35,7 @@ HLE LANDED in session 32: six contracts over `fl::media`; the remaining
 gate is the REQUEST side - the request builder 0x2fa260 / submitter
 0x5c97f0 / attach 0x2fba10 chain stays dormant while the movie worker
 sits ready (see PROGRESS round 6 map), and the FE state field's parking
-value 9 is written by `41 89 57 6c` at 0x191a3b from a caller-side
+value 9 is written by `41 89 57 6c` at guest 0x181a3b from a caller-side
 register (round 9-10) - the state-setter's edx=9 provenance is the
 direct next step).
 

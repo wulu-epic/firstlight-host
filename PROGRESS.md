@@ -150,7 +150,7 @@ nor the rip-relative stores target the state object - the writer is
 behind an alias pointer; runtime watchpoint needed).
 
 ROUND 10.5 (the ambiguity RESOLVED by the branch layout): the
-cdot byte stream at 0x191a23-0x191a3b decodes as `mov ecx, 3` ->
+cdot byte stream at GUEST 0x181a23-0x181a3b decodes as `mov ecx, 3` ->
 `test eax, eax` -> `jnz +0xf` (to the STORE) -> `shl rcx,4` ->
 `lea rax, [0xDD9AC0]` -> `mov edx, [rcx+rax+8]` -> `mov [r15+0x6c],
 edx`.  The jnz TAKEN path skips the table lookup entirely and jumps
@@ -165,7 +165,18 @@ passed in via register from the caller's side.  Next session: follow
 the caller chain of this routine (the edx=9 provenance) and then the
 FSM semantics fall out.
 
-ROUND 10 (runtime table dump): the lea target 0xDD9AC0 reads as
+E81 - ADDRESS-DOMAIN FIX (round 11): the watch harness logs HOST
+RIPS (guest + 0x10000); the rounds 9-10 guest coordinates were
+therefore off by exactly 0x10000.  Corrected: the state store is
+`41 89 57 6c` at GUEST 0x181a3b (host rip 0x191a3f), the flags
+store `49 89 44 24 68` at GUEST 0x18164b, and the lea table target
+is GUEST 0xD29AC0 (host 0xDD9AC0).  The earlier table dump read
+the wrong location; the corrected entries are descriptor-ish
+pairs (not the 9's source - consistent with the round-10.5 branch
+proof).  Always subtract the load bias before quoting guest
+coordinates from harness output.
+
+ROUND 10 (runtime table dump): the lea target (guest 0xD29AC0) reads as
 [0]=0 [1]=0 [2]=1 [3]=0 [4..7]=0 (+8 fields) at BOTH trap moments -
 the '9' written to [obj+0x6c] therefore comes from a different
 offset interpretation (the runtime rcx=3 vs the file entry[3]+8=0
@@ -189,7 +200,7 @@ ROUND 8 (the writer hunt cracked technique-wise): a **hardware
 write-watchpoint (DR0) on the FE state field** catches the writes
 live.  Two hits observed in a boot: #1 rip 0x191650 (value 0xFFFFFFFF
 - a reset), **#2 rip 0x191a3f (value 9 - the parking write)**, both
-in one big engine routine spanning 0x191600-0x191acf (vector-math
+in one big engine routine spanning 0x181600-0x181acf (vector-math
 heavy - the global 0xF2D4C0 is a multi-field engine object).  The
 exact store byte-anchor needs a refinement round (a 16-byte vmovups
 store overlapping the watched dword is the leading explanation for
