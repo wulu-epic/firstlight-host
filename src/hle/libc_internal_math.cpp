@@ -19,6 +19,10 @@ double FL_SYSV_ABI ImLog(double x) { return std::log(x); }
 
 }  // namespace
 
+// __isfinitef: C99 float isfinite probe (trap log showed ~15 calls per
+// frame; a pure classification is all the callers use).
+int32_t FL_SYSV_ABI IsFiniteF(float x) { return std::isfinite(x) ? 1 : 0; }
+
 void InstallLibcInternalMath(nids::Registry* registry) {
     struct Entry {
         const char* name;
@@ -30,6 +34,7 @@ void InstallLibcInternalMath(nids::Registry* registry) {
         {"_FLog", reinterpret_cast<void*>(&ImFLog)},
         {"_Sin", reinterpret_cast<void*>(&ImSin)},
         {"_Log", reinterpret_cast<void*>(&ImLog)},
+        {"__isfinitef", reinterpret_cast<void*>(&IsFiniteF)},
     };
     for (const Entry& e : entries) {
         registry->RegisterFn({"libc", "libc", nids::NidValue(e.name)}, e.fn);

@@ -67,3 +67,38 @@ TEST(system_service_safe_area_reports_full_screen) {
 }
 
 }  // namespace
+
+TEST(user_service_get_event_delivers_one_login_then_drains) {
+    // Pinned at guest 0x181c49: return 0 = event filled
+    // (event[0]=type low dword, event[1]=userId high), nonzero = done.
+    // The login type value 1 is the cmp-1 branch at 0x181c6c.
+    fl::hle::ResetUserServiceEventForTest();
+    int32_t ev[2] = {-1, -1};
+    CHECK_EQ(fl::hle::SceUserServiceGetEvent(ev), 0);
+    CHECK_EQ(ev[0], 1);
+    CHECK_EQ(ev[1], fl::hle::kDefaultUserId);
+    // Drained: every later poll answers "no event" (nonzero).
+    CHECK(fl::hle::SceUserServiceGetEvent(ev) != 0);
+    CHECK(fl::hle::SceUserServiceGetEvent(ev) != 0);
+}
+
+TEST(user_service_get_event_null_and_reset_seam) {
+    fl::hle::ResetUserServiceEventForTest();
+    CHECK(fl::hle::SceUserServiceGetEvent(nullptr) != 0);
+    // The null rejection must NOT consume the one-shot login event.
+    int32_t ev[2] = {0, 0};
+    CHECK_EQ(fl::hle::SceUserServiceGetEvent(ev), 0);
+    CHECK_EQ(ev[0], 1);
+}
+
+TEST(system_service_get_status_reports_no_pending_events) {
+    // Pinned at 0x181d65: status[0] = eventNum; <= 0 skips the
+    // receive loop and the boot keeps running (the > 0 branch drains
+    // events and can trigger the 0x10000005 quit-event path - must
+    // stay unreachable from our deterministic answer).
+    int32_t status[32];
+    for (auto& w : status) w = 0x5A5A5A5A;
+    CHECK_EQ(fl::hle::SceSystemServiceGetStatus(status), 0);
+    CHECK(status[0] <= 0);
+    CHECK(fl::hle::SceSystemServiceGetStatus(nullptr) != 0);
+}

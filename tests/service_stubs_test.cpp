@@ -71,9 +71,10 @@ TEST(small_services_behave) {
 
 TEST(unverified_shapes_stay_unregistered) {
     // Out-struct shapes not verified -> trap-stub evidence, not guesses.
+    // (sceSystemServiceGetStatus used to sit here; its shape is now
+    // call-site pinned at guest 0x181d65 - status+0 = eventNum - and it
+    // carries a real contract, see libkernel_services_test.)
     SvcFixture f;
     CHECK(f.Fn("libSceRtc", "libSceRtc", "sceRtcGetTime_t") == nullptr);
     CHECK(f.Fn("libSceRtc", "libSceRtc", "sceRtcSetTick") == nullptr);
-    CHECK(f.Fn("libSceSystemService", "libSceSystemService",
-               "sceSystemServiceGetStatus") == nullptr);
 }

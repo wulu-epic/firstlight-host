@@ -33,11 +33,40 @@ int32_t FL_SYSV_ABI SystemServiceParamGetInt(int32_t paramId, int32_t* value) {
 
 int32_t FL_SYSV_ABI SystemServiceHideSplashScreen() { return 0; }
 
+int32_t FL_SYSV_ABI SystemServiceReceiveEvent(void* /*eventOut*/) {
+    // Poll contract (0x181da2 site): nonzero = no event - always drained
+    // because GetStatus reports eventNum 0.
+    return kErrorEagain;
+}
+
 }  // namespace
 
 int32_t FL_SYSV_ABI SceUserServiceGetInitialUser(int32_t* out) {
     if (out == nullptr) return -1;
     *out = kDefaultUserId;
+    return 0;
+}
+
+namespace {
+bool g_userLoginDelivered = false;
+} // namespace
+
+int32_t FL_SYSV_ABI SceUserServiceGetEvent(int32_t* eventOut) {
+    if (eventOut == nullptr) return kErrorEinval;
+    if (!g_userLoginDelivered) {
+        g_userLoginDelivered = true;
+        eventOut[0] = 1; // event type LOGIN (value pinned at the 0x181c6c cmp-1)
+        eventOut[1] = kDefaultUserId;
+        return 0;
+    }
+    return kErrorEagain; // queue drained: the poller's done path (0x181d29)
+}
+
+void ResetUserServiceEventForTest() { g_userLoginDelivered = false; }
+
+int32_t FL_SYSV_ABI SceSystemServiceGetStatus(int32_t* statusOut) {
+    if (statusOut == nullptr) return kErrorEinval;
+    statusOut[0] = 0; // eventNum: nothing queued, the receive loop stays quiet
     return 0;
 }
 
@@ -93,6 +122,12 @@ void InstallSmallServices(fl::nids::Registry* reg) {
       reinterpret_cast<void*>(&SceUserServiceGetInitialUser));
     r("libSceUserService", "libSceUserService", "sceUserServiceGetLoginUserIdList",
       reinterpret_cast<void*>(&SceUserServiceGetLoginUserIdList));
+    r("libSceUserService", "libSceUserService", "sceUserServiceGetEvent",
+      reinterpret_cast<void*>(&SceUserServiceGetEvent));
+    r("libSceSystemService", "libSceSystemService", "sceSystemServiceGetStatus",
+      reinterpret_cast<void*>(&SceSystemServiceGetStatus));
+    r("libSceSystemService", "libSceSystemService", "sceSystemServiceReceiveEvent",
+      &SystemServiceReceiveEvent);
     r("libSceSystemService", "libSceSystemService", "sceSystemServiceParamGetInt",
       &SystemServiceParamGetInt);
     r("libSceSystemService", "libSceSystemService", "sceSystemServiceParamGetString",

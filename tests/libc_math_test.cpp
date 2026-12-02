@@ -64,3 +64,17 @@ TEST(libc_math_family_registers_and_computes) {
     CHECK(std::isinf(log(0.0f)));
     CHECK(std::isnan(flog(-1.0f)));
 }
+
+TEST(libc_math_isfinitef_classifies_floats) {
+    // __isfinitef (Q8pvJimUWis): 0 = not finite, else finite. The
+    // frame loop calls it ~15x/frame (boot_m1_final trap counts) -
+    // it must stay a pure, total classification.
+    using Fn = int32_t(FL_SYSV_ABI*)(float);
+    Fn fn = &fl::hle::IsFiniteF;
+    CHECK_EQ(fn(0.0f), 1);
+    CHECK_EQ(fn(1.5f), 1);
+    CHECK_EQ(fn(-3.25e28f), 1);
+    CHECK_EQ(fn(__builtin_inff()), 0);
+    CHECK_EQ(fn(-__builtin_inff()), 0);
+    CHECK_EQ(fn(__builtin_nanf("")), 0);
+}

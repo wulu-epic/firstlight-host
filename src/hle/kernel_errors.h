@@ -9,5 +9,8 @@ namespace fl::hle {
 constexpr int32_t kErrorEinval = static_cast<int32_t>(0x80020016);    // EINVAL
 constexpr int32_t kErrorEtimedout = static_cast<int32_t>(0x8002003C);  // ETIMEDOUT
 constexpr int32_t kErrorEnomem = static_cast<int32_t>(0x8002000C);     // ENOMEM
+// EAGAIN=35: same BSD errno family as the two anchors above
+// (EINVAL=22, ETIMEDOUT=60), used for "no event pending" poll answers.
+constexpr int32_t kErrorEagain = static_cast<int32_t>(0x80020023);  // EAGAIN
 
 }  // namespace fl::hle

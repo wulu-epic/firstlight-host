@@ -9,7 +9,13 @@
 // stubs (no source to derive from), so the evidence is authoritative.
 #include "nids/import_registry.h"
 
+#include "base/sysv.h"
+
 namespace fl::hle {
+
+// __isfinitef (libc#Q8pvJimUWis): C99 float isfinite probe, integer
+// return in eax (trap log: ~15 calls per frame through the frame loop).
+int32_t FL_SYSV_ABI IsFiniteF(float x);
 
 void InstallLibcInternalMath(nids::Registry* registry);
 
