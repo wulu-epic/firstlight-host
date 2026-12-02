@@ -290,17 +290,24 @@ dwords, layout byte-verified against the live queue ring - E67).  With
 no GPU the counters never advance and the loop spins forever (the
 post-draw gate).
 
-**Decision:** the Phase-2 "instant GPU": `sceGnmDingDong` (the queue
-kick) executes every fence packet in `[begin, cursor)` at kick time -
-writes the (address, value) into guest memory and NOP-stamps the packet
-header for idempotence (re-execution overwrites the same value).  The
-counter address is validated as committed writable guest memory before
-any write.  This is an ADR-015-class honest placeholder: only the fence
-SEMANTICS the engine's bookkeeping requires are executed; draw content
-stays placeholder NOPs until Phase 3.
+**Decision:** the Phase-2 "instant GPU" - counter-writing packets
+execute on the CPU at three seams: (1) `sceGnmDingDong` (the queue
+kick) executes every fence packet in `[begin, cursor)` of the ring;
+(2) `sceGnmSubmitAndFlipCommandBuffers` executes the counter packets
+of the submitted FRAME command buffers (the 0xc0044700 EVENT-WRITE
+family lives there, not in the ring - INVESTIGATION 5); (3) every GNM
+trap dispatch processes pending ring fences (the engine emits and
+waits between kicks).  Executed packets write the (address, value)
+into guest memory and are NOP-stamped for idempotence; addresses are
+validated as committed writable memory before any write.  Families
+with byte-verified layouts: 0xc0054902 fences (u64 value), 0xc0044700
+event-writes, 0xc0055000 EOP writes; 0xc0055800 is not executed
+(layout unverified).  This is an ADR-015-class honest placeholder:
+only the counter SEMANTICS the engine's bookkeeping requires are
+executed; draw content stays placeholder NOPs until Phase 3.
 
-**Consequences:** the frame loop runs to
-`sceGnmSubmitAndFlipCommandBuffers` and presents frames (`present frame
-#1` - FIRST PIXELS).  The model extends to any counter family the loop
-waits on (acquire-mem, interrupts).  Phase 3 replaces it with real
-Vulkan signals behind the same seam.
+**Consequences:** the frame loop runs at ~11 fps continuously
+(`present frame #N` without bound - MILESTONE 1: steady frame loop).
+The model extends to any counter family the loop waits on
+(acquire-mem, interrupts).  Phase 3 replaces it with real Vulkan
+signals behind the same seam.

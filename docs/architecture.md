@@ -23,8 +23,9 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
 | `nids` | import registry (module, lib, NID)->stub; trap map (ADR-006); guest-call TP shim (ADR-013); JSON worklist | `base`,`host` |
 | `host` | thread-pointer (fsbase) discipline: set/get, per-thread self-heal (ADR-013); crash-report guard (one report per thread, never re-entrant); the ADR-017 `PresentFrame(bgra, w, h)` seam (Win32 + StretchDIBits on a UI thread; headless test seam) | - |
 | `loader` | bring-up: parse->map->resolve->patch GOT->entry; TLS template (Variant II), SCE relocs | `elf`,`mem`,`nids` |
-| `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out (init/open contracts), libSceNet (errno-loc), GNM stubs (draw-init placeholder, queue-kick instant-GPU fence
-  executor (ADR-019), submit-and-flip -> the ADR-017 seam) | `nids`,`mem`,`host` |
+| `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out (init/open contracts), libSceNet (errno-loc), GNM stubs (draw-init placeholder, instant-GPU counter execution at
+  queue-kick AND at submit over the frame command buffers (ADR-019),
+  submit-and-flip -> the ADR-017 seam) | `nids`,`mem`,`host` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
 | `shaders` | GCN ISA -> SPIR-V (phase 3) | - |
 | `game` | engine-specific hooks/fixes (phase 4-5) | `hle`,`gnm` |
