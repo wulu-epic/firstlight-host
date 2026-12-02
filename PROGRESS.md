@@ -138,6 +138,15 @@ splash-getter itself fires once.  No code path (chunk starter
 ever builds a request.  The movie system is up (worker runs) with a
 dead request side.
 
+QUIESCENT POINT: every run (35s / 120s) reaches present frame
+**exactly #2040** and then idles - the boot sequence is complete and
+the game waits.  A watchdog thread sample at that point shows the
+blocked thread in WAITSPIN at the generated-kernel queue object
+(0x7faa3a0 - the snapshot-31 queue class) with its event table still
+{0,0}: the game is waiting on a queue signal that the dead movie
+request chain (or another unimplemented service) never produces.
+That is the shape of the boot's terminal state for Phase 4.
+
 Hunt targets for next session: the vtable/dispatch entry that should
 call the submitter 0x5c9670->0x5c97f0 pair (continuation-style), the
 state transition that arms it (st6c=9 observed all boot; writers of
