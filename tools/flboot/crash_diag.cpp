@@ -55,6 +55,7 @@ static bool StepUnwind(CONTEXT* ctx, DWORD64* imageBase) {
 
 namespace {
 
+bool TryEmulateFsRead(PCONTEXT c, void* tcb);  // defined below
 
 const fl::nids::Registry* g_reg = nullptr;
 uint64_t g_tlsTcb = 0;
@@ -93,7 +94,7 @@ static std::string DescribeAddr(uint64_t addr) {
 // faults such as stack overflows. Identifies WHICH HLE stub faulted by
 // matching the faulting address against the registry.
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
-    const CONTEXT* c = ex->ContextRecord;
+    CONTEXT* c = ex->ContextRecord;  // handlers may adjust the context
     const char* stub = "?";
     std::string stubInfo;
     char modulePath[MAX_PATH] = "?";
@@ -165,6 +166,15 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
                 const bool verified =
                     fl::host::GetThreadPointer() == healed;
                 if (!verified || sameSite > 8) {
+                    // The readback discriminator (E69): a matching
+                    // readback with a refaulting retry proves the
+                    // EXCEPTION RESUME clobbers FS.base (observed live:
+                    // fs_readback==expected but the retry faulted again).
+                    // Emulate the fs:[disp] read instead of retrying -
+                    // immune to the resume clobber.
+                    if (verified && TryEmulateFsRead(c, healed)) {
+                        return EXCEPTION_CONTINUE_EXECUTION;
+                    }
                     std::fprintf(stderr,
                                  "flboot: [tp-heal STUCK] rip=%016llx(g=0x%llx) "
                                  "fs_readback=%p expected=%p sameSite=%u heals=%lu "
@@ -291,6 +301,67 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
+
+// Emulate `mov r64/r32, fs:[disp32]` in the exception handler (E69:
+// the exception resume clobbers a wrfsbase-set FS.base, proven by the
+// readback discriminator, so a plain retry can refault forever).
+// Pattern: 64 [REX] 8B ModRM(mod=00,rm=100) SIB=0x25 disp32.
+// The result is read from the REAL TCB memory at tcb+disp, so the
+// emulation is faithful even for fields beyond the self-pointer.
+bool TryEmulateFsRead(PCONTEXT c, void* tcb) {
+    const auto* b = reinterpret_cast<const unsigned char*>(c->Rip);
+    int i = 0;
+    if (b[i] != 0x64) return false;  // fs prefix
+    ++i;
+    unsigned rex = 0;
+    if ((b[i] & 0xF0) == 0x40) {
+        rex = b[i];
+        ++i;
+    }
+    if (b[i] != 0x8B) return false;  // mov r, r/m
+    ++i;
+    const unsigned modrm = b[i];
+    if ((modrm & 0xC7) != 0x04) return false;  // mod=00, rm=100 (SIB)
+    ++i;
+    if (b[i] != 0x25) return false;  // SIB: base=disp32, index=none
+    ++i;
+    int32_t disp = 0;
+    std::memcpy(&disp, b + i, sizeof(disp));
+    i += 4;
+    uint64_t value = 0;
+    __try {
+        if (rex & 0x08) {  // REX.W: 64-bit read
+            value = *reinterpret_cast<const uint64_t*>(
+                reinterpret_cast<uintptr_t>(tcb) + disp);
+        } else {  // 32-bit mov zero-extends
+            value = *reinterpret_cast<const uint32_t*>(
+                reinterpret_cast<uintptr_t>(tcb) + disp);
+        }
+    } __except (1) {
+        return false;
+    }
+    const unsigned reg = ((modrm >> 3) & 7) | ((rex & 0x04) ? 8 : 0);
+    switch (reg) {
+        case 0: c->Rax = value; break;
+        case 1: c->Rcx = value; break;
+        case 2: c->Rdx = value; break;
+        case 3: c->Rbx = value; break;
+        case 4: c->Rsp = value; break;
+        case 5: c->Rbp = value; break;
+        case 6: c->Rsi = value; break;
+        case 7: c->Rdi = value; break;
+        case 8: c->R8 = value; break;
+        case 9: c->R9 = value; break;
+        case 10: c->R10 = value; break;
+        case 11: c->R11 = value; break;
+        case 12: c->R12 = value; break;
+        case 13: c->R13 = value; break;
+        case 14: c->R14 = value; break;
+        case 15: c->R15 = value; break;
+    }
+    c->Rip += i;
+    return true;
+}
 
 }  // namespace
 
