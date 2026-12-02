@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -74,7 +75,7 @@ TEST(libc_math_isfinitef_classifies_floats) {
     CHECK_EQ(fn(0.0f), 1);
     CHECK_EQ(fn(1.5f), 1);
     CHECK_EQ(fn(-3.25e28f), 1);
-    CHECK_EQ(fn(__builtin_inff()), 0);
-    CHECK_EQ(fn(-__builtin_inff()), 0);
-    CHECK_EQ(fn(__builtin_nanf("")), 0);
+    CHECK_EQ(fn(std::numeric_limits<float>::infinity()), 0);
+    CHECK_EQ(fn(-std::numeric_limits<float>::infinity()), 0);
+    CHECK_EQ(fn(std::numeric_limits<float>::quiet_NaN()), 0);
 }
