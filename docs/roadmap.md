@@ -26,11 +26,11 @@ Sessions 29-30 then closed the big cascade (the registry-element
 desc-zero, the video-pool starvation, the ntdll garbage crash, and the
 pool_alloc(-1) crash: six call-site-pinned stub contracts, E47-E58) and
 session 30 landed the ADR-017 present seam + submit-and-flip wiring.
-The boot now RUNS THE ENGINE'S FRAME LOOP AND PRESENTS 1920x1080
-FRAMES (`present frame #1` - FIRST PIXELS; the post-draw spin was the
-PM4 fence-packet EXECUTION gap, closed by the instant-GPU fence model,
-ADR-019).  The open gate is frame-loop cadence (PROGRESS.md
-INVESTIGATION 5); then the splash (libSceVideodec over ffmpeg through
+The boot now RUNS THE ENGINE'S FRAME LOOP AT ~11 FPS, PRESENTING
+1920x1080 FRAMES CONTINUOUSLY (MILESTONE 1: steady frame loop; the
+post-draw spin was the PM4 fence EXECUTION gap and the frame-cmd-buffer
+counter gap - the instant-GPU model of ADR-019 executes both at kick
+and at submit).  Next: the splash (libSceVideodec over ffmpeg through
 the GDI seam) and Phase 3 rendered content.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)

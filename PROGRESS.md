@@ -2,14 +2,15 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-01 (session 31 - **FIRST PIXELS ACHIEVED**: the
-  post-draw spin root-caused (PM4 fence packets need a GPU to execute
-  them; the frame loop waits on the counters they write), an instant-GPU
-  fence executor landed in the `sceGnmDingDong` kick (E66/E67), the
-  tp_shim stack-arg ABI gap fixed (E68), and the boot pipeline now runs
-  the engine's frame loop THROUGH to `sceGnmSubmitAndFlipCommandBuffers`
-  and presents a 1920x1080 frame in the window (`present frame #1`).
-  Tests 335 green, both toolchains)
+- **Last updated:** 2026-12-01 (session 31 wrap - **MILESTONE 1: STEADY
+  FRAME LOOP ACHIEVED**: the post-frame-1 stall root-caused (the
+  frame loop's fence-slot counters are written by 0xc0044700
+  EVENT-WRITE packets inside the frame command buffers - the
+  cbPtrs/cbSizes args the submit stub already had - executed at submit
+  now), the video-out flip counter wired (was dead), and the E69
+  fs-heal stuck path closed with in-handler emulation (the exception
+  resume clobbers FS.base - proven).  ~11 fps steady, frames tick
+  indefinitely.  Tests 338 green, both toolchains)
 
 > If you are an agent resuming after context compaction: this file + the last
 > 20 commits are your ground truth. Update this file at the end of every
@@ -74,35 +75,70 @@ cascade that owned sessions 28e-30 is fully root-caused and closed:
   ABI pinned at guest 0x13fcdd..0x13fd08) presenting registered buffers
   through the ADR-017 seam.
 
-**Current gate (INVESTIGATION 5 - frame-loop steady state): the pixels
-land but the loop is early-stage.** First pixels confirmed (present
-frame #1 1920x1080, submit-and-flip buf=0 mode=1). Observed cadence:
-2 kicks / 8 fences / 1 flip per ~60s run - the engine paces itself on
-its rdtsc spin-waits and is still doing boot-time work between frames
-(new trap surface appearing, e.g. `sceGnmUpdateVsShader` V31V01UiScY).
-Open leads: the flip cadence (why flips lag kicks), the remaining
-frame-loop traps (Update* shader family), and the real GNM 350
-register-state blob (the placeholder NOPs mean the presented frame is
-clear/black rather than rendered content).
+**Current state (session 31 wrap): MILESTONE 1 - STEADY FRAME LOOP -
+ACHIEVED.** The engine's frame loop runs continuously (~11 fps, 1373
+submits in a 120s run, buffers alternating, frames ticking
+indefinitely; was 1 frame per boot). The stall root cause (H1
+down to the code): the loop waits `tbl[slot] >= target` on engine
+fence-slot counters, and the counter-writing 0xc0044700 EVENT-WRITE
+packets live in the FRAME command buffers (cbPtrs/cbSizes args the
+submit stub already had) - not the queue ring the instant-GPU
+scanned. Now executed at submit (byte-verified packet layouts), plus
+the video-out completed-flip counter (was a dead constant) and the
+E69 fs-read emulation (the exception resume clobbers FS.base -
+proven by the readback discriminator).
 
-Remaining surface after that: the real GNM 350 register-state blob and
-cmdproc (Phase 3 proper, behind the same ADR-017 seam),
-libSceVideodec over hash-pinned ffmpeg (splash), the PSARC archive
-layer (the ADR-015 mount stubs say 'psarc contents NOT yet exposed'),
-and sscanf/Json2 as the engine demands.
+Remaining surface: the real GNM 350 register-state blob and cmdproc
+(Phase 3 proper, behind the same ADR-017 seam) = rendered content,
+libSceVideodec over hash-pinned ffmpeg (splash; user decision pending:
+LGPL vs GPL ffmpeg build), the PSARC archive layer (the ADR-015 mount
+stubs say 'psarc contents NOT yet exposed'), and sscanf/Json2 as the
+engine demands.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
 **INVESTIGATION 5 (session 31, opened after first pixels): the
-frame-loop steady state.** The pipeline works end to end (draws ->
-fences -> kick -> flip -> present); the open questions are cadence and
-content: (H1) flips lag kicks because the engine waits for a flip-done
-event our video-out layer never signals (the `sceGnmInsertWaitFlipDone`
-/ `sceGnmRequestFlipAndSubmitDone` NIDs are imported and still trap);
-(H2) the remaining Update* shader traps return garbage that the engine
-recovers from but slows; (H3) the placeholder 350 blob means the frame
-is clear content - real pixels need the Phase 3 register state.  No
-probe evidence yet; start with the trap census of a long run.
+frame-loop steady state.** RESOLVED - see the session-31 wrap in
+Current state and the evidence below.  H1 was the mechanism (a
+completion signal the video-out never produced) but through a path no
+hypothesis named: the flip-fence counters are written by 0xc0044700
+EVENT-WRITE packets inside the frame COMMAND BUFFERS, which the
+instant-GPU never scanned.  H2 (trap returns) remains open as a
+cadence and correctness item for the Update* family; H3 (placeholder
+350 content) is the Phase 3 milestone.
+
+### E70 - the wait, decoded (watchdog wait-state introspection)
+
+The stall was `while (tbl[slot] < target) spin(0x32)` at guest
+0x239190 (slot=[obj+0x124], target=[obj+0x130], table=**0xF2E0B0 ->
+0x148000000).  The WATCHSPIN watchdog dump named the exact state:
+tbl[0]=0 forever vs target=2 while tbl[1..5] moved.  The counter
+table is a dual-use free-list + counter structure (the slot is
+allocated by the engine at guest 0x18d220 and the fence packets
+address the slot entries directly).
+
+### E71 - the missing writer: frame command buffers, not the ring
+
+Ring hexdump at the stall (byte-exact, E67 method): the fence packets
+cover tbl[1]/tbl[2] only.  The tbl[0] writer is the 0xc0044700
+EVENT-WRITE family, emitted by guest 0x709840 into the FRAME's
+cmd-buffer writer ([obj+0x1dca0]+8) - and the submit stub already
+received those buffers as its cbPtrs/cbSizes arguments (pinned in
+session 31, then voided).  cbSizes are BYTES (verified: the writer
+cursor span 2104 bytes for the same value).  Packet layouts, both
+from the emitter stores (guest 0x7053a5) and live bytes: 4700 =
+addr in d2|(d3&0xffff)<<32 (top 16 of d3 are flags), value d4:d5;
+5000 = addr d2:d3, value d4:d5, d6 is control; 5800 = unverified
+(sentinels observed) and deliberately not executed.
+
+### E72 - the exception resume clobbers FS.base (E69 closed)
+
+The E69 readback discriminator proved the mechanism: heal writes the
+TCB, readback confirms it, the retry STILL faults with access=0 - the
+RESUME path restores the fault-time FS.base.  Fix: emulate the
+`mov r64/r32, fs:[disp32]` family in the handler (set the destination
+register from the real TCB memory, advance RIP) - immune to the
+resume clobber.  120s runs now complete with zero stuck-heals.
 
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 
@@ -340,16 +376,15 @@ moot for this gate.
 
 ## Next Actions (in order)
 
-1. **INVESTIGATION 5 - the frame-loop steady state (standing block).**
-   A long-run trap census first, then pin + TDD the flip-done family
-   (`sceGnmRequestFlipAndSubmitDone` 7f38bf580ecee680,
-   `sceGnmInsertWaitFlipDone` f138518a1ccba5d6) if flips lag kicks.
-2. The splash pipeline: libSceVideodec over hash-pinned ffmpeg (the
+1. The splash pipeline: libSceVideodec over hash-pinned ffmpeg (the
    vendoring decision record is a user decision - LGPL vs GPL build).
-3. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
+2. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
    behind the ADR-017 seam (replace the PM4 NOP placeholder in
    libgnm_draw), GCN -> SPIR-V per the game's shader set.  This is
    what turns the clear/black first frame into rendered content.
+3. The Update* shader trap family (sceGnmUpdateVsShader V31V01UiScY
+   etc.): deterministic dword-count returns per ADR-018 rule 2 - the
+   remaining per-frame trap surface (cadence + correctness).
 4. Fios2 remainder: PSARC archive layer (the ADR-015 mount stubs must
    grow real contents - 'psarc contents NOT yet exposed'), DH/Stat,
    sscanf/Json2 as the engine demands.
