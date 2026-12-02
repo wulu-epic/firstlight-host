@@ -25,7 +25,9 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
 | `loader` | bring-up: parse->map->resolve->patch GOT->entry; TLS template (Variant II), SCE relocs | `elf`,`mem`,`nids` |
 | `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out (init/open contracts), libSceNet (errno-loc), GNM stubs (draw-init placeholder, instant-GPU counter execution at
   queue-kick AND at submit over the frame command buffers (ADR-019),
-  submit-and-flip -> the ADR-017 seam) | `nids`,`mem`,`host` |
+  submit-and-flip -> the ADR-017 seam; zero-trap HLE surface - the
+  13-member state-emitter family carries call-site-pinned contracts,
+  E76-E78) | `nids`,`mem`,`host` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
 | `shaders` | GCN ISA -> SPIR-V (phase 3) | - |
 | `game` | engine-specific hooks/fixes (phase 4-5) | `hle`,`gnm` |

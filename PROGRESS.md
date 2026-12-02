@@ -2,7 +2,13 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-02 (session 32 - **MILESTONE 2: SPLASH VIDEO
+- **Last updated:** 2026-12-02 ~04:45 (session 32 overnight block A -
+  **TASK 3 DONE: ZERO-TRAP BOOT** - the 13-member GNM state-emitter
+  contract family + user/system event polls + __isfinitef all carry
+  call-site-pinned contracts (E76-E78): ~34,000 trap lines per run ->
+  ZERO, frame cadence 11 -> ~34 fps.  Track-2 videodec contracts
+  fully pinned (block B follows).  Tests 354 clang / 353 MSVC).
+- **Prior:** 2026-12-02 (session 32 - **MILESTONE 2: SPLASH VIDEO
   PLAYING** - the game's own `splash_america.bsf` (368 frames, 1080p
   High@yuv420p) decodes through vendored LGPL ffmpeg and presents via
   the ADR-017 seam at 1:1 (368/368 frames in 12.1s; user-confirmed
@@ -87,6 +93,31 @@ state + GNM->Vulkan behind the same seam) and Track 2 - the engine's
 own movie player driving the same pipeline (libSceVideodec HLE over
 fl::media; the 6 NIDs are imported and untouched; the player code is
 `ne/movie.cpp`, gated on engine state obj+0x6c != 2 - the gate hunt).
+
+### E76 - one module can hide TWO opposite return conventions (session 32)
+
+`DrawInitDefault350` returns a DWORD COUNT the caller consumes
+(`cursor += ret*4`) while the 13-emitter Set*/Update* family returns
+0-on-success with the CALLER advancing by its own fixed span
+(`add [rbx+0x10], 0x74`).  Both live in libSceGnmDriver's writer
+infrastructure.  Pin BOTH the return use AND the advance source at
+EVERY call site; a family resemblance is not a contract.
+
+### E77 - the caller's advance constant IS the packet span (byte truth)
+
+Every emitter's real span is readable at its call site as the literal
+`add [rbx+0x10], imm`: 0x74 = 29 dwords (SetVs/UpdateVs/UpdatePs350),
+0xa0 = 40 (SetPs350/Embedded*), 0x50 = 20 (SetEs), 0x78 = 30
+(SetHs/UpdateHs), 0x5c = 23 (SetLs), 0x1c = 7 (DrawIndexAuto/
+InsertWaitFlipDone).  No SDK guess needed - the game encodes its own
+layout.
+
+### E78 - a trap storm is a PERFORMANCE bug
+
+The 8 still-trapping NIDs emitted ~34,000 INT3 round-trips per boot
+(~15 __isfinitef calls per frame alone).  Implementing their pinned
+contracts took the frame loop from ~11 fps to ~34 fps - the stalls
+were never GPU-bound, they were debugger-bound.
 
 ### E73 - .bsf = raw Annex-B H.264 (identify formats from magic bytes)
 
