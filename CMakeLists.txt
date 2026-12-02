@@ -102,7 +102,24 @@ add_library(fl_host STATIC
   src/crypto/rsa_private.cpp
   src/crypto/fake_keyset_data.cpp
   src/crypto/cbc_aes128.cpp
+  src/media/yuv_to_bgra.cpp
+  src/media/splash_player.cpp
 )
+# Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
+# pure parts of fl::media build and test without it; when present, the
+# ffmpeg-backed decoder and its tests are compiled too.
+set(FL_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/ffmpeg")
+if(EXISTS "${FL_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+  target_sources(fl_host PRIVATE src/media/ffmpeg_decoder.cpp)
+  target_include_directories(fl_host SYSTEM PUBLIC "${FL_FFMPEG_DIR}/include")
+  target_link_libraries(fl_host PUBLIC
+    "${FL_FFMPEG_DIR}/lib/avcodec.lib"
+    "${FL_FFMPEG_DIR}/lib/avutil.lib")
+  target_compile_definitions(fl_host PUBLIC FL_HAVE_FFMPEG=1)
+  file(GLOB FL_FFMPEG_DLLS "${FL_FFMPEG_DIR}/bin/*.dll")
+else()
+  set(FL_FFMPEG_DLLS "")
+endif()
 target_include_directories(fl_host PUBLIC src)
 target_include_directories(fl_host PRIVATE third_party/puff)
 target_include_directories(fl_host PUBLIC third_party/shad_printf)
@@ -179,6 +196,9 @@ add_executable(fl_tests
   tests/libgnm_submit_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
+  tests/media_yuv_test.cpp
+  tests/media_splash_test.cpp
+  tests/media_ffmpeg_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
 target_include_directories(fl_tests PRIVATE tests)
@@ -199,6 +219,7 @@ add_executable(flboot
   tools/flboot/main.cpp
   tools/flboot/crash_diag.cpp
   tools/flboot/thread_dump.cpp
+  tools/flboot/boot_splash.cpp
 )
 target_link_libraries(flboot PRIVATE fl_host)
 
@@ -219,3 +240,12 @@ add_test(NAME flinspect_fixture_entry COMMAND flinspect ${CMAKE_SOURCE_DIR}/test
 set_tests_properties(flinspect_fixture_entry PROPERTIES PASS_REGULAR_EXPRESSION "entry=0x100c0")
 add_test(NAME flinspect_fixture_imports COMMAND flinspect ${CMAKE_SOURCE_DIR}/tests/fixtures/fixture_min.bin --imports)
 set_tests_properties(flinspect_fixture_imports PROPERTIES PASS_REGULAR_EXPRESSION "imports:  3")
+
+# The vendored ffmpeg DLLs must live next to every binary that links them.
+if(FL_FFMPEG_DLLS)
+  foreach(tgt fl_tests flboot flinspect flpkg)
+    add_custom_command(TARGET ${tgt} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${FL_FFMPEG_DLLS} $<TARGET_FILE_DIR:${tgt}>)
+  endforeach()
+endif()
