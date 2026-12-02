@@ -7,7 +7,9 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   contract family + user/system event polls + __isfinitef all carry
   call-site-pinned contracts (E76-E78): ~34,000 trap lines per run ->
   ZERO, frame cadence 11 -> ~34 fps.  Track-2 videodec contracts
-  fully pinned (block B follows).  Tests 354 clang / 353 MSVC).
+  fully pinned; block B: **libSceVideodec HLE landed** (6 contracts
+  over fl::media, TDD) + the Track-2 request-path RE map below.
+  Tests 358 clang / 357 MSVC).
 - **Prior:** 2026-12-02 (session 32 - **MILESTONE 2: SPLASH VIDEO
   PLAYING** - the game's own `splash_america.bsf` (368 frames, 1080p
   High@yuv420p) decodes through vendored LGPL ffmpeg and presents via
@@ -93,6 +95,39 @@ state + GNM->Vulkan behind the same seam) and Track 2 - the engine's
 own movie player driving the same pipeline (libSceVideodec HLE over
 fl::media; the 6 NIDs are imported and untouched; the player code is
 `ne/movie.cpp`, gated on engine state obj+0x6c != 2 - the gate hunt).
+
+### TRACK-2 REQUEST-PATH MAP (session 32 overnight, for the gate hunt)
+
+The engine-driven splash needs the movie WORKER to receive playback
+requests; runtime probes pinned the exact gap:
+
+- **The movie worker RUNS** (guest 0x2f7a80, spawned from pthread
+  trampoline 0x98b5e0).  Its pop (0x2faa40) pulls from FIVE PRIORITY
+  BUCKETS at the queue object [q+0xc8/+0xd8/+0xe8/+0xf8/+0x108] plus
+  two more lists (+0xa8/+0xb8) and a walk list (+0x118).  Observed
+  every boot: the FIRST pop returns 0 and the worker sleeps on its
+  condvar forever.  All buckets are empty: NOTHING EVER PUSHES.
+- **The splash IS requested**: the splash-name builder (0x5c9670)
+  fires once per boot (~50s in) from a continuation-dispatched
+  caller (its stack slot 0x5d9ab8 is a continuation, not a call
+  end - the byte layouts prove no call exists there; heap-valued
+  'return addresses' on other probes are the same mechanism).
+  It caches a movie handle at [obj+0x30] and returns.
+- **The requester tail never executes**: the manifest-builder at
+  0x5d96d0 has two submit gates (value-compare at 0x5d9aa1, global
+  null-test at 0x5d9ab4) and a submit pair (0x2562d0 + the vtable
+  call [rbx+0x130]) - counting probes on the gates, the divert
+  target, AND the submit path never fire.  The flow that carries the
+  request to the queue is elsewhere (continuation dispatch).
+- **The synthesized LOGIN event did NOT move it** (the s32 one-shot
+  login for kDefaultUserId runs before the getter and st6c stays 9).
+- The videodec pump (0x2f7bb0) and create (0x2f7f00) both wait on
+  that same queue.
+
+Hunt targets for next session: the queue PUSH (the sibling writing
+the bucket lists near 0x2fa400-0x2fab80), the dispatcher for event
+hash 0x455070a4de794992 (the requester's 0xbca80 -> 0xbc940 bus
+call), and WHO is supposed to call the push on the real PS4.
 
 ### E76 - one module can hide TWO opposite return conventions (session 32)
 
