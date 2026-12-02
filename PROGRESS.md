@@ -138,6 +138,17 @@ splash-getter itself fires once.  No code path (chunk starter
 ever builds a request.  The movie system is up (worker runs) with a
 dead request side.
 
+ROUND 7 (deeper): the FE event bus (0xbc940 family + lookup
+0x5853a0) is NEVER CONSULTED at any point of the 120s boot (zero
+probe hits), and the state field [0xF2D4C0+0x6c] reads 9 on EVERY
+sample from the first seconds to quiescence - the state machine is
+PARKED at 9 (a waiting state) the whole run.  The chains that would
+advance it never fire: no bus dispatch, no movie request build, no
+submitter.  The remaining question for the roadmap = who transitions
+that state field (write hunt: none of the 335 [reg+0x6c] store sites
+nor the rip-relative stores target the state object - the writer is
+behind an alias pointer; runtime watchpoint needed).
+
 QUIESCENT POINT: every run (35s / 120s) reaches present frame
 **exactly #2040** and then idles - the boot sequence is complete and
 the game waits.  A watchdog thread sample at that point shows the
