@@ -149,6 +149,14 @@ that state field (write hunt: none of the 335 [reg+0x6c] store sites
 nor the rip-relative stores target the state object - the writer is
 behind an alias pointer; runtime watchpoint needed).
 
+ROUND 10 (runtime table dump): the lea target 0xDD9AC0 reads as
+[0]=0 [1]=0 [2]=1 [3]=0 [4..7]=0 (+8 fields) at BOTH trap moments -
+the '9' written to [obj+0x6c] therefore comes from a different
+offset interpretation (the runtime rcx=3 vs the file entry[3]+8=0
+mismatch) - the next session disassembles 0x191a23-0x191a3b in
+aligned mode and cross-checks offset 0xb vs 0x38 to settle which
+field feeds the state write.
+
 ROUND 9 (anchors pinned): the byte-dumps at the trap RIPs decode
 the exact stores.  Writer #2 (the parking '9') = `41 89 57 6c`
 (`mov [r15+0x6c], edx`) at guest 0x191a3b, with the value from
