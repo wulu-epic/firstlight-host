@@ -149,6 +149,22 @@ that state field (write hunt: none of the 335 [reg+0x6c] store sites
 nor the rip-relative stores target the state object - the writer is
 behind an alias pointer; runtime watchpoint needed).
 
+ROUND 10.5 (the ambiguity RESOLVED by the branch layout): the
+cdot byte stream at 0x191a23-0x191a3b decodes as `mov ecx, 3` ->
+`test eax, eax` -> `jnz +0xf` (to the STORE) -> `shl rcx,4` ->
+`lea rax, [0xDD9AC0]` -> `mov edx, [rcx+rax+8]` -> `mov [r15+0x6c],
+edx`.  The jnz TAKEN path skips the table lookup entirely and jumps
+straight to the store with a PRE-SET edx.  Write#2 logged rcx=3 (not
+0x30 = the shifted value), which proves the branch was TAKEN: **the
+parking value 9 does NOT come from the table** - it is computed
+earlier in the same routine (the setter has two paths: a table-driven
+state init and a direct value path; the 9 is the direct one).  The
+routine's prologue is well before 0x191600 (a large engine function)
+and no immediates of 9 appear in 0x191600-0x191a23 - the value is
+passed in via register from the caller's side.  Next session: follow
+the caller chain of this routine (the edx=9 provenance) and then the
+FSM semantics fall out.
+
 ROUND 10 (runtime table dump): the lea target 0xDD9AC0 reads as
 [0]=0 [1]=0 [2]=1 [3]=0 [4..7]=0 (+8 fields) at BOTH trap moments -
 the '9' written to [obj+0x6c] therefore comes from a different
