@@ -1,6 +1,7 @@
 // libSceGnmDriver queue-kick stub - the "instant GPU" fence executor.
 // See libgnm_queue.h for the pinned anatomy (PROGRESS.md E66).
 #include "libgnm_pm4_census.h"
+#include "libgnm_regs.h"
 #include "libgnm_queue.h"
 
 #include <cstdio>
@@ -101,7 +102,24 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             value = static_cast<uint64_t>(p[4]) |
                     (static_cast<uint64_t>(p[5]) << 32);
             size = 7;
-        } else if (p[0] == 0xC0055800u && p + 7 <= end) {
+        } else if ((p[0] & 0xFFFFu) == 0x6900u && (p[0] >> 30) == 3 && p + 2 <= end) {
+ // SET_x_REG (0xC00x6900, count = (h>>16)): {base, values...}
+ // burst-write into the register file (libgnm_regs).
+ const int n = static_cast<int>((p[0] >> 16) & 0x3FFFu);
+ if (n < 1 || p + n + 1 > end) continue;
+ const uint32_t base = p[1];
+ for (int r = 0; r < n; ++r) GnmRegWrite(base + r, p[2 + r]);
+ p += n;
+ continue;
+ } else if ((p[0] & 0xFFFFu) == 0x7600u && (p[0] >> 30) == 3) {
+ // SET_CONTEXT_REG (0xC00x7600): same burst contract.
+ const int n = static_cast<int>((p[0] >> 16) & 0x3FFFu);
+ if (n < 1 || p + n + 1 > end) continue;
+ const uint32_t base = p[1];
+ for (int r = 0; r < n; ++r) GnmRegWrite(base + r, p[2 + r]);
+ p += n;
+ continue;
+ } else if (p[0] == 0xC0055800u && p + 7 <= end) {
  // RELEASE_MEM (7d, same layout as EOP): d2:d3 = addr, d4:d5 =
  // value, d6 = ctrl. addr != 0 is the GPU counter write the flow
  // waits on; addr == 0 is an event-only signal.
@@ -119,8 +137,13 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  // WAIT_REG_MEM (7d): d2:d3 = addr (register-space), d4:d5 =
  // ref, d6 = mask. The instant-GPU world completes all prior work
  // in order; a register file model is Phase 3. Log, do not block.
+ if (GnmRegWaitSatisfied(p[2], p[4], 0xFFFFFFFFu)) {
+ FL_LOG("fl: gnm WAIT_REG_MEM addr=%x satisfied by register file",
+ p[2]);
+ } else {
  FL_LOG("fl: gnm WAIT_REG_MEM addr=%x ref=%x treated complete",
  p[2], p[4]);
+ }
  continue;
  } else {
             // ADR-006: an unhandled PM4 type-3 family is a hole in the
