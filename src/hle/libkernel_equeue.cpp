@@ -1,3 +1,4 @@
+#include "base/log.h"
 #include "hle/libkernel_equeue.h"
 
 #include "base/sysv.h"
@@ -13,6 +14,8 @@ uint32_t FL_SYSV_ABI KernelCreateEqueue(uint64_t* out, const char* name) {
     if (out == nullptr || name == nullptr) return kErrorEinval;
     Equeue* eq = nullptr;
     *out = EqueueCreate(&eq);
+    FL_LOG("fl: evq create handle=%llx name=%s",
+           static_cast<unsigned long long>(*out), name);
     return 0;
 }
 
@@ -23,6 +26,8 @@ uint32_t FL_SYSV_ABI KernelDeleteEqueue(uint64_t handle) {
 uint32_t FL_SYSV_ABI KernelAddUserEvent(uint64_t handle, int id) {
     Equeue* eq = EqueueLookup(handle);
     if (eq == nullptr) return kErrorEinval;
+    FL_LOG("fl: evq add handle=%llx id=%d",
+           static_cast<unsigned long long>(handle), id);
     return eq->AddUserEvent(id, /*edge=*/false);
 }
 
@@ -35,6 +40,8 @@ uint32_t FL_SYSV_ABI KernelDeleteUserEvent(uint64_t handle, int id) {
 uint32_t FL_SYSV_ABI KernelTriggerUserEvent(uint64_t handle, int32_t id, void* udata) {
     Equeue* eq = EqueueLookup(handle);
     if (eq == nullptr) return kErrorEinval;
+    FL_LOG("fl: evq trigger handle=%llx id=%d",
+           static_cast<unsigned long long>(handle), id);
     return eq->TriggerUserEvent(id, udata);
 }
 

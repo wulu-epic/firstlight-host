@@ -101,11 +101,35 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             value = static_cast<uint64_t>(p[4]) |
                     (static_cast<uint64_t>(p[5]) << 32);
             size = 7;
-        } else {
+        } else if (p[0] == 0xC0055800u && p + 7 <= end) {
+ // RELEASE_MEM (7d, same layout as EOP): d2:d3 = addr, d4:d5 =
+ // value, d6 = ctrl. addr != 0 is the GPU counter write the flow
+ // waits on; addr == 0 is an event-only signal.
+ addr = static_cast<uint64_t>(p[2]) |
+ (static_cast<uint64_t>(p[3]) << 32);
+ value = static_cast<uint64_t>(p[4]) |
+ (static_cast<uint64_t>(p[5]) << 32);
+ size = 7;
+ if (addr == 0) {
+ FL_LOG("fl: gnm RELEASE_MEM event-only ctrl=%x - not a counter",
+ p[1]);
+ continue;
+ }
+ } else if (p[0] == 0xC0053C00u && p + 7 <= end) {
+ // WAIT_REG_MEM (7d): d2:d3 = addr (register-space), d4:d5 =
+ // ref, d6 = mask. The instant-GPU world completes all prior work
+ // in order; a register file model is Phase 3. Log, do not block.
+ FL_LOG("fl: gnm WAIT_REG_MEM addr=%x ref=%x treated complete",
+ p[2], p[4]);
+ continue;
+ } else {
             // ADR-006: an unhandled PM4 type-3 family is a hole in the
             // instant-GPU, never silence. Census it (log on first
             // sight) so tools and boot logs can surface it.
-            if (Pm4CensusRecord(p[0])) {
+            static unsigned hotHits = 0;
+ const bool hot = (p[0] == 0xC0055800u || p[0] == 0xC0053C00u) &&
+ hotHits++ < 4;
+ if (hot || Pm4CensusRecord(p[0])) {
                 FL_LOG("fl: gnm unknown PM4 family 0x%x - not executed"
                        " (instant GPU)",
                        p[0]);
