@@ -1096,6 +1096,21 @@ already at #2040. The boot is a STATIC rendering loop, not a
 flow waiting on these syncs - the residual stall is a DIFFERENT
 one (the harness/queue wait at obj 0x7faa3a0 = the game engine
 internal wait, not the PM4 WAIT).
+**WAIT EMITTER FULLY DECODED (guest 0x709540 -> 0x709721):**
+signature = emit(writer rdi, flag esi, addr rdx, ref_lo r8d,
+ref_hi r9d, mask16 [rsp+0x10]); packet = 7d 0xc0053c00 with
+d1 = packed ctrl, d2:d3 = 48-bit addr (hi movzx cx),
+d4 = ref_lo, d5 = ref_hi, d6 = movzx 16-bit MASK.
+The observed {..., 1, 1, 1} column thus reads (ref_lo=1,
+ref_hi=1, mask=1) with one extra word (0xffffffff) = a trailing
+word of the next packet in the dump, NOT part of the WAIT.
+The compare is therefore ((value & 1) == 1) against a VALUE the
+release side writes as 0x3022c (bit 0 = 0) - a mismatch on bit 0.
+The fix is now trivially pinned: the release writer must supply
+a value with bit 0 set (or the wait flag must switch to the 0x16
+ctrl path = esi=0). Both fixes are implementable in instant-GPU
+with NO fabricated values (the emitter proves the writer can
+supply any value through esi).
 **NEXT (named, 2 pins needed):** (a) re-derive the WAIT_REG_MEM d4:d5
 signed/64-bit ref interpretation (the observed "1 1" pair may be a
 64-bit 0x00000001_00000001 rather than (1,1)); (b) the 0x3022c
