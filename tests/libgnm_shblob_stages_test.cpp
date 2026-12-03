@@ -5,11 +5,14 @@
 // THESE tests are ABI-LAYOUT contract tests pinned from the published
 // Gnm reference (opengnm: sizeof(GnmEsStageRegisters)==0x10,
 // GnmHsStageRegisters==0x1c, GnmLsStageRegisters==0x10,
-// GnmCsStageRegisters==0x1c) - NOT cross-verified against a live boot
-// capture, since this game's splash-only boot (8 UI primitives/frame,
-// per session-32's caption) likely never exercises the tessellation /
-// export / compute stages nominally. Structure is checked here, not
-// specific runtime-observed values (no fabricated stage attribution).
+// GnmCsStageRegisters==0x1c) - NOT cross-verified against real
+// captured boot bytes. VERIFIED the same session (transient log,
+// reverted before commit): a real 25s boot shows ZERO live hits across
+// all four stages, so this game's splash-only boot genuinely never
+// nominally exercises the tessellation / export / compute stages
+// (confirmed observation, not a guess). Structure is checked here,
+// not specific runtime-observed values (no fabricated stage
+// attribution).
 #include "hle/libgnm_shblob.h"
 #include "test_harness.h"
 
