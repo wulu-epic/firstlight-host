@@ -967,6 +967,65 @@ narrative only - process violation found and fixed at wake-up).
 | L12 | Both the getter (0x5c9670) and the submitter (0x5c97f0) have EXACTLY one code-path entry each: tail-jmp thunks (0x5c961a / 0x5c964f). Also zero direct calls in the whole file | OBSERVED | 0x3-run jmp/call scan, chapter 33 |
 | L13 | No lea in 0x5d9000-0x5da800 materializes the continuation addresses (the feeder is elsewhere or table-driven) | OBSERVED | chapter-33 lea scan |
 
+### H4 VERDICT: TRUE (chapter 33, the smoking guns surfaced)
+
+The census (commit 6665fde) logged first-sight followed words for
+every unhandled family.  The two REAL GUARDIANS of the boot:
+
+1. **WAIT_REG_MEM 0xc0053c00** = `{0x13, 0x4be84030, 1, 1, 1, 1,
+   0xffffffff}` - a REGISTER-SPACE poll: the GPU register region
+   address 0x1_4be84030 = wait until it reads 1.  Our instant-GPU
+   answers no REGISTER reads at all (register-file = Phase 3 scope),
+   so this packet's condition never materializes in any observable
+   way the engine can depend on.
+2. **RELEASE_MEM 0xc0055800** = `{0xc58000, 0, 0, 0, 0, 0xa}` - the
+   EOP's event-only cousin (same 7-dword layout as EOP per the
+   emitters at 0x7053d0/0x7053d9): addr=0, value=0 = **SIGNAL ONLY**.
+   The boot's MANIFIED wait (WATCHSPIN at the snap-31 queue, table
+   {0,0}) is exactly an event-delivery wait - one of these writes is
+   its producer (or the REGISTER-copy Event-Write variant missing
+   from the counter PM4 list).
+
+The GNM emitter scan (0x7052c0-0x7055c0) pins the whole family:
+0xc0055000 EOP = 7d with EVENT/INTR bits under the 0x4004000 base
+(0x70538c: `lea r9d, [rcx + rsi + 0x4004000]`) and a second EOP
+variant writing ctrl=0x60000000 + value 0x3022c + ctrl|0x28200000
+(the "release-mem with cache-policy" twin).  The 0xc0028e00 /
+0xc0017900 / 0xc0016900 emitters = SET_x_REG (register writes - the
+Phase-3 register-file work).
+
+**FIX LANES (in contract priority order):**
+(a) ExecuteCounterPackets: 0xC0055800 with addr != 0 = counter write
+    (same contract as EOP/fence).  addr == 0 = EVENT-SIGNAL: the
+    delivery target is the kernel event queue (the snap-31 queue /
+    the game's gen-kernel wait), the binding is the ctrl word's
+    event-id field.  The event-id -> queue binding is the remaining
+    research pin; do NOT fake IDs (Hard Rule).
+(b) WAIT_REG_MEM = in the instant-GPU world all prior work is
+    complete; the poll can be treated as satisfied and LOGGED (not
+    silently) until the Phase-3 register file exists.
+
+### GL5 evidence ledger (chapter-33 close)
+
+| # | Claim | Status | Evidence |
+|---|-------|--------|----------|
+| L14 | The census (6665fde) surfaces the last two unscanned GPU families; both fly 2047 times per 2040-frame run (once per frame) plus one WAIT_REG_MEM | OBSERVED | t3_shapes3.log (family words), 2047-count grep |
+| L15 | RELEASE_MEM = 7d {ctrl, addr, value, misc}; three live variants: {0xc58000,0,0,0,0,0xa} event-only x2047, {0x6c47fc0,0xffffffff,0,0,0,0xa} x2047, {0x2c40040,0x7f80,0,0x16bd700,0,0xa} x2047 | OBSERVED | 3-word shape dumps per instance |
+| L16 | The addr!=0 variants EXECUTE counter writes into DMS (0x1eda9f100/0x1eda9dc00/0x1eda9d200 = 0x3022c each) - the per-frame progress counters; 22519 counter EXEC per boot run (was 16378) | IMPLEMENTED + OBSERVED | 80f542a, t3_final.log |
+| L17 | The register-space pseudo addresses (0x7f80, 0xffffffff) in RELEASE_MEM are correctly guarded by WritableCounterAddr - TRIED and SKIPPED, no crash | OBSERVED | t3_fix.log 'counter SKIP' x3 families |
+| L18 | SET_x_REG (0xc00x6900, 0xc0017600) = {base, value, value...} burst-write of (count) registers; observed bases 0x10/0x46/0x87/0xb4/0x2d5/0x318 | OBSERVED | t3_final.log word-pairs |
+| L19 | The game uses NO Orbis kernel equeue at boot (zero evq create/add/trigger in 60s runs) - the snap-31 wait is engine-internal | OBSERVED | t3_evq.log |
+| L20 | The boot quiescence at frame #2040 persists despite the completed RELEASE_MEM counter lane - the remaining producer for the 0x16d558000 table is a DIFFERENT family or a CPU-side bookkeeping write not located yet | OBSERVED | t3_fix.log / t3_final.log same quiescent |
+
+**VERIFIED CONTRACT NOT FOR FABRICATION:** the SET_x_REG space
+(base-register ids 0x10..0x318) and the WAIT_REG_MEM addr space
+(0x4be84030-style MMIO) do NOT share key values in any observed
+sample - the joint semantics must be researched (likely the MMIO =
+the register-window base + the offset) BEFORE any register-file
+crossing is implemented.  The instant-GPU has the WRITE lane
+(SET_x_REG => regfile) ready to wire the day the mapping pins.
+
+
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;

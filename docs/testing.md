@@ -30,8 +30,8 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **358 tests (clang) /
-357 (MSVC)** - the delta is `libc_capture_variadic_stubs_clang_cl_only`
+are documented in the header). Current suite: **365 tests (clang) /
+364 (MSVC)** - the delta is `libc_capture_variadic_stubs_clang_cl_only`
 (named clang-cl-only by design).  Media tests (8) cover the I420->BGRA
 converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled
@@ -41,6 +41,9 @@ service contracts pin the one-shot login event and the status
 eventNum answer; math pins __isfinitef. libvideodec (4) pins the six movie-decoder
 pump contracts over fake backends - included regardless of the
 vendored ffmpeg (FL_HAVE_FFMPEG only gates flboot's factory).
+libgnm_pm4_census (4) pins the unknown-family census; libgnm_relmem
+(3) pins the RELEASE_MEM counter-write + WAIT_REG_MEM completion
+contracts.
 
 ## Fixtures
 
