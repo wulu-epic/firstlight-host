@@ -1,5 +1,6 @@
 // libSceGnmDriver queue-kick stub - the "instant GPU" fence executor.
 // See libgnm_queue.h for the pinned anatomy (PROGRESS.md E66).
+#include "libgnm_pm4_census.h"
 #include "libgnm_queue.h"
 
 #include <cstdio>
@@ -101,6 +102,18 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                     (static_cast<uint64_t>(p[5]) << 32);
             size = 7;
         } else {
+            // ADR-006: an unhandled PM4 type-3 family is a hole in the
+            // instant-GPU, never silence. Census it (log on first
+            // sight) so tools and boot logs can surface it.
+            if (Pm4CensusRecord(p[0])) {
+                FL_LOG("fl: gnm unknown PM4 family 0x%x - not executed"
+                       " (instant GPU)",
+                       p[0]);
+                if (p + 8 <= end) {
+                    FL_LOG("fl: gnm unknown family words: %x %x %x %x %x %x %x",
+                           p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+                }
+            }
             continue;
         }
         if (!WritableCounterAddr(addr)) {
