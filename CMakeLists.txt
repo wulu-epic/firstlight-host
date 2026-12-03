@@ -201,6 +201,7 @@ add_executable(fl_tests
   tests/libgnm_regwrite_test.cpp
   tests/libgnm_waitctrl_test.cpp
   tests/libgnm_shblob_test.cpp
+  tests/libgnm_shblob_ps_test.cpp
   tests/libgnm_relmem_test.cpp
   tests/libgnm_pm4_census_test.cpp
   tests/libgnm_queue_test.cpp

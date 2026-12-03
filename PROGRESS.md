@@ -1165,6 +1165,17 @@ New `libgnm_shblob` module (TDD, 3 tests over the live fixture):
 GnmVsStageRegisters decoder + VsProgramAddr. Clean committed
 widened shim (transient dumps reverted per Hard Rule).
 Suite 375 clang / 374 MSVC.
+
+**PS register-state blob decoded the same way** (chapter 33
+addendum 2): two byte-verified live PS fixtures (DMS 0x11ee459b8
+and 0x11ee56c3c from the dwords=40 emitter family) both decode
+against the documented GnmPsStageRegisters layout (12 dwords; 10
+documented fields + 2 unnamed reserved slots > labeled)
+and BOTH reconstruct to program addresses that appear VERBATIM
+in the per-frame release counter-target list (0x1eda9f100 and
+0x1eda92000).  New tests: libgnm_shblob_ps_test (TDD, 3 tests).
+Suite **378 clang / 377 MSVC**.  Smoke 2040 unchanged - the
+decoder is pre-emptive M3 input, no behavioral change yet.
 **NEXT SESSION STARTING POINT (pinned):** the residual stall is
 the queue object 0x7faa3a0 (the CPU-side wait on the 0x16d558000
 counter table, target obj+0x124, tblptr+0x130 - the PM4 layer

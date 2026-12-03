@@ -1,5 +1,4 @@
 #include "libgnm_state.h"
-#include <cstdio>
 
 #include "../base/log.h"
 #include "hle/kernel_errors.h"
