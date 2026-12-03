@@ -204,6 +204,7 @@ add_executable(fl_tests
   tests/libgnm_shblob_test.cpp
   tests/libgnm_shblob_ps_test.cpp
  tests/libgnm_regstate_test.cpp
+ tests/libgnm_regstate_describe_test.cpp
  tests/libgnm_shblob_stages_test.cpp
   tests/libgnm_relmem_test.cpp
   tests/libgnm_pm4_census_test.cpp

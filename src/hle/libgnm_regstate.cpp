@@ -1,5 +1,8 @@
 #include "libgnm_regstate.h"
 
+#include <cstdio>
+#include <string>
+
 #include "libgnm_shblob.h"
 
 namespace fl::hle {
@@ -90,6 +93,36 @@ bool RegStateCurrentCs(CsStageRegs* out) {
     if (out == nullptr || !g_state.csSet) return false;
     *out = g_state.cs;
     return true;
+}
+
+std::string DescribeRegState() {
+    VsStageRegs vs{};
+    PsStageRegs ps{};
+    EsStageRegs es{};
+    HsStageRegs hs{};
+    LsStageRegs ls{};
+    CsStageRegs cs{};
+    const bool hasVs = RegStateCurrentVs(&vs);
+    const bool hasPs = RegStateCurrentPs(&ps);
+    const bool hasEs = RegStateCurrentEs(&es);
+    const bool hasHs = RegStateCurrentHs(&hs);
+    const bool hasLs = RegStateCurrentLs(&ls);
+    const bool hasCs = RegStateCurrentCs(&cs);
+    auto fmt = [](bool set, uint64_t addr) -> std::string {
+        if (!set) return "unset";
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "0x%llx",
+                      static_cast<unsigned long long>(addr));
+        return buf;
+    };
+    std::string s;
+    s += "VS=" + fmt(hasVs, hasVs ? VsProgramAddr(vs) : 0);
+    s += " PS=" + fmt(hasPs, hasPs ? PsProgramAddr(ps) : 0);
+    s += " ES=" + fmt(hasEs, hasEs ? EsProgramAddr(es) : 0);
+    s += " HS=" + fmt(hasHs, hasHs ? HsProgramAddr(hs) : 0);
+    s += " LS=" + fmt(hasLs, hasLs ? LsProgramAddr(ls) : 0);
+    s += " CS=" + fmt(hasCs, hasCs ? CsProgramAddr(cs) : 0);
+    return s;
 }
 
 } // namespace fl::hle

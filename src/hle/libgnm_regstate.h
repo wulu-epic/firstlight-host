@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace fl::hle {
 
@@ -40,5 +41,11 @@ bool RegStateCurrentEs(EsStageRegs* out);
 bool RegStateCurrentHs(HsStageRegs* out);
 bool RegStateCurrentLs(LsStageRegs* out);
 bool RegStateCurrentCs(CsStageRegs* out);
+
+// Renders the tracker's current state as one line in a stable fixed
+// VS/PS/ES/HS/LS/CS order - grep/diff-friendly for boot-snapshot
+// debugging. Unset stages read as "unset", never a fabricated 0x0
+// address (ADR-006: no silent/fabricated defaults).
+std::string DescribeRegState();
 
 } // namespace fl::hle
