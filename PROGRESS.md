@@ -911,6 +911,45 @@ heals rate-limited (first 5 + every 25th).  The readback value in the
 STUCK line is the discriminator for the next round (wrfsbase not
 taking vs exception-resume clobber).
 
+## INVESTIGATION 6 (session 32 overnight->33) - the engine-driven splash never arms
+
+**STATE: OPEN (chapter 33's primary target).** Observed (rounds 6-11
+of session 32, all transient-probe evidence, probes reverted):
+the movie REQUEST pipeline is dormant end-to-end while the movie
+WORKER stands ready.  The boot reaches the SAME quiescent point every
+run (present frame #2040) and waits on a generated-kernel queue event
+that never fires.  The FE state field [0xF2D4C0+0x6c] reads 9 from the
+first sample to quiescence; its parking value is written by
+`41 89 57 6c` (`mov [r15+0x6c], edx`) at GUEST 0x181a3b with edx
+register-fed (branch proof: the descriptor table path is skipped).
+The six libSceVideodec contracts are implemented (libvideodec), so
+the decode side is ready the moment a request exists.
+
+### GL3 hypothesis table (rotation 1 - "why is the request pipeline dead?")
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|-----------|------------|---------------|---------------------|------------------|------|
+| H1 | The FE state machine parks at state 9 waiting for an upstream HLE signal we never produce; the splash submitter is only armed in a later state | st6c=9 constant all boot; bus 0xbc940 never consulted; song/driver [pop] empty forever; submitter 0x5c97f0 zero fires; getter only runs its name-build (cache) branch | the getter DOES fire ~50s in regardless of state - some flow code runs; frame loop advances to quiescence deterministically | Trace the edx=9 provenance (stack-walk at the 0x181a3b write) and identify the setter's caller + its gate | The caller is a flow controller whose trigger condition names a missing service/state | 45 min |
+| H2 | The request arming is script/timeline-driven (cutscene scheduler), independent of the state field; our runtime lacks the thing that ticks it | requests are built by a manifest system (0x2f48a0 ctor w/ type field); worker exists for script-driven play | no builder (0x2fa260) EVER fires - any scheduler would at least enqueue once | Static: find the submitter 0x5c97f0's dispatch entry (vtable slot via DT_SCE_RELA) and its registrant | The entry is bound to a scheduler that itself waits on something | 60 min |
+| H3 | Idle boot never shows the splash on the real console either (it plays at transitions); our quiescent state is CORRECT and the splash getter is a conditional pref | the getter's two-branch gate reads like conditional prefetch; the run is stable/clean | M2 evidence: the splash REQUEST was made (getter fired + name built + handle cached) - a cache-fill that never gets used makes no sense; the 50s-late firing looks like completion of a flow step | Research comparison: what does the flow code do with [obj+0x30] after the getter (readers of the cached handle) | Handles are consumed only in the submit path we never reach | 30 min |
+
+### GL5 evidence ledger
+
+| # | Claim | Status | Evidence |
+|---|-------|--------|----------|
+| L1 | Splash getter (0x5c9670) fires once per boot, ~50s in, from continuation-dispatched caller (host rip dump: [rsp]=0x5d9ab8) | OBSERVED | [probe] splash-getter (rounds 2/4/6/7 logs) |
+| L2 | Sibling submitter 0x5c97f0 + its build call 0x5c983b + builder 0x2fa260 + attach 0x2fba10 ALL zero fires in 120s runs | OBSERVED | [probe] table (round 6), 0 hits |
+| L3 | Movie worker runs; its pop (0x2faa40) returns null first poll then sleeps; buckets [q+0xc8..0x108] never written | OBSERVED | [probe] driver-pop rounds; bucket-store scans (round 6) |
+| L4 | State field value = 9 for the entire boot; file init = 0x2DE570, so written at runtime before first sample | OBSERVED | [state] sampler + file byte read (round 7); writer caught live (round 8) |
+| L5 | The parking write = `41 89 57 6c` at GUEST 0x181a3b (host rip 0x191a3f), branch-first: table lookup skipped | OBSERVED | DR0 watch trap + code-before byte dump (round 9/10.5, E81 domain fix) |
+| L6 | The 0xD29AC0 descriptor table is NOT the source of 9 (entries are descriptor pairs; branch proof) | OBSERVED | round 10.5 + corrected table dump (round 11) |
+| L7 | libSceVideodec pumps (create/query/reset/decode/flush/delete) implemented over fl::media; contracts pinned at their single call sites | DONE | a2d2d43 + 4 tests |
+| L8 | The FE event bus (0xbc940/0x5853a0) never consulted | OBSERVED | [probe] zero hits (round 7) |
+
+**NOTE:** this block was written at chapter-33 wake-up to satisfy the
+skill mandatory write-loop discipline (the session-32 rounds carried
+narrative only - process violation found and fixed at wake-up).
+
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
   a data-arrangement bug in our dump handling + a real free-list bug in
