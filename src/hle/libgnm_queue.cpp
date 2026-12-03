@@ -119,6 +119,13 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  for (int r = 0; r < n; ++r) GnmRegWrite(base + r, p[2 + r]);
  p += n;
  continue;
+ } else if (p[0] == 0xC0034800u && p + 5 <= end) {
+ // REG-WRITE (4d: {ctrl, addr, flags, value}) - the census pair
+ // shows this feeding the register key the next WAIT_REG_MEM
+ // polls (chapter 33: the writer of the boot wait).
+ GnmRegWrite(p[2], p[4]);
+ p += 4;
+ continue;
  } else if (p[0] == 0xC0055800u && p + 7 <= end) {
  // RELEASE_MEM (7d, same layout as EOP): d2:d3 = addr, d4:d5 =
  // value, d6 = ctrl. addr != 0 is the GPU counter write the flow

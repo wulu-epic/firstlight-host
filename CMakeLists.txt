@@ -197,6 +197,7 @@ add_executable(fl_tests
   tests/libnet_test.cpp
   tests/libgnm_draw_test.cpp
   tests/libgnm_regs_test.cpp
+  tests/libgnm_regwrite_test.cpp
   tests/libgnm_relmem_test.cpp
   tests/libgnm_pm4_census_test.cpp
   tests/libgnm_queue_test.cpp
