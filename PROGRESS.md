@@ -1026,6 +1026,32 @@ crossing is implemented.  The instant-GPU has the WRITE lane
 (SET_x_REG => regfile) ready to wire the day the mapping pins.
 
 
+### THE BOOT'S WAIT, ROOT-CAUSED (chapter 33 final)
+
+The watchdog's WAITSPIN signature (obj 0x7faa3a0, tblptr 0x16d558000,
+table 0,0,0,0, target 0) traced to the PM4 stream itself:
+
+1. **The wait address IS written.**  The frame command buffers carry
+   per-frame EVENT-WRITE/counter packets targeting EXACTLY the wait's
+   registers: `counter EXEC *14be84030` and `*14be84080` (2047x per
+   run, all counter writes logged by the instant-GPU).  The WAIT's
+   register-space address 0x4be84030 = the DMS counter 0x14be84030
+   (space-bit d3=1 in the WAIT packet's parse).
+2. **The VALUE never satisfies.**  The written value is the emitter's
+   sentinel 0x3022c (see EOP emitter 0x705437 `mov [rax+0x10],
+   0x3022c`); the WAIT_REG_MEM packet's ref field reads 1 with
+   mask 0xffffffff.  0x3022c != 1 -> the poll never evaluates true
+   -> the engine's spin never releases -> the request pipeline stays
+   dormant -> the boot quiesces at #2040.
+
+**NEXT (named, 2 pins needed):** (a) re-derive the WAIT_REG_MEM d4:d5
+signed/64-bit ref interpretation (the observed "1 1" pair may be a
+64-bit 0x00000001_00000001 rather than (1,1)); (b) the 0x3022c
+sentinel's meaning (a VALID VALUE the engine compares against 1, or
+MY signature parse is wrong - check the d1=0x13 ctrl code's
+condition bits).  Neither gets a fabricated answer.
+
+
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
