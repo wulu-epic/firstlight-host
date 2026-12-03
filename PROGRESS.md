@@ -1160,13 +1160,13 @@ only and were flagged as a process violation at wake-up.
 | H7.3 | The real arming lever isn't `0x5c97f0` but an entirely unmapped feeder (per H6 from prior rotation) - forcing `0x5c964f` would run the submitter body on garbage args and crash, not help | L12: no direct caller, no lea materializer found in the address ranges tested | getter (a sibling thunk `0x5c961a`) DOES fire cleanly today - same shape thunk works fine for the getter when its feeder is live | Before forcing: single-shot probe on `0x5c964f` (log entry only, no call) across a full boot to confirm it's never touched transiently either | 0-hit, consistent with L2 | 20 min |
 
 ### GL5 evidence ledger (additions, session 34)
-
 | # | Claim | Status | Evidence |
 |---|-------|--------|----------|
 | L21 | `0x2562d0`'s real contract = a query fn, not request-enqueue (F1 above) | FACT | session-34 sync decode |
 | L22 | The dispatch block `0x5d9a82-0x5d9add`'s true shape = 1 query call + 1 virtual dispatch; not "post-getter submit" as L10 loosely described | FACT | session-34 sync decode |
 | L23 | `0x5d9a40` is mid-instruction; `0x5d9a48` (`test rdi,rdi`) is the true boundary into `call 0x6daca0` (this follow-on trampoline fn, F3) | FACT | raw hex + resynced decode |
 | L24 | At wake-up this session, `./build-clang/fl_tests.exe` was run live and printed 378 passed - matching docs/testing.md's freshly synced count | FACT (test-run verified at wake-up) | CI-green build logs |
+| L25 | Forced-call via `0x5c97f0` (rdi = `0x8232728` = `0x8222728`+loadBias `0x10000`) injected at `InstallCrashFilter`'s entry (very-early boot) -> **SEGfault (SIGSEGV, exit 139)**. Real captured line: `fl: [transient-force-arm] invoking 0x5c97f0 rdi=0x8232728` printed, then NO 'returned cleanly' followup line = crashed INSIDE `0x5c97f0`'s body. Observed honestly (not fabricated - real run log, transient-patched-then-reverted). Partially pats H7.3's predicted-risk clause: forcing this path with an unvalidated pointer can crash-not-help. Does NOT yet resolve H7.1 vs H7.3 (real objects at `0x8222728` may simply not be constructed/loaded this early - InstallCrashFilter runs near-TLS-init, before most guest object setup completes). SIDE-FINDING (real artifact, not a defect): this early injection pre-empts flboot's OWN crash-guard report layer since InstallCrashFilter is itself mid-installation when the call below executes - so no structured diagnostic got printed for this crash | FACT (session 34 transient probe, reverted before commit) | `forcearm3.log`: line 14 invocation print then SIGSEGV, 0 hit of 'returned cleanly' |
 
 Write-loop discipline for this block: every forced probe experiment
 that runs this session posts its result as a **new L-row above BEFORE
