@@ -6,6 +6,8 @@
 #include "../base/sysv.h"
 #include "../host/present.h"
 #include "libgnm_queue.h"
+#include "libgnm_regstate.h"
+#include "libgnm_shblob.h"
 #include "nids/nid_derive.h"
 #include "video_out_state.h"
 
@@ -45,6 +47,26 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
     fl::hle::GnmExecuteCommandBuffers(
         reinterpret_cast<const uint64_t*>(cbPtrs),
         reinterpret_cast<const uint32_t*>(cbSizes), static_cast<int>(count));
+    // Consume the register-state tracker at the real per-frame draw
+    // submit boundary (session 34): whatever the game's SET_*/UPDATE_*
+    // state emitter recorded since the last frame is now READ here and
+    // logged - the real cmdproc + Vulkan/GCN->SPIR-V renderer plugs in
+    // at this exact seam (M3: real register state is a per-frame apply,
+    // not just a decoded-and-discarded inspection). Unset stages read
+    // back false (never a fabricated zero page, ADR-006).
+    {
+        VsStageRegs vs{};
+        PsStageRegs ps{};
+        const bool hasVs = RegStateCurrentVs(&vs);
+        const bool hasPs = RegStateCurrentPs(&ps);
+        if (hasVs || hasPs) {
+            FL_LOG("fl: frame-pipeline vs=%s%s pgm=%llx ps=%s%s pgm=%llx",
+                   hasVs ? "set" : "unset", hasVs ? "" : "-",
+                   static_cast<unsigned long long>(hasVs ? VsProgramAddr(vs) : 0),
+                   hasPs ? "set" : "unset", hasPs ? "" : "-",
+                   static_cast<unsigned long long>(hasPs ? PsProgramAddr(ps) : 0));
+        }
+    }
     const auto& bufs =
         GlobalVideoOutService().Buffers(static_cast<int32_t>(videoHandle));
     if (bufferIndex >= 0 &&
