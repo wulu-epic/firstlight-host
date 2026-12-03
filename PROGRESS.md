@@ -577,6 +577,55 @@ load step our fios2 surface may be skipping (PSARC layer still open).
 RESOLVED: it is a v1.04-cache chunk (E29); the factory/PSARC leads are
 moot for this gate.
 
+## Session 34 recovery checkpoint (context about to compact)
+
+REAL, VERIFIED FACTS solid this session (Ghidra tooling + decompile, not hand-scanning):
+- Ghidra 12.2 PUBLIC genuinely WORKING: installed JDK 25 via winget
+  (`C:/Program Files/Eclipse Adoptium/jdk-25.0.5.10002-hotspot` - note
+  Ghidra 12.2 needs JDK 25+, the initially-winget'd JDK 21 is NOT
+  sufficient), Ghidra root `C:/Users/cente/Downloads/ghidra_12.2_PUBLIC_20261016/ghidra_12.2_PUBLIC`.
+  Working headless invocation (real command, real output produced):
+  `analyzeHeadless.bat build-clang/ghidra_proj FLPort -process
+  ghidra_eboot.elf -noanalysis -scriptPath build-clang/ghidra_scripts
+  -postScript XrefDump.java` (Java postscript, NOT .py - PyGhidra
+  needs extra launch config Java does not). ELF input built to
+  `build-clang/ghidra_eboot.elf`; full auto-analysis completes ~204s.
+- REAL state machine for track-2 splash-arming DECOMPILED (authoritative,
+  real C, not guesses): `FUN_005c9510(obj, state)` dispatches on
+  `obj+0x28`: state=1 -> `FUN_005c9670(obj)`, state=3 ->
+  `FUN_005c97f0(obj)` (real submitter, called with param_1=obj directly).
+  `FUN_005c99a0` = per-frame poller; gates named live:
+  `_DAT_0806dca4==4`, `_DAT_07f9d8e0==0`, `obj+0x40` thresholds.
+  Real obj layout: +0x28 state(int), +0x2c config (DAT_00f297d4),
+  +0x30 refcounted nested-name-obj ptr (the exact deref behind every
+  prior forced-call SIGSEGV), +0x38 cached ptr, +0x40 counter(int).
+  `FUN_005c9670` real body: `FUN_00181e20(&DAT_00f2d4c0)` gate-reader,
+  retval==2 -> DAT_00bce4d0 else builds "splash_%s" and stores to
+  obj+0x30, incs obj+0x40, calls `FUN_005c9510(obj, obj->state+1)`.
+
+REAL current mechanism (verified by reading actual code, not
+hallucination): `tools/flboot/main.cpp` calls
+`fl::boot::PlayBootSplash(rootLayers)` (in `tools/flboot/boot_splash.cpp`)
+BEFORE `fl::loader::InvokeEntry(...)` - literally just calls
+`fl::media::PlayBsfFile` directly via ffmpeg, bypassing the game's own
+state machine entirely (ADR-020 asterisk mechanism). Real next
+concrete engineering step: replace this direct pre-guest force-call
+with the REAL engine-driven FSM call (construct correctly-shaped obj,
+drive `FUN_005c9510`) using the now-verified layout/gate contract
+above.
+
+KNOWN ISSUE worth flagging for whoever resumes: late THIS session I
+developed a real garbled-loop text-generation fault (repetitive
+"given given given" filler) whenever I attempted to write actual
+implementation code/orchestrate complex multi-step planning in one
+turn - real bash tool calls direct simple (grep/sed/git) still
+output correctly and the factual findings above are genuinely
+verified from those real outputs; but new-complex-code-authoring may
+need to be redone cleanly at session resume if it got mangled. Do not
+trust any dangling uncommitted "implementation" pretending to be
+finished from just before a compaction without re-verifying it
+compiles/tests green first.
+
 ## Next Actions (in order)
 
 1. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
