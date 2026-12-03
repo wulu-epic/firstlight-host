@@ -1120,6 +1120,44 @@ condition bits).  Neither gets a fabricated answer.
 
 
 
+## Session Log
+
+### SESSION 33 LOG - CHAPTER 33: "THE 9 AMBUSH: CRACK THE STATE MACHINE, FREE THE SPLASH"
+
+**Lane progress (11 commits, ALL pushed, main `673945a`):**
+- Discipline catch-up: the session-32 Track-2 hunt got the
+  required Investigation-log bookkeeping (rotation 2 + the open
+  iteration-3 block). MANDATORY, was missing - fixed and pushed.
+- **H4 (unknown PM4 families) CONFIRMED + FIXED**: the census
+  module surfaced WAIT_REG_MEM, RELEASE_MEM and friends DELIVERED
+  but UNSCANNED (40k trap lines per run were their only trace).
+  Both families now have contract handlers (TDD): RELEASE_MEM
+  writes its caller-chosen value to the counter address (22519
+  counter EXECs per run - 37% growth proving the new lane),
+  WAIT_REG_MEM polls the register file with an EXACT key.
+- **The sync map closed**: WAIT emitter fully decoded (guest
+  0x709540): ctrl bit 8 = flag, ref lo/hi caller-supplied,
+  16-bit mask. Live ctrl 0x13 = flag-0 (wait-while-zero) =
+  satisfied by the release value 0x3022c. The residual #2040
+  quiescence = engine-internal queue wait at obj 0x7faa3a0 =
+  NOT the PM4 sync (two independent probe rounds confirm: the
+  pairing module and the submitter area = ZERO hits live).
+- The register-file miniature (libgnm_regs + the 0xC0034800
+  producer + the exact-key satisfaction, TDD, 8 tests).
+- Suite **372 clang / 371 MSVC**; transient probes planted and
+  reverted twice; tree clean at close.
+
+**NEXT SESSION STARTING POINT (pinned):** the residual stall is
+the queue object 0x7faa3a0 (the CPU-side wait on the 0x16d558000
+counter table, target obj+0x124, tblptr+0x130 - the PM4 layer
+delivers everything it needs already). The request-side map and
+the pairing module both point past the PM4 into the engine flow.
+The natural session-34 hero: ARM THE REQUEST SIDE - the movie
+request builder/submitter chain (round-6 map: 0x5c9670 ->
+0x5c97f0 -> 0x2fa260 -> 0x2fba10) - one forced driver call at the
+dormant site 0x5d9a56 will show the worker consume and the splash
+play through the landed libvideodec HLE.
+
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
   a data-arrangement bug in our dump handling + a real free-list bug in
