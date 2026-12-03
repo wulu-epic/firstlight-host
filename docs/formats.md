@@ -379,6 +379,34 @@ on the ADR-004 pattern if needed.
 - Kernel error codes: `0x80020000 | POSIX errno` (source: OpenOrbis
   `orbis/_types/errors.h`, GPL-3.0). Single source of truth:
   `src/hle/kernel_errors.h` (EINVAL 0x80020016, ETIMEDOUT 0x8002003C).
+- **GNM stage register structs (session 34 census - `src/hle/libgnm_shblob.{h,cpp}`):**
+  all 7 shader-stage register-state blobs the game's SET_*/UPDATE_*
+  emitter family passes to libSceGnmDriver stubs (address fields are
+  `(pgm_hi << 32 | pgm_lo) << 8`, 256-byte aligned -
+  `GNM_ALIGNMENT_SHADER_BYTES`). Source of layout truth:
+  opengnm (`ps4-opengnm.github.io`) `Gnm*StageRegisters`, matching its
+  `_Static_assert(sizeof(...))` sizes. **VERIFIED LIVE** = decoded
+  against real tape-captured blobs this game's boot actually passes
+  (session 33, byte-region exact against DMS object addresses);
+  **REFERENCE** = pinned from the published Gnm reference, and
+  confirmed this same session (transient log, 25s real boot, reverted
+  before commit) to have ZERO live hits - this game's splash-only
+  boot never nominally hits these stages yet.
+
+  | Stage | Struct | Size | Fields (beyond `pgm_lo`/`pgm_hi`/`rsrc1`/`rsrc2` prefix) | Status |
+  |---|---|---|---|---|
+  | VS | `GnmVsStageRegisters` | 7 dwords | `vsout_config`, `pos_format`, `vs_out_ctl` | **VERIFIED LIVE** |
+  | PS | `GnmPsStageRegisters` | 12 dwords | `z_format`, `col_format`, `ps_in_ena`, `ps_in_addr`, `ps_in_control`, `baryc_cntl`, 2 Reserved | **VERIFIED LIVE** |
+  | ES | `GnmEsStageRegisters` | 4 dwords | (prefix only) | **REFERENCE** |
+  | HS | `GnmHsStageRegisters` | 7 dwords | `vgttfparam`, `max_tess_level`, `min_tess_level` | **REFERENCE** |
+  | LS | `GnmLsStageRegisters` | 4 dwords | (prefix only) | **REFERENCE** |
+  | CS | `GnmCsStageRegisters` | 7 dwords | `num_thread_x`, `num_thread_y`, `num_thread_z` | **REFERENCE** |
+
+  GS (`GnmGsStageRegisters`, 7 dwords) is NOT listed above because
+  this game's emitter family does not register a `sceGnmSetGsShader`
+  stub at all (no gap to fill - geometry-stage calls aren't routed
+  through this call site, matching the actual NID set installed in
+  `libgnm_state`).
 
 ## Audio (Phase 4)
 
