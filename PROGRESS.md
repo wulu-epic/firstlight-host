@@ -1147,6 +1147,24 @@ condition bits).  Neither gets a fabricated answer.
 - Suite **372 clang / 371 MSVC**; transient probes planted and
   reverted twice; tree clean at close.
 
+
+### M3 FIRST VERTICAL BIT (chapter 33 addendum) - the register-state blob DECODED
+
+With the widened emitter shim (a3..a6 = the caller payload: shader
+object pointer, modifier, ...), one boot instrumented the live
+objects the game passes to the state emitters. The dwords=29/40
+families carry DMS pointers (e.g. 0x11ee45988) to FULL shader
+state blobs. Dumping those live objects against the documented
+GnmVsStageRegisters layout gives a WORD-FOR-WORD match AND a
+cross-anchor: the reconstructed program address
+(pgm_lo|pgm_hi<<32)<<8 = 0x1eda9dc00 appears verbatim in the
+per-frame release target list. This is the M3 register-state
+decoder, byte-anchored to a live artifact (E67).
+
+New `libgnm_shblob` module (TDD, 3 tests over the live fixture):
+GnmVsStageRegisters decoder + VsProgramAddr. Clean committed
+widened shim (transient dumps reverted per Hard Rule).
+Suite 375 clang / 374 MSVC.
 **NEXT SESSION STARTING POINT (pinned):** the residual stall is
 the queue object 0x7faa3a0 (the CPU-side wait on the 0x16d558000
 counter table, target obj+0x124, tblptr+0x130 - the PM4 layer

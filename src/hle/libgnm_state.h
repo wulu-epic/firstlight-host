@@ -42,7 +42,9 @@ namespace fl::hle {
 // null buffer or zero span so the caller does not advance. Extra args
 // at the call sites (reg pointers, shader ids, index counts) are not
 // consumed yet: their interpretation belongs to the Phase 3 blobs.
-uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords);
+uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
+                                             int64_t a3 = 0, int64_t a4 = 0,
+                                             int64_t a5 = 0, int64_t a6 = 0);
 
 // sceGnmRequestFlipAndSubmitDone: flip + submit-done request (name-
 // and-sibling-derived semantics - it queues the completed-flip advance

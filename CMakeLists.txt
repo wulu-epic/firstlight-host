@@ -48,6 +48,7 @@ add_library(fl_host STATIC
   src/hle/libnet.cpp
   src/hle/libgnm_draw.cpp
   src/hle/libgnm_regs.cpp
+  src/hle/libgnm_shblob.cpp
   src/hle/libgnm_pm4_census.cpp
   src/hle/libgnm_queue.cpp
   src/hle/libgnm_state.cpp
@@ -199,6 +200,7 @@ add_executable(fl_tests
   tests/libgnm_regs_test.cpp
   tests/libgnm_regwrite_test.cpp
   tests/libgnm_waitctrl_test.cpp
+  tests/libgnm_shblob_test.cpp
   tests/libgnm_relmem_test.cpp
   tests/libgnm_pm4_census_test.cpp
   tests/libgnm_queue_test.cpp

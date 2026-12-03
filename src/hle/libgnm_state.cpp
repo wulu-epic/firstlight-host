@@ -1,4 +1,5 @@
 #include "libgnm_state.h"
+#include <cstdio>
 
 #include "../base/log.h"
 #include "hle/kernel_errors.h"
@@ -19,7 +20,17 @@ void FillNopSpan(uint32_t* p, uint32_t dwords) {
 
 } // namespace
 
-uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords) {
+uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
+                                            int64_t a3, int64_t a4, int64_t a5,
+                                            int64_t a6) {
+    // a3..a6 are the caller-furnished payload (shader object pointer,
+    // modifier, etc.) exposed per NID for the M3 register-state decoder
+    // (see libgnm_shblob). Currently discarded; the PM4 NOP-span contract
+    // (E76/E77) is unchanged.
+    (void)a3;
+    (void)a4;
+    (void)a5;
+    (void)a6;
     if (cmd == 0 || sizeInDwords <= 0) {
         FL_LOG("fl: gnm-state-emit REJECT cmd=%llx dwords=%lld -> 1 (no advance)",
                static_cast<unsigned long long>(cmd),
