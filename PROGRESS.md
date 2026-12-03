@@ -1052,6 +1052,38 @@ counter, the waiter, and the poll are ONE synchronization
 subsystem - the 0x233xxx module is the nat-UR-al next map target
 (its pairing code ~0x233c5b / 0x233cb6 / 0x2343xx will show WHY
 the ref is (1,1) while the write sends 0x3022c).
+**PAIRING MODULE DECODED (chapter 33 close):** the 0x233xxx
+functions build the sync pairs directly:
+- `0x233c90`: `[waiter] = emit WAIT(writer=obj+8, flag=1, addr =
+  *(queue) + (slot_index << 8))` - the address formula is
+  BASE + (slot << 8), one counter per 256 bytes, per object.
+- `0x233c30`: same shape with FLAG=0 (the variant waiter).
+So the game waits on SLOT COUNTERS of the form base+idx*256 with
+an expected ref of 1 (flag=1).  The frame packets write the same
+family of addresses (0x14be84030/0x14be84080 = base 0x14be84000
++ slots 3/4) with the sentinel 0x3022c.  The mismatch is one of
+EXPECTATION vs VALUE: either the wait wants the slot to become
+exactly 1 (and the writer should write 1 - a HOLE in the emitter
+path that the fix must supply) or 0x3022c is transaction-
+reference state whose match on (1,1) needs the ctrl word.  The
+emitter 0x709540 ([writer, flag, addr]) is 1:1 with the wait and
+maps both ways - the fix to write the EXACT ref is therefore
+pinned ONE step away (who supplies value=1: find the emitter
+that would write 1 around the 0x3022c constant).
+**RELEASE_MEM EMITTER DECODED (guest 0x707c68):** d1 = packed
+ctrl (esi&0x30 | edx&0xb | flags), d2:d3 = addr (hi zero),
+d4 = the CALLER-SUPPLIED VALUE in esi, d5 = 0, d6 = 0xa (fixed
+the observed "= a" tail).  So the 0x3022c sentinel is chosen by
+the CALLER of the emitter, not a constant of the emitter - the
+mismatch (wait wants 1, write sends 0x3022c) is a caller-side
+semantic produced somewhere around the 0x233xxx pairing module
+or the frame scheduler. Two candidate explanations, both
+pinned to specific fixes once resolved: (a) the wait is on a
+DIFFERENT slot than the ones the frame writes (slot ids differ,
+addr base + idx*256 over different bases), (b) the wait wants a
+different token family and the 0x3022c-on-slot-3-4 is not the
+waited word. The 'satisfied by register file' path has the
+machinery for either fix once the last map lands.
 **NEXT (named, 2 pins needed):** (a) re-derive the WAIT_REG_MEM d4:d5
 signed/64-bit ref interpretation (the observed "1 1" pair may be a
 64-bit 0x00000001_00000001 rather than (1,1)); (b) the 0x3022c
