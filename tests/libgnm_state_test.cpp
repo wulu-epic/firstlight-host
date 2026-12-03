@@ -62,3 +62,48 @@ TEST(gnm_state_names_derive_to_pinned_nids) {
         CHECK_EQ(byName, by11);
     }
 }
+
+TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
+    // Session 34 wiring contract: NID-name-unambiguous VS names route
+    // to GnmEmitVsState (real register-state tracker feed), PS names to
+    // GnmEmitPsState, and everything else (ES/HS/LS/CS + draw/wait
+    // cmds) stays on the plain span-only placeholder - never guessed
+    // from the ambiguous shared dword-count span (session 33's E76/E77
+    // table showed 29d/40d families MIX VS and PS names).
+    struct { const char* name; uint64_t expectFn; } expect[] = {
+        {"sceGnmSetVsShader", 0},
+        {"sceGnmUpdateVsShader", 0},
+        {"sceGnmSetEmbeddedVsShader", 0},
+        {"sceGnmSetPsShader350", 1},
+        {"sceGnmUpdatePsShader350", 1},
+        {"sceGnmSetEmbeddedPsShader", 1},
+    };
+    fl::nids::Registry reg;
+    fl::hle::InstallLibgnmState(&reg);
+    for (const auto& e : expect) {
+        fl::nids::StubFn fn =
+            reg.Resolve({"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue(e.name)});
+        CHECK(fn != nullptr);
+        if (e.expectFn == 0) {
+            CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitVsState), fn);
+        } else {
+            CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitPsState), fn);
+        }
+    }
+    // Unmapped-to-decoder shapes stay on the plain placeholder.
+    struct { const char* name; } others[] = {
+        {"sceGnmSetEsShader"},
+        {"sceGnmSetHsShader"},
+        {"sceGnmSetLsShader"},
+        {"sceGnmUpdateHsShader"},
+        {"sceGnmSetCsShaderWithModifier"},
+        {"sceGnmDrawIndexAuto"},
+        {"sceGnmInsertWaitFlipDone"},
+    };
+    for (const auto& e : others) {
+        fl::nids::StubFn fn =
+            reg.Resolve({"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue(e.name)});
+        CHECK(fn != nullptr);
+        CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitStatePlaceholder), fn);
+    }
+}

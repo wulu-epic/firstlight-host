@@ -2,6 +2,8 @@
 
 #include "../base/log.h"
 #include "hle/kernel_errors.h"
+#include "libgnm_regstate.h"
+#include "libgnm_shblob.h"
 #include "nids/nid_derive.h"
 
 namespace fl::hle {
@@ -17,19 +19,10 @@ void FillNopSpan(uint32_t* p, uint32_t dwords) {
     if (dwords % 2) p[dwords - 1] = 0xC0001000u;
 }
 
-} // namespace
-
-uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
-                                            int64_t a3, int64_t a4, int64_t a5,
-                                            int64_t a6) {
-    // a3..a6 are the caller-furnished payload (shader object pointer,
-    // modifier, etc.) exposed per NID for the M3 register-state decoder
-    // (see libgnm_shblob). Currently discarded; the PM4 NOP-span contract
-    // (E76/E77) is unchanged.
-    (void)a3;
-    (void)a4;
-    (void)a5;
-    (void)a6;
+// Shared span/advance contract (E76/E77) for every emitter in the
+// family: reject-and-don't-advance for a null/empty span, else NOP-fill
+// and return 0 so the caller advances the cursor itself.
+uint64_t EmitStateSpanCore(int64_t cmd, int64_t sizeInDwords) {
     if (cmd == 0 || sizeInDwords <= 0) {
         FL_LOG("fl: gnm-state-emit REJECT cmd=%llx dwords=%lld -> 1 (no advance)",
                static_cast<unsigned long long>(cmd),
@@ -39,6 +32,71 @@ uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
     FillNopSpan(reinterpret_cast<uint32_t*>(cmd),
                 static_cast<uint32_t>(sizeInDwords));
     return 0;
+}
+
+// Reads the caller-furnished payload pointer (a3, byte-verified live
+// per session 33's F-rows) as a raw blob and tries the given decoder
+// on it. Missing/zero pointers or a decode failure are logged (not
+// silently swallowed) and skipped - never a fabricated tracker entry.
+void TryPostVsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    VsStageRegs vs{};
+    if (!DecodeVsStageRegs(raw, &vs)) {
+        FL_LOG("fl: gnm-state-emit VS decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetVs(vs);
+}
+
+void TryPostPsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    PsStageRegs ps{};
+    if (!DecodePsStageRegs(raw, &ps)) {
+        FL_LOG("fl: gnm-state-emit PS decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetPs(ps);
+}
+
+// The three registration kinds routed below, keyed by NID NAME (never
+// by a runtime guess against the ambiguous shared dword-count span -
+// session 33's E76/E77 table showed 29d/40d spans mix VS and PS names).
+} // namespace
+
+uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
+                                            int64_t a3, int64_t a4, int64_t a5,
+                                            int64_t a6) {
+    (void)a3;
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    return EmitStateSpanCore(cmd, sizeInDwords);
+}
+
+uint64_t FL_SYSV_ABI GnmEmitVsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostVsFromPayload(a3);
+    return rc;
+}
+
+uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostPsFromPayload(a3);
+    return rc;
 }
 
 uint64_t FL_SYSV_ABI GnmRequestFlipAndSubmitDone(int64_t a0, int64_t a1,
@@ -71,24 +129,45 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffersForWorkload(
 }
 
 void InstallLibgnmState(nids::Registry* reg) {
-    // The emitter family shares one stub: the contract is the
-    // call-site-pinned span/advance pair, not the payload.
-    const char* emitters[] = {
-        "gAhCn6UiU4Y",  // sceGnmSetVsShader
-        "X9Omw9dwv5M",  // sceGnmSetEmbeddedPsShader
-        "+AFvOEXrKJk",  // sceGnmSetEmbeddedVsShader
-        "FUHG8sQ3R58",  // sceGnmSetEsShader
-        "VJNjFtqiF5w",  // sceGnmSetHsShader
-        "vckdzbQ46SI",  // sceGnmSetLsShader
-        "5uFKckiJYRM",  // sceGnmSetPsShader350
-        "GNlx+y7xPdE",  // sceGnmUpdateHsShader
-        "mLVL7N7BVBg",  // sceGnmUpdatePsShader350
-        "V31V01UiScY",  // sceGnmUpdateVsShader
-        "Kx-h-nWQJ8A",  // sceGnmSetCsShaderWithModifier
-        "GGsn7jMTxw4",  // sceGnmDrawIndexAuto
-        "1qXLHIpROPE",  // sceGnmInsertWaitFlipDone
+    // Registration dispatches on NID NAME (ground truth - "VsShader" =
+    // VS stage, "PsShader350" = PS stage) rather than guessing from the
+    // ambiguous shared dword count. Share the span/advance contract
+    // (E76/E77) via the common stub; only the NID-name-unambiguous VS/PS
+    // routes additionally feed the register-state tracker.
+    const char* vsEmitters[] = {
+        "gAhCn6UiU4Y", // sceGnmSetVsShader
+        "+AFvOEXrKJk", // sceGnmSetEmbeddedVsShader
+        "V31V01UiScY", // sceGnmUpdateVsShader
     };
-    for (const char* nid11 : emitters) {
+    const char* psEmitters[] = {
+        "X9Omw9dwv5M", // sceGnmSetEmbeddedPsShader
+        "5uFKckiJYRM", // sceGnmSetPsShader350
+        "mLVL7N7BVBg", // sceGnmUpdatePsShader350
+    };
+    const char* otherEmitters[] = {
+        "FUHG8sQ3R58", // sceGnmSetEsShader (no decoder yet)
+        "VJNjFtqiF5w", // sceGnmSetHsShader (no decoder yet)
+        "vckdzbQ46SI", // sceGnmSetLsShader (no decoder yet)
+        "GNlx+y7xPdE", // sceGnmUpdateHsShader (no decoder yet)
+        "Kx-h-nWQJ8A", // sceGnmSetCsShaderWithModifier (no decoder yet)
+        "GGsn7jMTxw4", // sceGnmDrawIndexAuto (draw cmd, not shader state)
+        "1qXLHIpROPE", // sceGnmInsertWaitFlipDone (sync cmd, not shader state)
+    };
+    for (const char* nid11 : vsEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitVsState);
+        }
+    }
+    for (const char* nid11 : psEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitPsState);
+        }
+    }
+    for (const char* nid11 : otherEmitters) {
         uint64_t nid = 0;
         if (nids::NidValueFrom11(nid11, &nid)) {
             reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},

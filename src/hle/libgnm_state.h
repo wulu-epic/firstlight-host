@@ -3,31 +3,38 @@
 // ADR-006). The game's command-stream writer drives a WHOLE FAMILY of
 // emitters with one shape:
 //
-//   int fn(uint32_t* cmd, uint32_t sizeInDwords, ...)
+// int fn(uint32_t* cmd, uint32_t sizeInDwords, ...)
 //
 // rdi = the writer cursor ([obj+0x10]), rsi = the packet span in dwords.
 // Return 0 = success and the CALLER advances the cursor by
 // sizeInDwords*4 itself (observed `add [rbx+0x10], imm`); nonzero = the
 // caller leaves the cursor alone. Observed spans (site-verified):
 //
-//   sceGnmSetVsShader            29 dw -> 0x74  (0x7070e9 family site 0x707009)
-//   sceGnmUpdateVsShader         29 dw -> 0x74  (0x7070e9)
-//   sceGnmUpdatePsShader350      29 dw -> 0x74  (0x707079)
-//   sceGnmSetPsShader350         40 dw -> 0xa0  (0x706ee0)
-//   sceGnmSetEmbeddedPsShader    40 dw -> 0xa0  (0x706f40)
-//   sceGnmSetEmbeddedVsShader    40 dw -> 0xa0  (0x706fa0)
-//   sceGnmSetEsShader            20 dw -> 0x50  (0x707159)
-//   sceGnmSetHsShader            30 dw -> 0x78  (0x7071c9/0x707275)
-//   sceGnmUpdateHsShader         30 dw -> 0x78  (0x7072f9)
-//   sceGnmSetLsShader            23 dw -> 0x5c  (0x707489)
-//   sceGnmSetCsShaderWithModifier 25 dw         (0x7074f9)
-//   sceGnmDrawIndexAuto           7 dw -> 0x1c  (0x7057c6/0x705836)
-//   sceGnmInsertWaitFlipDone      7 dw -> 0x1c  (0x70a429)
+// sceGnmSetVsShader 29 dw -> 0x74 (0x7070e9 family site 0x707009)
+// sceGnmUpdateVsShader 29 dw -> 0x74 (0x7070e9)
+// sceGnmUpdatePsShader350 29 dw -> 0x74 (0x707079)
+// sceGnmSetPsShader350 40 dw -> 0xa0 (0x706ee0)
+// sceGnmSetEmbeddedPsShader 40 dw -> 0xa0 (0x706f40)
+// sceGnmSetEmbeddedVsShader 40 dw -> 0xa0 (0x706fa0)
+// sceGnmSetEsShader 20 dw -> 0x50 (0x707159)
+// sceGnmSetHsShader 30 dw -> 0x78 (0x7071c9/0x707275)
+// sceGnmUpdateHsShader 30 dw -> 0x78 (0x7072f9)
+// sceGnmSetLsShader 23 dw -> 0x5c (0x707489)
+// sceGnmSetCsShaderWithModifier 25 dw (0x7074f9)
+// sceGnmDrawIndexAuto 7 dw -> 0x1c (0x7057c6/0x705836)
+// sceGnmInsertWaitFlipDone 7 dw -> 0x1c (0x70a429)
 //
 // CONTENT NOTE (honest, ADR-006/ADR-015): the emitted bytes here are a
 // PM4 IT_NOP placeholder over exactly the caller's span - the real
 // shader-register context blobs ship with Phase 3 (ADR-001,
-// shadPS4-derived). The stream bookkeeping is exact either way.
+// shadPS4-derived). The stream bookkeeping is exact either way. Session
+// 34 additionally routes the NID-name-unambiguous VS/PS subset through
+// the real register-state decoder (libgnm_shblob) into the
+// command-processor tracker (libgnm_regstate) - the decoded blob is
+// read from the caller's `a3` payload pointer (byte-verified live,
+// PROGRESS F-rows). ES/HS/LS/CS and the draw/wait emitters do not yet
+// have decoders and are routed unchanged (no guesswork, no fabricated
+// stage attribution from the ambiguous shared dword-count span).
 #ifndef FL_HLE_LIBGNM_STATE_H_
 #define FL_HLE_LIBGNM_STATE_H_
 
@@ -45,6 +52,22 @@ namespace fl::hle {
 uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
                                              int64_t a3 = 0, int64_t a4 = 0,
                                              int64_t a5 = 0, int64_t a6 = 0);
+
+// Same span/advance contract as placeholder, but additionally decodes
+// a3's payload as GnmVsStageRegisters and records it as "the current
+// VS stage state" (libgnm_regstate) - routed by NID NAME only
+// (SetVsShader/UpdateVsShader/SetEmbeddedVsShader), never guessed from
+// the shared dword count. Missing/undecodable payloads are logged and
+// skipped, not invented.
+uint64_t FL_SYSV_ABI GnmEmitVsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
+
+// Same, routing through GnmPsStageRegisters -> "current PS stage state"
+// (SetPsShader350/UpdatePsShader350/SetEmbeddedPsShader routes).
+uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
 
 // sceGnmRequestFlipAndSubmitDone: flip + submit-done request (name-
 // and-sibling-derived semantics - it queues the completed-flip advance
