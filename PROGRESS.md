@@ -2,14 +2,24 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-02 ~04:45 (session 32 overnight block A -
-  **TASK 3 DONE: ZERO-TRAP BOOT** - the 13-member GNM state-emitter
-  contract family + user/system event polls + __isfinitef all carry
-  call-site-pinned contracts (E76-E78): ~34,000 trap lines per run ->
-  ZERO, frame cadence 11 -> ~34 fps.  Track-2 videodec contracts
-  fully pinned; block B: **libSceVideodec HLE landed** (6 contracts
-  over fl::media, TDD) + the Track-2 request-path RE map below.
-  Tests 358 clang / 357 MSVC).
+- **Last updated:** 2026-12-03 03:19 (session 33 close - **CHAPTER
+ 33 "THE 9 AMBUSH"** wrapped: PM4 unknown-family gap CONFIRMED and
+ fixed (WAIT_REG_MEM + RELEASE_MEM handlers + the register-file
+ miniature `libgnm_regs`, TDD); the boot's residual #2040 quiescence
+ ROOT-CAUSED to an ENGINE-INTERNAL wait (queue obj 0x7faa3a0, NOT
+ the PM4 layer - chapter 33.5); and **M3's first TWO vertical bits
+ landed** (chapter 33.7/33.9): the real `GnmVsStageRegisters` and
+ `GnmPsStageRegisters` state blobs decode live from the game's own
+ emitter payload (byte-verified against the per-frame counter-EXEC
+ log), `libgnm_shblob` module, TDD. Tests **378 clang / 377 MSVC**).
+- **Prior (session 32 overnight block A+B):** 2026-12-02 ~04:45 -
+ **TASK 3 DONE: ZERO-TRAP BOOT** - the 13-member GNM state-emitter
+ contract family + user/system event polls + __isfinitef all carry
+ call-site-pinned contracts (E76-E78): ~34,000 trap lines per run ->
+ ZERO, frame cadence 11 -> ~34 fps. Track-2 videodec contracts
+ fully pinned; block B: **libSceVideodec HLE landed** (6 contracts
+ over fl::media, TDD) + the Track-2 request-path RE map below.
+ Tests 358 clang / 357 MSVC).
 - **Prior:** 2026-12-02 (session 32 - **MILESTONE 2: SPLASH VIDEO
   PLAYING** - the game's own `splash_america.bsf` (368 frames, 1080p
   High@yuv420p) decodes through vendored LGPL ffmpeg and presents via
