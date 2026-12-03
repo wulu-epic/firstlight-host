@@ -61,6 +61,16 @@ python tests/fixtures/make_fixture_elf.py
 The generator is the single source of truth; if `fixture_min.h` and the
 generator disagree, regenerate and commit both.
 
+## PM4 counter lanes (session 33)
+
+- `libgnm_regs_test`: the register-file miniature, exact-key
+  wait satisfaction - no fabricated cross-family keys.
+- `libgnm_regwrite_test`: the 0xC0034800 producer feeds the file;
+  the write+wait pair resolves end to end.
+- `libgnm_waitctrl_test`: the WAIT emitter ctrl-word pack
+  (flag = bit 8) and the live ctrl 0x13 = flag-0 variant.
+- `libgnm_relmem_test`: the RELEASE_MEM/eop_write_data contract
+  - 6-dword layout, strtoul-backed addresses.
 ## The integration bar
 
 `tests/loader_integration_test.cpp` executes generated x86-64 code in-process
