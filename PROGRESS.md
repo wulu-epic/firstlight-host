@@ -1044,6 +1044,14 @@ table 0,0,0,0, target 0) traced to the PM4 stream itself:
    -> the engine's spin never releases -> the request pipeline stays
    dormant -> the boot quiesces at #2040.
 
+**LEAD (chapter-33 close):** the WAIT emitter is guest 0x709540
+([writer, flag, addr] -> the 7d 0xc0053c00, 6 call sites all in
+the 0x233xxx-0x234xxx module = the SAME module family owning the
+waiting object 0x7faa3a0 (the gen-queue)).  The writer of the
+counter, the waiter, and the poll are ONE synchronization
+subsystem - the 0x233xxx module is the nat-UR-al next map target
+(its pairing code ~0x233c5b / 0x233cb6 / 0x2343xx will show WHY
+the ref is (1,1) while the write sends 0x3022c).
 **NEXT (named, 2 pins needed):** (a) re-derive the WAIT_REG_MEM d4:d5
 signed/64-bit ref interpretation (the observed "1 1" pair may be a
 64-bit 0x00000001_00000001 rather than (1,1)); (b) the 0x3022c
