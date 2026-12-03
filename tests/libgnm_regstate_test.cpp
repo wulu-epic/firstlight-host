@@ -81,3 +81,28 @@ TEST(regstate_null_out_rejected) {
 }
 
 } // namespace
+
+TEST(regstate_full_family_tracks_each_stage) {
+    fl::hle::RegStateReset();
+    // Exercise every remaining stage slot (ES/HS/LS/CS) through the
+    // same round-trip path VS/PS already cover, using synthetic ABI
+    // values (this game's boot apparently never reaches these stages).
+    fl::hle::EsStageRegs es{}; es.pgm_lo = 0x01000000; es.pgm_hi = 0;
+    fl::hle::HsStageRegs hs{}; hs.pgm_lo = 0x02000000; hs.pgm_hi = 0;
+    fl::hle::LsStageRegs ls{}; ls.pgm_lo = 0x03000000; ls.pgm_hi = 0;
+    fl::hle::CsStageRegs cs{}; cs.pgm_lo = 0x04000000; cs.pgm_hi = 0;
+    fl::hle::RegStateOnSetEs(es);
+    fl::hle::RegStateOnSetHs(hs);
+    fl::hle::RegStateOnSetLs(ls);
+    fl::hle::RegStateOnSetCs(cs);
+    fl::hle::EsStageRegs e2={}; fl::hle::HsStageRegs h2={};
+    fl::hle::LsStageRegs l2={}; fl::hle::CsStageRegs c2={};
+    CHECK(fl::hle::RegStateCurrentEs(&e2));
+    CHECK(fl::hle::RegStateCurrentHs(&h2));
+    CHECK(fl::hle::RegStateCurrentLs(&l2));
+    CHECK(fl::hle::RegStateCurrentCs(&c2));
+    CHECK_EQ(fl::hle::EsProgramAddr(e2), 0x100000000ULL);
+    CHECK_EQ(fl::hle::HsProgramAddr(h2), 0x200000000ULL);
+    CHECK_EQ(fl::hle::LsProgramAddr(l2), 0x300000000ULL);
+    CHECK_EQ(fl::hle::CsProgramAddr(c2), 0x400000000ULL);
+}

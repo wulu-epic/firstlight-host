@@ -5,10 +5,11 @@
 // were "pre-emptive M3 input, no behavioral change yet" - this module
 // closes that gap: the game's state-emitter stubs now WRITE decoded
 // shader register state here, and the future real command-processor +
-// renderer read "the current VS/PS pipeline state" per draw call
-// instead of re-decoding or (worse) discarding it. No fabricated
-// default state: unset stages read as `false`, not a guessed zero
-// page - consistent with the repo's no-silent-stubs rule (ADR-006).
+// renderer read "the current VS/PS/ES/HS/LS/CS pipeline state" per
+// draw call instead of re-decoding or (worse) discarding it. No
+// fabricated default state: unset stages read as `false`, not a
+// guessed zero page - consistent with the repo's no-silent-stubs rule
+// (ADR-006).
 #pragma once
 
 #include <cstdint>
@@ -17,14 +18,27 @@ namespace fl::hle {
 
 struct VsStageRegs;
 struct PsStageRegs;
+struct EsStageRegs;
+struct HsStageRegs;
+struct LsStageRegs;
+struct CsStageRegs;
 
 void RegStateReset();
+
 void RegStateOnSetVs(const VsStageRegs& regs);
 void RegStateOnSetPs(const PsStageRegs& regs);
+void RegStateOnSetEs(const EsStageRegs& regs);
+void RegStateOnSetHs(const HsStageRegs& regs);
+void RegStateOnSetLs(const LsStageRegs& regs);
+void RegStateOnSetCs(const CsStageRegs& regs);
 
 // Returns false (leaving *out untouched) if the stage has not been
 // set since the last RegStateReset.
 bool RegStateCurrentVs(VsStageRegs* out);
 bool RegStateCurrentPs(PsStageRegs* out);
+bool RegStateCurrentEs(EsStageRegs* out);
+bool RegStateCurrentHs(HsStageRegs* out);
+bool RegStateCurrentLs(LsStageRegs* out);
+bool RegStateCurrentCs(CsStageRegs* out);
 
 } // namespace fl::hle

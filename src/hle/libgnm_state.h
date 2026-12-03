@@ -69,6 +69,21 @@ uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3 = 0, int64_t a4 = 0,
                                     int64_t a5 = 0, int64_t a6 = 0);
 
+// Same contract, routing through the remaining stage decoders
+// (Es/Hs/Ls/Cs) - each routed by NID NAME only, same discipline.
+uint64_t FL_SYSV_ABI GnmEmitEsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
+uint64_t FL_SYSV_ABI GnmEmitHsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
+uint64_t FL_SYSV_ABI GnmEmitLsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
+uint64_t FL_SYSV_ABI GnmEmitCsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3 = 0, int64_t a4 = 0,
+                                    int64_t a5 = 0, int64_t a6 = 0);
+
 // sceGnmRequestFlipAndSubmitDone: flip + submit-done request (name-
 // and-sibling-derived semantics - it queues the completed-flip advance
 // through VideoOutService like the SubmitAndFlip path). Args logged

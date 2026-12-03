@@ -62,6 +62,54 @@ void TryPostPsFromPayload(int64_t a3) {
     RegStateOnSetPs(ps);
 }
 
+void TryPostEsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    EsStageRegs es{};
+    if (!DecodeEsStageRegs(raw, &es)) {
+        FL_LOG("fl: gnm-state-emit ES decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetEs(es);
+}
+
+void TryPostHsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    HsStageRegs hs{};
+    if (!DecodeHsStageRegs(raw, &hs)) {
+        FL_LOG("fl: gnm-state-emit HS decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetHs(hs);
+}
+
+void TryPostLsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    LsStageRegs ls{};
+    if (!DecodeLsStageRegs(raw, &ls)) {
+        FL_LOG("fl: gnm-state-emit LS decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetLs(ls);
+}
+
+void TryPostCsFromPayload(int64_t a3) {
+    if (a3 == 0) return;
+    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
+    CsStageRegs cs{};
+    if (!DecodeCsStageRegs(raw, &cs)) {
+        FL_LOG("fl: gnm-state-emit CS decode FAILED a3=%llx (tracker NOT updated)",
+               static_cast<unsigned long long>(a3));
+        return;
+    }
+    RegStateOnSetCs(cs);
+}
+
 // The three registration kinds routed below, keyed by NID NAME (never
 // by a runtime guess against the ambiguous shared dword-count span -
 // session 33's E76/E77 table showed 29d/40d spans mix VS and PS names).
@@ -96,6 +144,50 @@ uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
     (void)a6;
     const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
     TryPostPsFromPayload(a3);
+    return rc;
+}
+
+uint64_t FL_SYSV_ABI GnmEmitEsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostEsFromPayload(a3);
+    return rc;
+}
+
+uint64_t FL_SYSV_ABI GnmEmitHsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostHsFromPayload(a3);
+    return rc;
+}
+
+uint64_t FL_SYSV_ABI GnmEmitLsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostLsFromPayload(a3);
+    return rc;
+}
+
+uint64_t FL_SYSV_ABI GnmEmitCsState(int64_t cmd, int64_t sizeInDwords,
+                                    int64_t a3, int64_t a4, int64_t a5,
+                                    int64_t a6) {
+    (void)a4;
+    (void)a5;
+    (void)a6;
+    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
+    TryPostCsFromPayload(a3);
     return rc;
 }
 
@@ -144,12 +236,20 @@ void InstallLibgnmState(nids::Registry* reg) {
         "5uFKckiJYRM", // sceGnmSetPsShader350
         "mLVL7N7BVBg", // sceGnmUpdatePsShader350
     };
+    const char* esEmitters[] = {
+        "FUHG8sQ3R58", // sceGnmSetEsShader
+    };
+    const char* hsEmitters[] = {
+        "VJNjFtqiF5w", // sceGnmSetHsShader
+        "GNlx+y7xPdE", // sceGnmUpdateHsShader
+    };
+    const char* lsEmitters[] = {
+        "vckdzbQ46SI", // sceGnmSetLsShader
+    };
+    const char* csEmitters[] = {
+        "Kx-h-nWQJ8A", // sceGnmSetCsShaderWithModifier
+    };
     const char* otherEmitters[] = {
-        "FUHG8sQ3R58", // sceGnmSetEsShader (no decoder yet)
-        "VJNjFtqiF5w", // sceGnmSetHsShader (no decoder yet)
-        "vckdzbQ46SI", // sceGnmSetLsShader (no decoder yet)
-        "GNlx+y7xPdE", // sceGnmUpdateHsShader (no decoder yet)
-        "Kx-h-nWQJ8A", // sceGnmSetCsShaderWithModifier (no decoder yet)
         "GGsn7jMTxw4", // sceGnmDrawIndexAuto (draw cmd, not shader state)
         "1qXLHIpROPE", // sceGnmInsertWaitFlipDone (sync cmd, not shader state)
     };
@@ -165,6 +265,34 @@ void InstallLibgnmState(nids::Registry* reg) {
         if (nids::NidValueFrom11(nid11, &nid)) {
             reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
                             &GnmEmitPsState);
+        }
+    }
+    for (const char* nid11 : esEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitEsState);
+        }
+    }
+    for (const char* nid11 : hsEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitHsState);
+        }
+    }
+    for (const char* nid11 : lsEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitLsState);
+        }
+    }
+    for (const char* nid11 : csEmitters) {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11(nid11, &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmEmitCsState);
         }
     }
     for (const char* nid11 : otherEmitters) {

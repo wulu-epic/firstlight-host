@@ -64,19 +64,29 @@ TEST(gnm_state_names_derive_to_pinned_nids) {
 }
 
 TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
-    // Session 34 wiring contract: NID-name-unambiguous VS names route
-    // to GnmEmitVsState (real register-state tracker feed), PS names to
-    // GnmEmitPsState, and everything else (ES/HS/LS/CS + draw/wait
-    // cmds) stays on the plain span-only placeholder - never guessed
-    // from the ambiguous shared dword-count span (session 33's E76/E77
-    // table showed 29d/40d families MIX VS and PS names).
-    struct { const char* name; uint64_t expectFn; } expect[] = {
-        {"sceGnmSetVsShader", 0},
-        {"sceGnmUpdateVsShader", 0},
-        {"sceGnmSetEmbeddedVsShader", 0},
-        {"sceGnmSetPsShader350", 1},
-        {"sceGnmUpdatePsShader350", 1},
-        {"sceGnmSetEmbeddedPsShader", 1},
+    // Session 34 wiring contract: every NID-name-unambiguous shader
+    // stage routes to its own typed register-state tracker feed,
+    // never guessed from the ambiguous shared dword-count span
+    // (session 33's E76/E77 table showed 29d/40d families MIX VS and
+    // PS names, so registration must dispatch on NID NAME only).
+    enum Kind { kVs, kPs, kEs, kHs, kLs, kCs, kOther };
+    struct {
+        const char* name;
+        Kind kind;
+    } expect[] = {
+        {"sceGnmSetVsShader", kVs},
+        {"sceGnmUpdateVsShader", kVs},
+        {"sceGnmSetEmbeddedVsShader", kVs},
+        {"sceGnmSetPsShader350", kPs},
+        {"sceGnmUpdatePsShader350", kPs},
+        {"sceGnmSetEmbeddedPsShader", kPs},
+        {"sceGnmSetEsShader", kEs},
+        {"sceGnmSetHsShader", kHs},
+        {"sceGnmUpdateHsShader", kHs},
+        {"sceGnmSetLsShader", kLs},
+        {"sceGnmSetCsShaderWithModifier", kCs},
+        {"sceGnmDrawIndexAuto", kOther},
+        {"sceGnmInsertWaitFlipDone", kOther},
     };
     fl::nids::Registry reg;
     fl::hle::InstallLibgnmState(&reg);
@@ -84,26 +94,18 @@ TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
         fl::nids::StubFn fn =
             reg.Resolve({"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue(e.name)});
         CHECK(fn != nullptr);
-        if (e.expectFn == 0) {
-            CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitVsState), fn);
-        } else {
-            CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitPsState), fn);
+        fl::nids::StubFn want = reinterpret_cast<fl::nids::StubFn>(
+            &fl::hle::GnmEmitStatePlaceholder);
+        switch (e.kind) {
+        case kVs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitVsState); break;
+        case kPs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitPsState); break;
+        case kEs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitEsState); break;
+        case kHs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitHsState); break;
+        case kLs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitLsState); break;
+        case kCs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitCsState); break;
+        case kOther: want = reinterpret_cast<fl::nids::StubFn>(
+            &fl::hle::GnmEmitStatePlaceholder); break;
         }
-    }
-    // Unmapped-to-decoder shapes stay on the plain placeholder.
-    struct { const char* name; } others[] = {
-        {"sceGnmSetEsShader"},
-        {"sceGnmSetHsShader"},
-        {"sceGnmSetLsShader"},
-        {"sceGnmUpdateHsShader"},
-        {"sceGnmSetCsShaderWithModifier"},
-        {"sceGnmDrawIndexAuto"},
-        {"sceGnmInsertWaitFlipDone"},
-    };
-    for (const auto& e : others) {
-        fl::nids::StubFn fn =
-            reg.Resolve({"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue(e.name)});
-        CHECK(fn != nullptr);
-        CHECK_EQ(reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitStatePlaceholder), fn);
+        CHECK_EQ(want, fn);
     }
 }
