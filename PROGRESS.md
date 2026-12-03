@@ -1130,6 +1130,48 @@ condition bits).  Neither gets a fabricated answer.
 
 
 
+## INVESTIGATION 7 (session 34) - arm the request side (the dormant submit thunk)
+
+**STATE: OPEN (session 34's primary target).** Explicit hand-off from
+session 33's close: "one forced driver call at the dormant site
+0x5d9a56 will show the worker consume and the splash play through the
+landed libvideodec HLE" (retiring the ADR-020 flboot-host-trigger
+asterisk - Track 2's engine-driven playback goal). This block opens
+MANDATORY-STYLE (hard rule 7, skill write-loop) BEFORE any new
+experiment runs, because session 32's rounds recorded once in narrative
+only and were flagged as a process violation at wake-up.
+
+### Fresh disasm this session (fact-checked, not re-quoted from memory)
+
+| # | Claim | Status | Evidence |
+|---|-------|--------|----------|
+| F1 | `0x2562d0` (labeled in L10 as part of the "post-getter submit" pair) is **NOT a request-enqueue** - it is a pure QUERY fn: reads `[rdi+0x19d8]`/`[rdi+0x19e0]` (two optional ptrs, returns `[ptr+0x18]` if set), else maps `[rdi+0x18b0]` through a small default table (2->2, 0x11->0xd, 0xa->1). Returns eax (an int ID). No side effects, no queue writes | FACT (synced capstone decode, this session) | disasm dump above |
+| F2 | The dispatch block `0x5d9a82-0x5d9add` therefore QUERIES state then does `call [rax+0x130]` (a single virtual dispatch on `rbx`) - not a multi-call submit sequence. L10's "post-getter submit" label is incomplete/mischaracterized | FACT (decode, this session) | `0x5d9ac0` then `0x5d9ad1` disasm |
+| F3 | `0x6dac00` (the `call` at `0x5d9a6f`) is a real fn start (`push rbp; mov rbp,rsp`) = a trampoline-ish wrapper (`cmp [rbx],0 / je; mov rax,[rbx+8]; test rax,rax / je; cmp [rax+8],0 / je; cmp [rax],0 / je` then a global-walk at `lea r15,[rip+0x7b47af5]`) | FACT (decode, this session) | disasm above |
+| F4 | `0x5d9a40` itself is NOT an instruction boundary - decode must start at `0x5d9a48` (`test rdi,rdi / je +12 / add rdi,0x10 / mov rsi,r13 / call 0x6daca0`) to be trustworthy (confirmed via raw byte hex: `33 4c 8d ad e8 fe ff ff` = tail of a prior 8-byte insn, then `48 85 ff` = clean) | FACT | raw hex + resync decode |
+| F5 | The tail-jmp thunks (getter entry `0x5c961a -> jmp 0x5c9670`, submitter entry `0x5c964f -> jmp 0x5c97f0`) are epilogue-cleanup stubs (`pop rbx... pop rbp` then tail-jmp to a shared helper). Consistent with L12's "zero direct calls" - reachability is via fall-through/indirect-jmp/thunk-table, not `call` dispatch | FACT (decode, this session) | thunk disasm above |
+
+### GL3 hypothesis table (rotation 1 - "what arms 0x5c97f0?")
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|-----------|------------|---------------|---------------------|------------------|------|
+| H7.1 | The submitter thunk `0x5c964f` is never reached because its live ENTRY CONDITION (whatever fall-through / table slot materializes it) depends on a runtime value our HLE never populates (e.g. a package-manifest object, or a "ready" flag) | L2/L12: zero fires ever, both thunk and body; the manifest obj seen at getter (`0x1282b5a80`) has `[0]=0xe793a8` = a const/pair table per L11, not a live dispatch head | the getter DOES fire (some flow code runs) - so at least one chain in this region is reachable | Transient-probe: force ONE call through `0x5c964f` (rdi = manifest object seen at the getter's probe) and watch whether the movie WORKER's fork/exec path (probe `0x2fa260`/`0x2fba10`/`0x5c97f0`) registers hits | builder/submitter/attach all get hits; near-immediate bucket write at `[q+0xc8..+0x108]` | 90 min |
+| H7.2 | The request chain is gated on an entirely different subsystem (e.g. pad input event, or an unlock/deck state transition) that only fires mid-gameplay, never during idle boot - other boots on real console would show the same dormancy during idle boot | getter's own firing looks like a completion of a state-machine step (not idle poll); L8: event bus never consulted | M2 confirmed the game CAN perceive/query the splash (getter built a name + cached handle at `[obj+0x30]`) - a cache-fill that sits unused forever is odd unless it awaits a follow-on trigger we also lack | Research comparison (deferred, low-cost): check whether ANY console recording of idle boot shows a splash render; if not, dormancy is faithful-emulation, not a bug | dormancy is CORRECT faithfulness (we aren't chasing a bug but a missing later-phase trigger) | 30 min |
+| H7.3 | The real arming lever isn't `0x5c97f0` but an entirely unmapped feeder (per H6 from prior rotation) - forcing `0x5c964f` would run the submitter body on garbage args and crash, not help | L12: no direct caller, no lea materializer found in the address ranges tested | getter (a sibling thunk `0x5c961a`) DOES fire cleanly today - same shape thunk works fine for the getter when its feeder is live | Before forcing: single-shot probe on `0x5c964f` (log entry only, no call) across a full boot to confirm it's never touched transiently either | 0-hit, consistent with L2 | 20 min |
+
+### GL5 evidence ledger (additions, session 34)
+
+| # | Claim | Status | Evidence |
+|---|-------|--------|----------|
+| L21 | `0x2562d0`'s real contract = a query fn, not request-enqueue (F1 above) | FACT | session-34 sync decode |
+| L22 | The dispatch block `0x5d9a82-0x5d9add`'s true shape = 1 query call + 1 virtual dispatch; not "post-getter submit" as L10 loosely described | FACT | session-34 sync decode |
+| L23 | `0x5d9a40` is mid-instruction; `0x5d9a48` (`test rdi,rdi`) is the true boundary into `call 0x6daca0` (this follow-on trampoline fn, F3) | FACT | raw hex + resynced decode |
+| L24 | At wake-up this session, `./build-clang/fl_tests.exe` was run live and printed 378 passed - matching docs/testing.md's freshly synced count | FACT (test-run verified at wake-up) | CI-green build logs |
+
+Write-loop discipline for this block: every forced probe experiment
+that runs this session posts its result as a **new L-row above BEFORE
+the next experiment is designed** (skill's mandated sequence).
+
 ## Session Log
 
 ### SESSION 33 LOG - CHAPTER 33: "THE 9 AMBUSH: CRACK THE STATE MACHINE, FREE THE SPLASH"
