@@ -949,6 +949,24 @@ the decode side is ready the moment a request exists.
 **NOTE:** this block was written at chapter-33 wake-up to satisfy the
 skill mandatory write-loop discipline (the session-32 rounds carried
 narrative only - process violation found and fixed at wake-up).
+### GL3 hypothesis table (rotation 2 - "who dispatches the splash submitter")
+
+| # | Hypothesis | Supporting | Contradicting | Discriminating test | Expected if true | Cost |
+|---|-----------|------------|---------------|---------------------|------------------|------|
+| H4 | The boot quiescence and the dead request chain are the SAME root: the flow advances only after a GPU-generated fence that our instant-GPU never increments (an unexecuted PM4 packet family) | quiescence wait = generated-kernel queue (round 9 WATCHSPIN); instant-GPU executes 4700/5000/54902/53C00 but 0xc0055800 was never verified/executed; the getter runs ~50s in and then NOTHING advances | the getter fires independent of fence progress (it ran to 50s) | Extend the instant-GPU PM4 scan to log UNKNOWN packet families at the frame-kick, run the boot, read the log | One or more unknown families appear in the frame cmd buffers = the missing fence writer | 45 min |
+| H5 | The flow needs a PAD INPUT event (button press) to proceed past the splash-ready state; our pad reports no controller | login was synthesized and boot advanced (session 32); games of this era gate splash->menu on input | the boot quiescence is at a GPU queue, not a pad wait | Log the pad poll rate at quiescence; if continuous -> the input-wait shape | The wait is a pad-driven state | 30 min |
+| H6 | The route is pure continuation/hunk dispatch; the submitter is enqueued by a chunk feeder we haven't located (the "no callers" thunk is a continuation chunk entered via resume-address, not a call) | getter-thunk fires as chunk (rsp=0x5d9ab8 = its recorded resume); thunk tables are chunk tails | gates at 0x5d9aa1/0x5d9ab4 + submit pair 0x2562d0/[rax+0x130] ZERO hits; submitter function AND thunk both zero hits; the flow never reaches the inline block | The register of "resume-at" values: scan lea immediates for the thunk/continuation addresses across the WHOLE code (not just 0x5d9000-0x5da800) | One storer materializes the chunk -> it is the feeder | 60 min |
+
+### GL5 evidence ledger (additions, chapter 33)
+
+| # | Claim | Status | Evidence |
+|---|-------|--------|----------|
+| L9 | state=9 is written by subsystem INIT 0x181870 at boot (the stack chain: 0x30cc5d = the insn after `call 0x181870` in the engine init sequence). NOT a stuck transition - it is the initial default | OBSERVED | t3_walk1/2 watch chains |
+| L10 | The dispatch block 0x5d9a82-0x5d9add = "post-getter submit": gate1 (cmp [r14+0x4c8],[glob]) -> gate2 (glob-null) -> call 0x2562d0 + virtual [vtable+0x130]. All gates + submit pair zero hits in live runs | OBSERVED | t3_gates.log (chapter-33 probes) |
+| L11 | The manifest object (guest 0x1282b5a80 at the getter) = {.. [0]=0xe793a8 (code-table target), [1]=3, [10]=0x50, [17]=0x40, [18]=self}. 0xe793a8 live reads as small ints (5,0,0,b..) = a const/pair table, not a go code vtable | OBSERVED | t3_mem.log |
+| L12 | Both the getter (0x5c9670) and the submitter (0x5c97f0) have EXACTLY one code-path entry each: tail-jmp thunks (0x5c961a / 0x5c964f). Also zero direct calls in the whole file | OBSERVED | 0x3-run jmp/call scan, chapter 33 |
+| L13 | No lea in 0x5d9000-0x5da800 materializes the continuation addresses (the feeder is elsewhere or table-driven) | OBSERVED | chapter-33 lea scan |
+
 
 ## Recent Log
 - **2026-12-01 (session 28d - the container gate ROOT-CAUSED and closed;
