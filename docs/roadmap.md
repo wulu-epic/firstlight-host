@@ -38,6 +38,13 @@ sits ready (see PROGRESS round 6 map), and the FE state field's parking
 value 9 is written by `41 89 57 6c` at guest 0x181a3b from a caller-side
 register (round 9-10) - the state-setter's edx=9 provenance is the
 direct next step).
+Chapter 33 (session 33) decoded the GPU sync completely: the
+WAIT_REG_MEM emitter (guest 0x709540) has ctrl bit 8 = flag,
+ref_lo/ref_hi in r8/r9, and the observed ctrl 0x13 is the
+flag-0 (wait-while-zero) variant, already satisfied by the
+per-frame release's 0x3022c.  The residual #2040 quiescence is
+therefore ENGINE-INTERNAL (the queue obj 0x7faa3a0 wait, not the
+PM4 WAIT) - the named target for the next phase-3 entry.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
