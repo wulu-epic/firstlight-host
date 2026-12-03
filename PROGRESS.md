@@ -1084,6 +1084,18 @@ addr base + idx*256 over different bases), (b) the wait wants a
 different token family and the 0x3022c-on-slot-3-4 is not the
 waited word. The 'satisfied by register file' path has the
 machinery for either fix once the last map lands.
+**CHAPTER-33 PROBE ROUND (final):** probes at the pairing module
+(0x233c90, 0x233c30) and the WAIT emitter (0x709540) show
+ZERO hits in 60s of live boot. The pairing code that would
+EMIT the WAIT_REG_MEM packets never runs - the 2047x-per-frame
+WAIT packets in the stream are laid in by OTHER callers of the
+same symbol family (a caller outside the mapped module).
+Combined with the CHANGE log = the whole request chain (the
+rounds 6-11 map) and this pairing are dormant vs the engine
+already at #2040. The boot is a STATIC rendering loop, not a
+flow waiting on these syncs - the residual stall is a DIFFERENT
+one (the harness/queue wait at obj 0x7faa3a0 = the game engine
+internal wait, not the PM4 WAIT).
 **NEXT (named, 2 pins needed):** (a) re-derive the WAIT_REG_MEM d4:d5
 signed/64-bit ref interpretation (the observed "1 1" pair may be a
 64-bit 0x00000001_00000001 rather than (1,1)); (b) the 0x3022c
