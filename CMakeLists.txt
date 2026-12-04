@@ -73,6 +73,7 @@ add_library(fl_host STATIC
   src/hle/libposix.cpp
   src/hle/fios2_mount.cpp
   src/hle/fios2_core.cpp
+  src/hle/archive_ops.cpp
   src/hle/fios2_completion.cpp
   src/hle/fios2_handles.cpp
   src/hle/libfios2.cpp
@@ -189,6 +190,7 @@ add_executable(fl_tests
   tests/pfs_walk_test.cpp
   tests/pfs_extract_test.cpp
   tests/fios2_mount_test.cpp
+  tests/archive_ops_test.cpp
   tests/fios2_core_test.cpp
   tests/fios2_completion_test.cpp
   tests/fios2_callback_test.cpp
