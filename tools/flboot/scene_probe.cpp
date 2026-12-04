@@ -35,6 +35,10 @@ uint64_t g_lastLoader = ~0ull, g_lastSplash = ~0ull, g_lastSub = ~0ull, g_lastIt
 uint64_t g_lastFeNameId = ~0ull;
 uint64_t g_lastMovCnt = ~0ull;  // L72: movie-request registry count (0x1f60d10+0x98)
 uint64_t g_lastPumpCt = ~0ull;  // L72: inline-pump wake counter (0x1f60d10+0x4b0)
+uint64_t g_lastReqState = ~0ull, g_lastReqErr = ~0ull;  // L77: the request's state/error
+uint64_t g_lastReqWork = ~0ull, g_lastReqW108 = ~0ull, g_lastReqW10c = ~0ull;
+uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
+uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
 int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 int g_changeLines = 0;
@@ -117,6 +121,9 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         uint64_t feNameId = ~0ull;
         uint64_t movCnt = ~0ull;
         uint64_t pumpCt = ~0ull;
+        uint64_t reqState = ~0ull, reqErr = ~0ull;
+        uint64_t reqWork = ~0ull, reqW108 = ~0ull, reqW10c = ~0ull, reqWe0 = ~0ull;
+        uint64_t reqW80 = ~0ull, reqW88 = ~0ull, reqWf8 = ~0ull, reqW18 = ~0ull;
         uint64_t st54[3] = {~0ull, ~0ull, ~0ull}, st58[3] = {~0ull, ~0ull, ~0ull};
         ReadU32(0x806db90ull + 0x114 + g_probeBias, &v32);
         loaderState = v32;
@@ -126,6 +133,28 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         movCnt = v32;
         ReadU32(0x1f60d10ull + 0x4b0 + g_probeBias, &v32);
         pumpCt = v32;
+        // L77: the cached movie request handle (splash obj+0x38) and its
+        // state (+0x38) / error (+0x26d8) fields = what the FUN_002f97b0
+        // pump's switch dispatches on.
+        {
+            uint64_t req = 0;
+            if (obj != 0 && ReadU64(obj + 0x38, &req) && req > 0x10000ull) {
+                ReadU32(req + 0x38, &v32); reqState = v32;
+                ReadU32(req + 0x26d8, &v32); reqErr = v32;
+                uint64_t work = 0;
+                if (ReadU64(req + 0x70, &work) && work > 0x10000ull) {
+                    reqWork = work;
+                    ReadU32(work + 0x108, &v32); reqW108 = v32;
+                    ReadU32(work + 0x10c, &v32); reqW10c = v32;
+                    uint64_t w64 = 0;
+                    if (ReadU64(work + 0xe0, &w64)) reqWe0 = w64;
+                    if (ReadU64(work + 0x80, &w64)) reqW80 = w64;
+                    if (ReadU64(work + 0x88, &w64)) reqW88 = w64;
+                    if (ReadU64(work + 0xf8, &w64)) reqWf8 = w64;
+                    if (ReadU64(work + 0x18, &w64)) reqW18 = w64;
+                }
+            }
+        }
         // L73/L74: at the pump-wake flip, snapshot EVERY thread's RIP (the
         // registry consumer's identity): the counter moves only when the
         // inline poke or the consumer touches it. First two tick hits with
@@ -160,7 +189,12 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         const bool changed = (loaderState != g_lastLoader || splashState != g_lastSplash ||
                               subState != g_lastSub || item74 != g_lastItem74 ||
                               feNameId != g_lastFeNameId || movCnt != g_lastMovCnt ||
-                              pumpCt != g_lastPumpCt ||
+                              pumpCt != g_lastPumpCt || reqState != g_lastReqState ||
+                              reqErr != g_lastReqErr || reqWork != g_lastReqWork ||
+                              reqW108 != g_lastReqW108 || reqW10c != g_lastReqW10c ||
+                              reqWe0 != g_lastReqWe0 || reqW80 != g_lastReqW80 ||
+                              reqW88 != g_lastReqW88 || reqWf8 != g_lastReqWf8 ||
+                              reqW18 != g_lastReqW18 ||
                               st54[0] != g_lastSt54[0] || st54[1] != g_lastSt54[1] ||
                               st54[2] != g_lastSt54[2] || st58[0] != g_lastSt58[0] ||
                               st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2]);
@@ -171,10 +205,14 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 g_lastSub = subState; g_lastItem74 = item74; g_lastFeNameId = feNameId;
                 g_lastMovCnt = movCnt;
                 g_lastPumpCt = pumpCt;
+                g_lastReqState = reqState; g_lastReqErr = reqErr;
+                g_lastReqWork = reqWork; g_lastReqW108 = reqW108; g_lastReqW10c = reqW10c;
+                g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
+                g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
                 for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
-                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu ch0(0x%x,0x%x) "
+                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx ch0(0x%x,0x%x) "
                              "ch1(0x%x,0x%x) ch2(0x%x,0x%x)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
@@ -184,6 +222,12 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)feNameId,
                              (unsigned long long)movCnt,
                              (unsigned long long)pumpCt,
+                             (unsigned long long)reqState,
+                             (unsigned long long)reqErr,
+                             (unsigned long long)reqWork, (unsigned long long)reqW108,
+                             (unsigned long long)reqW10c, (unsigned long long)reqWe0,
+                             (unsigned long long)reqW80, (unsigned long long)reqW88,
+                             (unsigned long long)reqWf8, (unsigned long long)reqW18,
                              (unsigned)st54[0], (unsigned)st58[0],
                              (unsigned)st54[1], (unsigned)st58[1],
                              (unsigned)st54[2], (unsigned)st58[2]);
@@ -195,6 +239,10 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         g_lastSub = subState; g_lastItem74 = item74; g_lastFeNameId = feNameId;
         g_lastMovCnt = movCnt;
         g_lastPumpCt = pumpCt;
+        g_lastReqState = reqState; g_lastReqErr = reqErr;
+        g_lastReqWork = reqWork; g_lastReqW108 = reqW108; g_lastReqW10c = reqW10c;
+        g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
+        g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
         for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
         std::fprintf(stderr,
                      "fl: [probe %s] HIT host=0x%llx guest=0x%llx obj=0x%llx "

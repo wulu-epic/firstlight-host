@@ -384,6 +384,30 @@ void DeliverPendingOps(uint64_t loadBias) {
                          static_cast<unsigned long long>(item), snap.state, snap.url);
         }
     }
+    // G-n12 (PROGRESS.md L77): the movie-request registry (0x1f60d10) has no
+    // consumer in our runtime (L73/L74 pinned the dead half: the counters
+    // freeze at 1). FUN_002f97b0(registry) IS the engine's own pump - body-
+    // decoded single registry arg, and its per-state handlers do the REAL
+    // entry work through fios2 (our HLE serves real file bytes; nothing is
+    // faked). Ran on the game's own thread (TLS guard first, ADR-013).
+    {
+        uint32_t movCnt = 0;
+        ReadU32(0x1f60d10ull + 0x98 + loadBias, &movCnt);
+        if (movCnt > 0 && fl::host::EnsureThreadPointer()) {
+            using PumpFn = void (FL_SYSV_ABI*)(uint64_t);
+            const uint64_t pumpHost = 0x2f97b0ull + loadBias;
+            const uint64_t registryHost = 0x1f60d10ull + loadBias;
+            static int pumpLogs = 0;
+            if (pumpLogs < 8) {
+                ++pumpLogs;
+                std::fprintf(stderr,
+                             "fl: [archive-ops] MOVIE-PUMP registry=0x%llx "
+                             "(movCnt=%u)\n",
+                             static_cast<unsigned long long>(registryHost), movCnt);
+            }
+            reinterpret_cast<PumpFn>(pumpHost)(registryHost);
+        }
+    }
     std::fflush(stderr);
 }
 
