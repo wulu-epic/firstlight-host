@@ -28,6 +28,8 @@
 #include "elf/elf_image.h"
 #include "elf/self_image.h"
 #include "hle/libc_all.h"
+#include "hle/archive_ops.h"
+#include "hle/fios2_core.h"
 #include "hle/libc_internal_math.h"
 #include "hle/libc_mspace.h"
 #include "hle/libkernel_equeue.h"
@@ -46,6 +48,7 @@
 #include "hle/fios2_mount.h"
 #include "hle/service_error_stubs.h"
 #include "crash_diag.h"
+#include "scene_probe.h"
 #include "thread_dump.h"
 #include "boot_splash.h"
 #include "host/tp.h"
@@ -121,6 +124,7 @@ void InstallAll(fl::nids::Registry* reg) {
 }
 
 }  // namespace
+
 
 int main(int argc, char** argv) {
     // Unbuffered stderr: trap logs and breadcrumbs must survive a hard
@@ -253,6 +257,11 @@ int main(int argc, char** argv) {
     // the tp_shim trampoline (E68); tests call stubs directly (base 1).
     fl::sysv::SetGuestStackArgBase(3);
     fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb, kLoadBias);  // after the TCB exists
+    // Development instrumentation (ADR-004): the Track-2 pipeline probes +
+    // the engine-op delivery that keeps the loader->splash->movie cascade
+    // running engine-native (PROGRESS.md L68). Revert THIS line for a
+    // probe-free run; the game code itself never depends on it.
+    fl::sceneprobe::PlantSceneProbes(kLoadBias);
     // The GNM queue-kick fence executor reads the engine's queue writer
     // from its static object (probe-pinned, libgnm_queue.h E66).
     fl::hle::SetGnmQueueWriterRuntime(

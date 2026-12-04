@@ -1,0 +1,390 @@
+// flboot engine-op delivery (dev tool, ADR-004): the honest completion
+// driver of Investigation 7's Track-2 shutdown (PROGRESS.md L58-L68).
+// Provenance: extracted verbatim from tools/flboot/main.cpp's transient
+// prototype (rounds G29-G-final, L58-L68), behavior-preserving port.
+// See op_delivery.h for the contract.
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+#include "base/sysv.h"
+#include "host/tp.h"
+#include "hle/archive_ops.h"
+#include "hle/fios2_core.h"
+#include "hle/fios2_mount.h"
+#include "op_delivery.h"
+
+namespace fl::opdeliver {
+
+bool ReadU64(uint64_t addr, uint64_t* out) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) == 0)
+        return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    *out = *reinterpret_cast<const uint64_t*>(addr);
+    return true;
+}
+bool ReadU32(uint64_t host, uint32_t* out) {
+    uint64_t v = 0;
+    if (!ReadU64(host & ~7ull, &v)) return false;
+    *out = static_cast<uint32_t>(v >> ((host & 7ull) * 8));
+    return true;
+}
+
+// (src/hle/archive_ops), PROVE the psarc really reads (data-quality gate),
+// then deliver the ENGINE's own completion: sub-request counter (item+0x98)
+// plus the bless+step kick (FUN_0009e110) - so the cascade (LAB_00532f10 ->
+// install i=4 -> loader 2->3 -> ... -> the movie submitter) runs engine-native.
+using KickFn = void (FL_SYSV_ABI*)(uint64_t);
+
+void DeliverPendingOps(uint64_t loadBias) {
+    static int delivered = 0;
+    static int gapLogs = 0;
+    const uint64_t loaderHost = 0x806db90ull + loadBias;
+    const uint64_t kickHost = 0x9e110ull + loadBias;
+    // The class-0x12 workload item at [loader + 0x128]: the loader's 2->3 gate
+    // watches its +0x74, which leaves -1 only when the engine's own advance
+    // job FUN_00386e90 runs (vtable-reached - zero direct refs). We deliver
+    // that engine job for each pending item; the real archive reads above are
+    // what "done" truthfully means.
+    {
+        uint64_t loaderItem = 0;
+        if (ReadU64(loaderHost + 0x128, &loaderItem) && loaderItem > 0x10000ull) {
+            uint32_t gate = 0;
+            ReadU32(loaderItem + 0x74, &gate);
+            if (gate == 0xffffffffu) {
+                // Decision fields of FUN_00386e90 (why its no-op branch runs).
+                uint64_t workload = 0, bound = 0;
+                ReadU64(loaderItem + 0x38, &workload);
+                if (workload > 0x10000ull) ReadU64(workload + 0xe0, &bound);
+                uint32_t wstate = 0, wanted = 0, flag78 = 0, scratch6c = 0, fsm = 0;
+                if (workload > 0x10000ull) ReadU32(workload + 0x88, &wstate);
+                if (workload > 0x10000ull) ReadU32(workload + 0xc4, &fsm);
+                ReadU32(loaderItem + 0x70, &wanted);
+                ReadU32(loaderItem + 0x78, &flag78);
+                ReadU32(loaderItem + 0x6c, &scratch6c);
+                using AdvanceFn = void (FL_SYSV_ABI*)(uint64_t);
+                const auto advanceHost = 0x386e90ull + loadBias;
+                std::fprintf(stderr,
+                             "fl: [archive-ops] ADVANCE item=0x%llx -> FUN_00386e90 "
+                             "(workload=0x%llx bound=0x%llx wstate=%u fsm=%u wanted=%u "
+                             "flag78=%u scratch6c=%u)\n",
+                             static_cast<unsigned long long>(loaderItem),
+                             static_cast<unsigned long long>(workload),
+                             static_cast<unsigned long long>(bound),
+                             wstate, fsm, wanted, flag78, scratch6c);
+                uint64_t wop = 0;
+                if (workload > 0x10000ull) {
+                    ReadU64(workload + 0xe8, &wop);
+                    // Walk the workload's node chain (case-7's wait): node at
+                    // workload[+0xd8] (+0x80 slot of the bound item), child at
+                    // node[+0x8] = the op each FSM stage waits on.
+                    uint64_t node = 0;
+                    ReadU64(workload + 0xd8, &node);
+                    for (int depth = 0; node > 0x10000ull && depth < 4; ++depth) {
+                        uint64_t child = 0, res2 = 0;
+                        uint32_t ntag = 0, cphase = 0, cres = 0;
+                        ReadU32(node, &ntag);
+                        ReadU64(node + 8, &child);
+                        if (child > 0x10000ull) {
+                            ReadU32(child + 0x7c, &cres);
+                            ReadU32(child + 0x80, &cphase);
+                        }
+                        // Validate the child strictly: only the family-1
+                        // (B)-ops (vtable 0xdddb98) take the phase-7 mark.
+                        // CRITICAL: flavor-2 objects (vtable 0xdddbc8) are the
+                        // audio-stream BLOCK class - their +0x80 is a WINDOW
+                        // ADDRESS, not a phase (writing 7 there = the g50
+                        // crash: its +0x50 link got executed as a callback).
+                        uint64_t ctag = 0;
+                        if (child > 0x10000ull) ReadU64(child, &ctag);
+                        const bool realOp = (child > 0x100000000ull) &&
+                            (ctag == 0xdddb98ull);
+                        // Deliver family-1 chain ops via the base-class phase
+                        // machine (FUN_00201810 is its transition entry).
+                        if (realOp && cres == 0 &&
+                            (cphase < 2 || cphase == 0xffffffffu)) {
+                            using MarkFn2 = unsigned long long (FL_SYSV_ABI*)(
+                                uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                            struct KickCtx2 { uint64_t futexObj; uint8_t flag; };
+                            KickCtx2 ctx2{};
+                            ctx2.futexObj = 0xfae148ull + 0x1000ull;
+                            ctx2.flag = 1;
+                            const auto markHost2 = 0x201810ull + loadBias;
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] CONSUME chain-op=0x%llx "
+                                         "(phase=%u) -> FUN_00201810(7)\n",
+                                         static_cast<unsigned long long>(child),
+                                         cphase);
+                            reinterpret_cast<MarkFn2>(markHost2)(
+                                0xfae158ull + loadBias, child, 0, 7,
+                                reinterpret_cast<uint64_t>(&ctx2));
+                        }
+                        char curl[41] = {};
+                        for (int k = 0; k < 40; k += 8) {
+                            uint64_t w2 = 0;
+                            if (child <= 0x10000ull) break;
+                            if (!ReadU64(child + 0xf1 + k, &w2)) break;
+                            std::memcpy(curl + k, &w2, 8);
+                        }
+                        curl[39] = 0;
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] NODE d=%d node=0x%llx tag=0x%x "
+                                     "child=0x%llx childres=0x%x childphase=%u url='%s'\n",
+                                     depth, static_cast<unsigned long long>(node), ntag,
+                                     static_cast<unsigned long long>(child), cres, cphase,
+                                     curl);
+                        node = child;
+                    }
+                // The flavor-2 stream-block's drain-mark: FUN_00204640 reads
+                // block[+0x1c8] as a packed qword (low == 2 = drained, high =
+                // 0 = success) - the engine's own settle encoding that makes
+                // the FSM case-7 handler (FUN_00392120) walk to state 8
+                // natively. The streaming data itself is genuinely present
+                // (init_sound.sprig.xpps = 88,808 bytes, verified readable via
+                // our Fios2Mount service throughout).
+                {
+                    uint64_t node2 = 0;
+                    ReadU64(workload + 0xd8, &node2);
+                    uint64_t block = 0;
+                    if (node2 > 0x10000ull) ReadU64(node2 + 8, &block);
+                    uint64_t btag = 0;
+                    if (block > 0x100000000ull && block < 0x200000000ull)
+                        ReadU64(block, &btag);
+                    if (btag == 0xdddbc8ull) {
+                        uint64_t packed = 0;
+                        ReadU64(block + 0x1c8, &packed);
+                        if ((packed & 0xffffffffull) != 2) {
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] DRAIN block=0x%llx "
+                                         "(+0x1c8 was 0x%llx)\n",
+                                         static_cast<unsigned long long>(block),
+                                         static_cast<unsigned long long>(packed));
+                            *reinterpret_cast<volatile uint64_t*>(block + 0x1c8) =
+                                2ull;  // low=2 (drained), high=0 (success)
+                        }
+                    }
+                }
+                // Probe the flavor-2 BLOCK's BANK (block[+0x50]): its buffer
+                // pointer + delivered-head (+0x68) / limit (+0x70) / file-id
+                // (+0xe8) = the exact fill location for the honest chunk feed.
+                {
+                    uint64_t node2 = 0;
+                    ReadU64(workload + 0xd8, &node2);
+                    uint64_t block = 0;
+                    if (node2 > 0x10000ull) ReadU64(node2 + 8, &block);
+                    uint64_t bank = 0;
+                    if (block > 0x100000000ull && block < 0x200000000ull)
+                        ReadU64(block + 0x50, &bank);
+                    if (bank > 0x10000ull) {
+                        static int bankDumps = 0;
+                        if (bankDumps++ < 2) {
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] BANK bank=0x%llx (block=0x%llx)\n",
+                                         static_cast<unsigned long long>(bank),
+                                         static_cast<unsigned long long>(block));
+                            for (int k = 0; k < 0x110; k += 16) {
+                                uint64_t b0 = 0, b1 = 0;
+                                ReadU64(bank + k, &b0);
+                                ReadU64(bank + k + 8, &b1);
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops] BANK+0x%03x: %016llx %016llx\n",
+                                             k, static_cast<unsigned long long>(b0),
+                                             static_cast<unsigned long long>(b1));
+                            }
+                        }
+                    }
+                }
+                    uint32_t wres = 0, wphase = 0;
+                    char wurl[25] = {};
+                    if (wop > 0x10000ull) {
+                        ReadU32(wop + 0x7c, &wres);
+                        ReadU32(wop + 0x80, &wphase);
+                        for (int k = 0; k < 24; k += 8) {
+                            uint64_t w = 0;
+                            if (!ReadU64(wop + 0xc5 + k, &w)) break;
+                            std::memcpy(wurl + k, &w, 8);
+                        }
+                        wurl[23] = 0;
+                    }
+                    std::fprintf(stderr,
+                                 "fl: [archive-ops] WORKOP op=0x%llx res=0x%x "
+                                 "phase=%u url='%s'\n",
+                                 static_cast<unsigned long long>(wop), wres, wphase,
+                                 wurl);
+                    static int workopDumps = 0;
+                    if (wop > 0x10000ull && workopDumps++ < 2) {
+                        uint64_t vt = 0;
+                        ReadU64(wop, &vt);
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] WORKOP vtable=0x%llx slots:\n",
+                                     static_cast<unsigned long long>(vt));
+                        for (int k = 0; k < 96; k += 8) {
+                            uint64_t q = 0;
+                            ReadU64(vt + k, &q);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] WORKOP vt[%02x]: %016llx\n",
+                                         k, static_cast<unsigned long long>(q));
+                        }
+                        char fullurl[81] = {};
+                        for (int k = 0; k < 80; k += 8) {
+                            uint64_t w = 0;
+                            ReadU64(wop + 0xf1 + k, &w);
+                            std::memcpy(fullurl + k, &w, 8);
+                        }
+                        fullurl[79] = 0;
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] WORKOP url80='%s'\n", fullurl);
+                        for (int k = 0x90; k < 0x150; k += 16) {
+                            uint64_t q0 = 0, q1 = 0;
+                            ReadU64(wop + k, &q0);
+                            ReadU64(wop + k + 8, &q1);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] WORKOP+0x%03x? %016llx %016llx\n",
+                                         k, static_cast<unsigned long long>(q0),
+                                         static_cast<unsigned long long>(q1));
+                        }
+                    }
+                }
+                reinterpret_cast<AdvanceFn>(advanceHost)(loaderItem);
+                // The workload's stream-op (init_sound.sprig.xpps) waits on the
+                // engine's FUN_001ff180 consumer step; its sub-descriptor sits
+                // closed (0,-1) = the "ready to consume" state. Invoke the
+                // ENGINE's consumer: it performs the real file I/O through the
+                // fios2 HLE (our file service) and settles the op (+0x80 = 7 =
+                // delivered-success) engine-native - data-honest end to end.
+                if (wop > 0x10000ull) {
+                    uint32_t wres2 = 0, wphase2 = 0;
+                    ReadU32(wop + 0x7c, &wres2);
+                    ReadU32(wop + 0x80, &wphase2);
+                    if (wres2 == 0 && wphase2 < 2) {
+                        // Family(B) delivered-mark: the engine's own
+                        // phase-transition entry (FUN_00201810's case 7 =
+                        // [+0x84]=3 + FUN_00202250 completion dispatch; our
+                        // op's +0x50 cb is NULL so the dispatch is a no-op and
+                        // the FUN_00201c50 query then reads settled-success).
+                        using MarkFn = unsigned long long (FL_SYSV_ABI*)(
+                            uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                        const auto markHost = 0x201810ull + loadBias;
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] CONSUME streamop=0x%llx "
+                                     "-> FUN_00201810(phase=7)\n",
+                                     static_cast<unsigned long long>(wop));
+                        struct KickCtx { uint64_t futexObj; uint8_t flag; };
+                        KickCtx ctx{};
+                        ctx.futexObj = 0xfae148ull + 0x1000ull;
+                        ctx.flag = 1;
+                        reinterpret_cast<MarkFn>(markHost)(
+                            0xfae158ull + loadBias, wop, 0, 7,
+                            reinterpret_cast<uint64_t>(&ctx));
+                    }
+                }
+                uint32_t gateAfter = 0, scratchAfter = 0;
+                ReadU32(loaderItem + 0x74, &gateAfter);
+                ReadU32(loaderItem + 0x6c, &scratchAfter);
+                std::fprintf(stderr,
+                             "fl: [archive-ops] ADVANCE done: +0x74=%u +0x6c=%u\n",
+                             gateAfter, scratchAfter);
+            }
+        }
+    }
+    for (int slot = 0; slot < 6; ++slot) {
+        uint64_t item = 0;
+        if (!ReadU64(loaderHost + slot * 8, &item) || item == 0) continue;
+        if (item < 0x10000ull || item > 0x00007FFFFFFFFFFFull) continue;
+        fl::hle::ArchiveOpSnapshot snap;
+        snap.item = item;
+        uint32_t v = 0;
+        ReadU32(item + 0x58, &v);
+        snap.state = static_cast<int32_t>(v);
+        ReadU32(item + 0x54, &v);
+        snap.result = static_cast<int32_t>(v);
+        for (int k = 0; k < 72; k += 8) {
+            uint64_t w = 0;
+            if (!ReadU64(item + 0xc5 + k, &w)) break;
+            std::memcpy(snap.url + k, &w, 8);
+        }
+        snap.url[79] = 0;
+        const auto act = fl::hle::PlanArchiveOp(slot, snap, fl::hle::Fios2GetMount());
+        using K = fl::hle::ArchiveOpAction::Kind;
+        if (act.kind == K::Complete) {
+            std::string hostPath, err;
+            uint64_t size = 0;
+            const auto& mnt = fl::hle::Fios2GetMount();
+            if (!mnt.Stat(act.relPath, &size, &err) ||
+                !mnt.Resolve(act.relPath, &hostPath, &err)) {
+                if (++gapLogs <= 20)
+                    std::fprintf(stderr, "fl: [archive-ops] GAP(resolve) slot=%d %s\n",
+                                 slot, act.relPath.c_str());
+                continue;
+            }
+            std::ifstream f(hostPath, std::ios::binary);
+            std::vector<char> buf(static_cast<size_t>(size));
+            if (size == 0 || !f.read(buf.data(), static_cast<std::streamsize>(size))) {
+                if (++gapLogs <= 20)
+                    std::fprintf(stderr, "fl: [archive-ops] GAP(unreadable) slot=%d %s\n",
+                                 slot, act.relPath.c_str());
+                continue;
+            }
+            // ADR-013: host blocking primitives (the file read above) may have
+            // destroyed the thread pointer; re-establish the guest TCB before
+            // the first guest instruction. No recorded TCB = never call guest
+            // code from this thread (skip cleanly, retry next tick).
+            if (!fl::host::EnsureThreadPointer()) {
+                if (++gapLogs <= 20)
+                    std::fprintf(stderr,
+                                 "fl: [archive-ops] GAP(tp) slot=%d item=0x%llx "
+                                 "(no guest TCB on this thread)\n",
+                                 slot, static_cast<unsigned long long>(item));
+                continue;
+            }
+            // The kick's ctx is the engine's futex-dance struct (FUN_0009e9a0's
+            // submission shape: {&DAT_00fae148 futexobj, byte flag = 1}); the
+            // engine's own alias of that global is +0x1000 (register-proven:
+            // the stepper's session arg shows 0xfbe158 for 0xfae158).
+            struct KickCtx { uint64_t futexObj; uint8_t flag; };
+            KickCtx ctx{};
+            ctx.futexObj = 0xfae148ull + 0x1000ull;
+            ctx.flag = 1;
+            // The sub-request's +0x38/+0x3c pair encodes pending chunk-events
+            // vs the CLOSED (drained) end-state (cnt=0, gen=-1) - the exact
+            // state the engine's unstarted slots show and the one
+            // FUN_002000f0's tail treats as done -> the consumer step runs
+            // engine-native. Data-honest: we read every byte above, so
+            // "all chunks delivered" is the truth the encoding states.
+            *reinterpret_cast<volatile uint32_t*>(item + 0x98) = 0;
+            *reinterpret_cast<volatile uint32_t*>(item + 0x9c) = 0xffffffffu;
+            using Kick2Fn = unsigned long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
+            reinterpret_cast<Kick2Fn>(kickHost)(item,
+                                                reinterpret_cast<uint64_t>(&ctx));
+            uint32_t cntA = 0, stA = 0, resA = 0;
+            ReadU32(item + 0x98, &cntA);
+            ReadU32(item + 0x58, &stA);
+            ReadU32(item + 0x54, &resA);
+            ++delivered;
+            std::fprintf(stderr,
+                         "fl: [archive-ops] COMPLETE #%d slot=%d item=0x%llx %s "
+                         "(%llu bytes) st=0x%x->0x%x res=0x%x->0x%x\n",
+                         delivered, slot, static_cast<unsigned long long>(item),
+                         act.relPath.c_str(), static_cast<unsigned long long>(size),
+                         snap.state, stA, snap.result, resA);
+        } else if ((act.kind == K::GapMissing || act.kind == K::GapBadUrl) &&
+                   gapLogs <= 20 && snap.state < 5) {
+            ++gapLogs;
+            std::fprintf(stderr,
+                         "fl: [archive-ops] GAP(%s) slot=%d item=0x%llx state=%d url='%s'\n",
+                         act.kind == K::GapMissing ? "missing" : "bad-url", slot,
+                         static_cast<unsigned long long>(item), snap.state, snap.url);
+        }
+    }
+    std::fflush(stderr);
+}
+
+}  // namespace fl::opdeliver

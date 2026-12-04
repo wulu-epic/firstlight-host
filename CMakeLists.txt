@@ -240,6 +240,8 @@ add_executable(flboot
   tools/flboot/crash_diag.cpp
   tools/flboot/thread_dump.cpp
   tools/flboot/boot_splash.cpp
+  tools/flboot/scene_probe.cpp
+  tools/flboot/op_delivery.cpp
 )
 target_link_libraries(flboot PRIVATE fl_host)
 
