@@ -32,6 +32,8 @@ bool g_stepPending = false;        // G13: a TF single-step is in flight
 int g_tickHits = 0;                // G13: tick-probe hit count (log-on-change)
 uint64_t g_lastLoader = ~0ull, g_lastSplash = ~0ull, g_lastSub = ~0ull, g_lastItem74 = ~0ull;
 uint64_t g_lastFeNameId = ~0ull;
+uint64_t g_lastMovCnt = ~0ull;  // L72: movie-request registry count (0x1f60d10+0x98)
+uint64_t g_lastPumpCt = ~0ull;  // L72: inline-pump wake counter (0x1f60d10+0x4b0)
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 int g_changeLines = 0;
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
@@ -111,11 +113,17 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         // G13 sample tuple: the loader machine's chain state
         uint64_t loaderState = ~0ull, splashState = ~0ull, subState = ~0ull, item74 = ~0ull;
         uint64_t feNameId = ~0ull;
+        uint64_t movCnt = ~0ull;
+        uint64_t pumpCt = ~0ull;
         uint64_t st54[3] = {~0ull, ~0ull, ~0ull}, st58[3] = {~0ull, ~0ull, ~0ull};
         ReadU32(0x806db90ull + 0x114 + g_probeBias, &v32);
         loaderState = v32;
         ReadU32(0xf2d4c0ull + 0x0c + g_probeBias, &v32);
         feNameId = v32;
+        ReadU32(0x1f60d10ull + 0x98 + g_probeBias, &v32);
+        movCnt = v32;
+        ReadU32(0x1f60d10ull + 0x4b0 + g_probeBias, &v32);
+        pumpCt = v32;
         ReadU32(obj + 0x28, &v32);
         splashState = v32;
         ReadU32(obj + 0x40, &v32);
@@ -138,7 +146,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         const bool changed = (loaderState != g_lastLoader || splashState != g_lastSplash ||
                               subState != g_lastSub || item74 != g_lastItem74 ||
-                              feNameId != g_lastFeNameId ||
+                              feNameId != g_lastFeNameId || movCnt != g_lastMovCnt ||
+                              pumpCt != g_lastPumpCt ||
                               st54[0] != g_lastSt54[0] || st54[1] != g_lastSt54[1] ||
                               st54[2] != g_lastSt54[2] || st58[0] != g_lastSt58[0] ||
                               st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2]);
@@ -147,10 +156,12 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 ++g_changeLines;
                 g_lastLoader = loaderState; g_lastSplash = splashState;
                 g_lastSub = subState; g_lastItem74 = item74; g_lastFeNameId = feNameId;
+                g_lastMovCnt = movCnt;
+                g_lastPumpCt = pumpCt;
                 for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
-                             "sub=%llu item74=0x%llx feNameId=0x%llx ch0(0x%x,0x%x) "
+                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu ch0(0x%x,0x%x) "
                              "ch1(0x%x,0x%x) ch2(0x%x,0x%x)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
@@ -158,6 +169,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)subState,
                              (unsigned long long)item74,
                              (unsigned long long)feNameId,
+                             (unsigned long long)movCnt,
+                             (unsigned long long)pumpCt,
                              (unsigned)st54[0], (unsigned)st58[0],
                              (unsigned)st54[1], (unsigned)st58[1],
                              (unsigned)st54[2], (unsigned)st58[2]);
@@ -167,6 +180,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         g_lastLoader = loaderState; g_lastSplash = splashState;
         g_lastSub = subState; g_lastItem74 = item74; g_lastFeNameId = feNameId;
+        g_lastMovCnt = movCnt;
+        g_lastPumpCt = pumpCt;
         for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
         std::fprintf(stderr,
                      "fl: [probe %s] HIT host=0x%llx guest=0x%llx obj=0x%llx "
@@ -189,6 +204,14 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             {0x1133a41ull, "[0x1133a41]"},
             {0x1112df8ull, "[0x1112df8]"},
             {0xef8f18ull, "[0xef8f18]"},
+            // G-next (L72): the movie-request registry 0x1f60d10 (build via
+            // FUN_002fa260, commit via FUN_002fba10): count/cap of its items
+            // array (+0x90/+0x98/+0xa0) + the +0x8c flag. count>0 with the
+            // FSM stuck at 3 = the pump side is the dead half; count==0 =
+            // the build side never appended.
+            {0x1f60d10ull + 0x98, "movReq.count[0x1f60d10+0x98]"},
+            {0x1f60d10ull + 0xa0, "movReq.cap[0x1f60d10+0xa0]"},
+            {0x1f60d10ull + 0x8c, "movReq.flag[0x1f60d10+0x8c]"},
         };
         for (const auto& g : gates) {
             if (ReadU32(g.guest + g_probeBias, &v32))
