@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "base/sysv.h"
+#include "base/log.h"
 #include "hle/guest_sync.h"
 #include "hle/kernel_errors.h"
 #include "loader/tls_template.h"
@@ -88,6 +89,13 @@ uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout** attr, E
         t->affinity = cfg->affinity;
     }
     if (name != nullptr) t->name = name;
+    // Dev provenance (ADR-004): log every engine-spawned thread with its
+    // guest start routine (runtime addr = guest + 0x10000 load bias) - the
+    // investigation's thread-identity channel (PROGRESS.md L74/L75).
+    FL_LOG("fl: [pthread] create fn=0x%llx arg=0x%llx name='%s'",
+           static_cast<unsigned long long>(reinterpret_cast<uint64_t>(fn)),
+           static_cast<unsigned long long>(reinterpret_cast<uint64_t>(arg)),
+           name != nullptr ? name : "");
     RegisterThread(t);
     const bool detached = cfg != nullptr && cfg->detachState == 1;
     // The spawned thread must establish its own TLS block before the first

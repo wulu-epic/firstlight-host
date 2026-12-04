@@ -14,4 +14,9 @@ namespace fl::bootdiag {
 // exit. seconds == 0 disables.
 void StartWatchdog(const fl::nids::Registry* reg, unsigned seconds);
 
+// One-shot synchronous dump of every thread's RIP/RSP + stack slots
+// (the call-driven-stall counterpart of the watchdog's periodic sample).
+// The calling thread is noted but not suspended.
+void DumpThreadsNow();
+
 }  // namespace fl::bootdiag

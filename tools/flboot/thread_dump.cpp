@@ -59,6 +59,11 @@ bool SafeReadU64(uint64_t addr, uint64_t* out) {
 }
 
 void DumpThread(HANDLE th, DWORD tid) {
+    if (tid == GetCurrentThreadId()) {
+        std::fprintf(stderr, "watchdog:   tid %lu = the calling thread (not suspended)\n",
+                     static_cast<unsigned long>(tid));
+        return;
+    }
     if (SuspendThread(th) == static_cast<DWORD>(-1)) return;
     CONTEXT ctx{};
     ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
@@ -173,8 +178,17 @@ void DumpThread(HANDLE th, DWORD tid) {
                   stub.empty() ? "" : ("stub=" + stub).c_str());
     std::fprintf(stderr, "%s\n", line);
     // Stack-slot scan for stub / guest return addresses (guarded reads).
+    // L74: raw slot block first (identifies HLE-internal waits that carry no
+    // stub symbol - the registry-consumer hunt needed this).
     uint64_t slots[64];
     if (SafeReadSlots(rsp, slots, 64)) {
+        for (int i = 0; i < 24; i += 8) {
+            std::fprintf(stderr, "watchdog:     raw[%02d]:", i);
+            for (int j = 0; j < 8 && i + j < 24; ++j)
+                std::fprintf(stderr, " %016llx",
+                             static_cast<unsigned long long>(slots[i + j]));
+            std::fprintf(stderr, "\n");
+        }
         for (int i = 0; i < 64; ++i) {
             const std::string at = StubAt(g_reg, slots[i]);
             if (!at.empty()) {
@@ -224,6 +238,8 @@ DWORD WINAPI WatchdogMain(LPVOID param) {
 }
 
 }  // namespace
+
+void DumpThreadsNow() { DumpAllThreads(); }
 
 void StartWatchdog(const fl::nids::Registry* reg, unsigned seconds) {
     if (seconds == 0) return;

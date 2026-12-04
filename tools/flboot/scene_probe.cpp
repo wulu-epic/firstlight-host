@@ -12,6 +12,7 @@
 
 #include "op_delivery.h"
 #include "scene_probe.h"
+#include "thread_dump.h"
 
 namespace fl::sceneprobe {
 namespace {
@@ -34,6 +35,7 @@ uint64_t g_lastLoader = ~0ull, g_lastSplash = ~0ull, g_lastSub = ~0ull, g_lastIt
 uint64_t g_lastFeNameId = ~0ull;
 uint64_t g_lastMovCnt = ~0ull;  // L72: movie-request registry count (0x1f60d10+0x98)
 uint64_t g_lastPumpCt = ~0ull;  // L72: inline-pump wake counter (0x1f60d10+0x4b0)
+int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 int g_changeLines = 0;
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
@@ -124,6 +126,17 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         movCnt = v32;
         ReadU32(0x1f60d10ull + 0x4b0 + g_probeBias, &v32);
         pumpCt = v32;
+        // L73/L74: at the pump-wake flip, snapshot EVERY thread's RIP (the
+        // registry consumer's identity): the counter moves only when the
+        // inline poke or the consumer touches it. First two tick hits with
+        // pumpCt > 0 (the flip + the next frame) - bounded, one-shot.
+        if (isTick && pumpCt > 0 && g_threadDumps < 2) {
+            ++g_threadDumps;
+            std::fprintf(stderr,
+                         "fl: [probe tick] pumpCt=%llu -> thread snapshot #%d\n",
+                         static_cast<unsigned long long>(pumpCt), g_threadDumps);
+            fl::bootdiag::DumpThreadsNow();
+        }
         ReadU32(obj + 0x28, &v32);
         splashState = v32;
         ReadU32(obj + 0x40, &v32);
