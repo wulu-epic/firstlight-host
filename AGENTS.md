@@ -164,19 +164,14 @@ recurring-gate taxonomy (dead-queue valves, ordering gates, wrong-class
 dispatch, unknown-signature landmines), and the honest-delivery doctrine
 (engine-native completion over fabricated data, per ADR-020).
 
-**Compliance enforcement (mirror of the debugging rule).** RE work that
-infers a function signature, a caller's register mapping, or a data layout
-from decompiled C alone - without an independent byte-truth or raw-
-instruction confirmation - is a process violation, the same class as the
-smart-debugging rule's unfilled §3 table. The skill's sections 1-5 exist
-because the sessions before it wrote them repeatedly hit silent breakage
-from trusting tier-C decompiler output as tier-S truth.
+**Compliance enforcement.** Same consequence class as the debugging rule
+above: a RE conclusion that rests on decompiled C alone - a function
+signature, register mapping, or data layout with no byte-truth or raw-
+instruction corroboration - is an unfilled-hypothesis-table-equivalent
+process violation.
 
-**Self-improvement cycle.** The same bar as the debugging skill: a RE
-finding merges into the skill body only if it materially changed an outcome
-and is verifiable (cite the investigation, commit, or run log). The skill's
-"Revision log" is updated in the same commit that produced the finding, and
-noted in `PROGRESS.md`. No speculative additions.
+**Self-improvement cycle.** Identical bar to the Debugging block above -
+cross-reference it rather than restate it here. No speculative additions.
 
 ## Layout
 

@@ -20,14 +20,6 @@ happen? what bytes go where? which function decides Y?), and - if the goal
 is to *act* on that binary - deliver the engine's own completion or repair
 path in the least invasive way possible, never a fabricated shortcut.
 
-Operate as a forensic examiner: build claims only from evidence that a
-reader could independently re-derive from a named log line, byte offset, or
-commit. Optimise for certainty per unit of effort, not for volume of
-analysis.
-
-The output is not "I think this is how it works" - it is a labelled chain
-of nodes (FACT/SUPPORTED/HYPOTHESIS), each with a citation someone else can
-check.
 
 # 1. The Wire-Truth Ladder
 
@@ -232,29 +224,14 @@ standing doctrine in this project (ADR-020):
    register set confirmed), and must be dated in `PROGRESS.md`'s evidence
    ledger before the delivery commit lands.
 
-# 7. The Write Loop (TDD for RE)
+# 7. Evidence Discipline
 
-The equivalent of `Smart Debugging`'s write loop, but for binary work:
-every experiment result writes to the project's evidence ledger
-(`PROGRESS.md` standing investigation block: L-row number, what question it
-answers, result, evidence citation) BEFORE the next experiment is designed.
-The row number is monotonic across the whole investigation - it is the
-primary cross-reference between a log, a Ghidra script, and a commit.
-
-Required rules:
-
-1. **Every row is labelled** FACT / SUPPORTED / HYPOTHESIS / DISPROVEN /
-   INFERRED, and is upgraded or walked back explicitly when new evidence
-   arrives - rows do not silently change status.
-2. **Walk-backs are mandatory and are not failures.** When a claimed
-   milestone is later falsified (this project's L71: the "asterisk retired"
-   claim walked back after a logging audit proved zero launch traffic),
-   record the reversal as its own dated row and cite what closed it.
-3. **`git diff` every doc edit before commit.** This is the project's only
-   reliable defence against memory-drift and fabricated evidence; no edit
-   is assumed to have the content I remember writing.
-4. **Transient probes are reverted before commit** and re-proven by a run of
-   the committed state matching the transient experiment's outcome.
+Handled entirely by `smart-debugging`'s write loop and epistemic
+classification (FACT/SUPPORTED/HYPOTHESIS/DISPROVEN/INFERRED, walk-backs
+allowed and expected) plus AGENTS.md's standing PROGRESS.md ledger rule.
+This skill adds no parallel process of its own - if you find yourself
+adding per-decode ceremony, that is outside this skill's scope and is
+slowing you down.
 
 # 8. The Decode Sequence Discipline (order of work over a function)
 
@@ -278,13 +255,17 @@ Required rules:
 
 # 9. Self-Improvement
 
-Same bar as `smart-debugging`: only verified improvements merge into this
-body (cite the specific investigation, commit, or run log that produced the
-insight and why it materially changed an outcome). No restatements, no
-speculative additions, no style tweaks. Otherwise leave the body alone.
+Same bar and protocol as `smart-debugging`'s self-improvement clause - see
+that file, not a re-statement here.
 
 ## Revision log
 
+- **2026-12-03 (slim-down).** Cut Section 7's write-loop restatement and
+  Section 9's self-improvement body after explicit review flagged them as
+  `smart-debugging` duplication that adds ceremony cost without RE-specific
+  return. Both now cross-reference `smart-debugging` instead of restating
+  it. Also trimmed a duplicated "forensic examiner" mission sentence and
+  the matching AGENTS.md prose for the same reason.
 - **2026-12-03 (initial adoption).** Created from the Investigation 7
   session sequence (the Track 2 movie-cascade investigation): recovered the
   wire-truth ladder, the three signature-decode traps (mid-function label,
