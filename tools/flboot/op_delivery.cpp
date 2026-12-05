@@ -484,46 +484,97 @@ void DeliverPendingOps(uint64_t loadBias) {
                                          resolveRet,
                                          static_cast<unsigned long long>(probeFileId));
                         }
-                        // L83: the (B)-request's first-open (FUN_00201c50,
-                        // the stage-0 branch of FUN_00219090) runs LATER on
-                        // the (B)-api async side whose completion flips
-                        // +0x13d bit0 (the 8 or-byte sites, all callbacks).
-                        // That async side is the same dead layer the L63
-                        // primitive already solves: mark the sub-descriptor
-                        // delivered via the engine's own phase machine.
+                        // L88: THE CONVERGED SENTIMENTARY FIX (gn28 fork). FUN_00218960's
+                        // own success-vs-error branch reads exactly one field:
+                        // *( *(work+0x28) + 0x70 ) = the sub-descriptor's file-size.
+                        // Everything else it does on the SUCCESS path (window +/-0x80/88,
+                        // total-size +0xd8, 1MB-chunk-count +0x118, the +0xc0 completion
+                        // callback) runs the engine's OWN code - no bookkeeping to
+                        // replicate on our side. Honest, exact: stitch just that one
+                        // real file size (via our proven Fios2Mount real-file service,
+                        // same approach as the arc-op Complete handler) AFTER the flow
+                        // runs (so any in-flow field reset cannot clobber it - g80
+                        // measured exactly that), so FUN_00218960 proceeds natively
+                        // instead of taking the 0x80820017 error path the empty
+                        // registry forced.
+                        reinterpret_cast<FlowFn>(0x2f4e40ull + loadBias)(req);
                         {
                             uint64_t sub2 = 0;
                             if (ReadU64(work + 0x28, &sub2) && sub2 > 0x10000ull) {
-                                using MarkFn = unsigned long long (FL_SYSV_ABI*)(
-                                    uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-                                struct KickCtx3 { uint64_t futexObj; uint8_t flag; };
-                                KickCtx3 ctx3{};
-                                ctx3.futexObj = 0xfae148ull + 0x1000ull;
-                                ctx3.flag = 1;
-                                static int markLogs = 0;
-                                if (markLogs < 8) {
-                                    ++markLogs;
-                                    uint64_t tag = 0, cb = 0, res = 0, ph = 0;
-                                    ReadU64(sub2, &tag);
-                                    ReadU64(sub2 + 0x50, &cb);
-                                    ReadU64(sub2 + 0x7c, &res);
-                                    ReadU64(sub2 + 0x80, &ph);
-                                    std::fprintf(stderr,
-                                                 "fl: [archive-ops] MOVIE-DELIVER sub=0x%llx "
-                                                 "tag=0x%llx cb=0x%llx res=0x%llx phase=0x%llx "
-                                                 "-> FUN_00201810(7)\n",
-                                                 static_cast<unsigned long long>(sub2),
-                                                 static_cast<unsigned long long>(tag),
-                                                 static_cast<unsigned long long>(cb),
-                                                 static_cast<unsigned long long>(res),
-                                                 static_cast<unsigned long long>(ph));
+                                static int stitchLogs = 0;
+                                char pathBuf[80] = {0};
+                                for (int pj = 0; pj < 72; pj += 8) {
+                                    uint64_t wp = 0;
+                                    if (!ReadU64(work + 0x198 + pj, &wp)) break;
+                                    std::memcpy(pathBuf + pj, &wp, 8);
                                 }
-                                reinterpret_cast<MarkFn>(0x201810ull + loadBias)(
-                                    0xfae158ull + loadBias, sub2, 0, 7,
-                                    reinterpret_cast<uint64_t>(&ctx3));
+                                pathBuf[79] = 0;
+                                std::string relPath(pathBuf + (std::strncmp(pathBuf, "/app0/", 6) == 0 ? 6 : 0));
+                                std::string resolveErr, resolvedHostPath;
+                                uint64_t realSize = 0;
+                                const auto& mnt = fl::hle::Fios2GetMount();
+                                if (mnt.Stat(relPath, &realSize, &resolveErr) &&
+                                    mnt.Resolve(relPath, &resolvedHostPath, &resolveErr) &&
+                                    realSize > 0) {
+                                    int64_t prev = -2;
+                                    uint64_t prevRaw = 0;
+                                    ReadU64(sub2 + 0x70, &prevRaw);
+                                    prev = static_cast<int64_t>(prevRaw);
+                                    *reinterpret_cast<volatile uint64_t*>(sub2 + 0x70) = realSize;
+                                    if (stitchLogs < 8) {
+                                        ++stitchLogs;
+                                        std::fprintf(stderr,
+                                                     "fl: [archive-ops] MOVIE-DELIVER "
+                                                     "stitched real file size=%llu "
+                                                     "(was %lld) into sub+0x70 path='%s'\n",
+                                                     static_cast<unsigned long long>(realSize),
+                                                     static_cast<long long>(prev), relPath.c_str());
+                                    }
+                                } else if (stitchLogs < 8) {
+                                    ++stitchLogs;
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] GAP(stitch) path='%s' %s\n",
+                                                 relPath.c_str(), resolveErr.c_str());
+                                }
+                                // L89: FUN_00218960's own size-check already
+                                // fired (inside FUN_002f4e40 above, while
+                                // sub+0x70 was still -1 per g81) so its ERROR
+                                // path already ran in that pass. Drive the real
+                                // SUBMIT ENTRY directly now (g82 confirmed: just
+                                // FUN_00218960 alone matches its SUCCESS path's
+                                // window writes w80/w88 = 0/fullsize EXACTLY,
+                                // but writes only SOME fields - +0x10c's stage
+                                // marker stayed 0). FUN_00218770 = L78's decoded
+                                // SUBMIT ENTRY: does the window-struct build
+                                // (FUN_00200df0) + the (B)-queue submit AND
+                                // writes stage=+0x10c=1 AND internally calls
+                                // FUN_00218960 - the whole figured-together
+                                // primitive in one engine-native call. Same 4-arg
+                                // signature as FUN_00218960 (gn28): param_1 =
+                                // the (B)-channel (&DAT_011120d0, L81's init
+                                // target and FUN_00215f50's own param_1),
+                                // param_2 = work, param_3 = type, param_4 = the
+                                // refcounted ctx object (spray/flag convention).
+                                using StepFn = void (FL_SYSV_ABI*)(
+                                    uint64_t, uint64_t, uint64_t, uint64_t);
+                                struct KickCtx4 { uint64_t futexObj; uint8_t flag; };
+                                KickCtx4 ctx4{};
+                                ctx4.futexObj = 0xfae148ull + 0x1000ull;
+                                ctx4.flag = 1;
+                                static int stepLogs = 0;
+                                if (stepLogs < 8) {
+                                    ++stepLogs;
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] MOVIE-STEP "
+                                                 "work=0x%llx sub=0x%llx -> FUN_00218770\n",
+                                                 static_cast<unsigned long long>(work),
+                                                 static_cast<unsigned long long>(sub2));
+                                }
+                                reinterpret_cast<StepFn>(0x218770ull + loadBias)(
+                                    0x11120d0ull + loadBias, work, 0,
+                                    reinterpret_cast<uint64_t>(&ctx4));
                             }
                         }
-                        reinterpret_cast<FlowFn>(0x2f4e40ull + loadBias)(req);
                     }
                 }
             }
