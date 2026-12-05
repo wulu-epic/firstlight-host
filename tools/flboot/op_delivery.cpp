@@ -432,13 +432,57 @@ void DeliverPendingOps(uint64_t loadBias) {
                             ReadU32(work + 0x13d, &f13d);
                             uint64_t sub = 0;
                             ReadU64(work + 0x28, &sub);
+                            // L86: FUN_00218960's real gate (gn28) = a file-size
+                            // lookup: sub+0x70 if sub != 0, else
+                            // FUN_0049cd30(&DAT_07f9e270, work[+0x30]). If that
+                            // resolves < 0 it takes the ERROR path (writes
+                            // +0x108=0x80820017, +0x13d|=1) instead of landing
+                            // real bytes. Measure both lookups plus the path
+                            // string at work+0x198 directly.
+                            int64_t sizeViaSub = -2, sizeViaId = -2;
+                            if (sub > 0x10000ull) {
+                                uint64_t tmp = 0;
+                                if (ReadU64(sub + 0x70, &tmp))
+                                    sizeViaSub = static_cast<int64_t>(tmp);
+                            }
+                            uint64_t fileId = 0;
+                            ReadU64(work + 0x30, &fileId);
+                            using FileSizeFn = long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
+                            sizeViaId = reinterpret_cast<FileSizeFn>(0x49cd30ull + loadBias)(
+                                0x7f9e270ull + loadBias, fileId);
+                            char path[80] = {0};
+                            for (int pi = 0; pi < 72; pi += 8) {
+                                uint64_t w64 = 0;
+                                if (!ReadU64(work + 0x198 + pi, &w64)) break;
+                                std::memcpy(path + pi, &w64, 8);
+                            }
+                            path[79] = 0;
+                            // L87: probe FUN_0049c430's own contract directly
+                            // (get-or-insert vs. pure query) with the SAME
+                            // (registry, out-fileid, path) shape it is
+                            // internally called with per gn15's decode.
+                            using ResolveFn = long long (FL_SYSV_ABI*)(
+                                uint64_t, uint64_t, uint64_t);
+                            uint64_t probeFileId = 0;
+                            long long resolveRet =
+                                reinterpret_cast<ResolveFn>(0x49c430ull + loadBias)(
+                                    0x7f9e270ull + loadBias,
+                                    reinterpret_cast<uint64_t>(&probeFileId),
+                                    work + 0x198);
                             std::fprintf(stderr,
                                          "fl: [archive-ops] MOVIE-SUBMIT req=0x%llx "
                                          "work=0x%llx flags[+0x13d]=0x%x sub=0x%llx "
+                                         "sizeViaSub=%lld sizeViaId=%lld fileId=0x%llx "
+                                         "path='%s' resolveRet=%lld probeFileId=0x%llx "
                                          "-> FUN_002f4e40\n",
                                          static_cast<unsigned long long>(req),
                                          static_cast<unsigned long long>(work), f13d,
-                                         static_cast<unsigned long long>(sub));
+                                         static_cast<unsigned long long>(sub),
+                                         static_cast<long long>(sizeViaSub),
+                                         static_cast<long long>(sizeViaId),
+                                         static_cast<unsigned long long>(fileId), path,
+                                         resolveRet,
+                                         static_cast<unsigned long long>(probeFileId));
                         }
                         // L83: the (B)-request's first-open (FUN_00201c50,
                         // the stage-0 branch of FUN_00219090) runs LATER on
