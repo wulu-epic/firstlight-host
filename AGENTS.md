@@ -10,7 +10,15 @@ GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
 Work in this order before touching anything:
 
 1. This file (standards, layout, commands).
-2. `project-skills/smart-debugging/SKILL.md` - the debugging methodology of
+2. `project-skills/ghidra-mcp-reversing/SKILL.md` - the reverse-engineering
+   methodology of record (see "Reverse Engineering" below). Read it BEFORE
+   any work that touches a closed-source binary: decompilation, patch
+   analysis, call-graph mapping, wire-protocol or data-layout recovery, or
+   instrumenting/repairing an unknown executable. Like the debugging skill,
+   it pre-empts repeat-of-record failures (silent register-signature
+   misfiles, decompiler-trust traps, fabricated completions) that recent
+   sessions actually hit before it existed.
+3. `project-skills/smart-debugging/SKILL.md` - the debugging methodology of
    record (see "Debugging" below). Read it at EVERY wake-up, not only when
    a bug is already visible: the sessions where it was skipped are exactly
    the ones that flailed (repetive inspection, unvalidated evidence, and
@@ -20,11 +28,11 @@ Work in this order before touching anything:
    (cause / supporting / contradicting / test / expected / cost) and the
    §5 evidence ledger. If it does not, that is a process violation to
    fix before resuming - not optional formatting.
-3. `PROGRESS.md` - what is done, what is in flight, what is next.
-4. `docs/decisions.md` - every architectural decision and WHY (do not re-litigate).
-5. `docs/roadmap.md` - phase map and what each phase needs.
-6. `docs/plans/` - the current phase's task-level plan, if one is active.
-7. `git log --oneline -20` - the ground truth of what actually happened.
+4. `PROGRESS.md` - what is done, what is in flight, what is next.
+5. `docs/decisions.md` - every architectural decision and WHY (do not re-litigate).
+6. `docs/roadmap.md` - phase map and what each phase needs.
+7. `docs/plans/` - the current phase's task-level plan, if one is active.
+8. `git log --oneline -20` - the ground truth of what actually happened.
 
 At the end of every work session you MUST update `PROGRESS.md` (status table +
 "Recent log") and commit it alongside your work. An agent that wakes up after
@@ -142,6 +150,34 @@ in the same commit as the work that produced the finding, and note it in
 `PROGRESS.md`. If you are unsure whether something clears that bar, it does
 not. No speculative additions, no restatements, no style tweaks.
 
+## Reverse Engineering (MANDATORY methodology)
+
+Whenever work requires reading, decoding, or acting on a closed-source
+binary - this project's game `eboot.bin` and its bundled modules, or any
+other compiled artifact for comparison - you MUST read and follow
+`project-skills/ghidra-mcp-reversing/SKILL.md` before touching Ghidra, a
+byte scanner, or a live harness. It is the project's reverse-engineering
+methodology of record: the wire-truth ladder (live probe > byte-truth > raw
+instruction > decompiled C), the address-domain discipline (load bias,
+file-offset mapping, symbol aliasing, RIP-relative illusions), the
+recurring-gate taxonomy (dead-queue valves, ordering gates, wrong-class
+dispatch, unknown-signature landmines), and the honest-delivery doctrine
+(engine-native completion over fabricated data, per ADR-020).
+
+**Compliance enforcement (mirror of the debugging rule).** RE work that
+infers a function signature, a caller's register mapping, or a data layout
+from decompiled C alone - without an independent byte-truth or raw-
+instruction confirmation - is a process violation, the same class as the
+smart-debugging rule's unfilled §3 table. The skill's sections 1-5 exist
+because the sessions before it wrote them repeatedly hit silent breakage
+from trusting tier-C decompiler output as tier-S truth.
+
+**Self-improvement cycle.** The same bar as the debugging skill: a RE
+finding merges into the skill body only if it materially changed an outcome
+and is verifiable (cite the investigation, commit, or run log). The skill's
+"Revision log" is updated in the same commit that produced the finding, and
+noted in `PROGRESS.md`. No speculative additions.
+
 ## Layout
 
 ```
@@ -154,7 +190,7 @@ src/gnm/       GNM->Vulkan (phase 3)          src/shaders/ GCN->SPIR-V (phase 3)
 src/game/      engine quirks (phase 4-5)      tools/       flinspect, flpkg, flboot
 tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
 docs/          architecture, decisions, roadmap, formats, testing, plans, specs
-project-skills/ smart-debugging methodology (see "Debugging" above)
+project-skills/ smart-debugging + ghidra-mcp-reversing methodology (see above)
 dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
 ```
 
