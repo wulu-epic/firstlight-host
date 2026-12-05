@@ -394,6 +394,52 @@ void DeliverPendingOps(uint64_t loadBias) {
         uint32_t movCnt = 0;
         ReadU32(0x1f60d10ull + 0x98 + loadBias, &movCnt);
         if (movCnt > 0 && fl::host::EnsureThreadPointer()) {
+            // L80: the request's own submit flow = FUN_002f4e40(req) (the
+            // request module's 1-arg stage flow, body-decoded: builds the
+            // (B)-read from the 0x1112190 pool over the request's own path
+            // at req+0x48+2 and fills the work slot req+0x70). Called ONCE
+            // (only while the work unit is still unsubmitted: stage == 0).
+            uint64_t items = 0;
+            if (ReadU64(0x1f60d10ull + 0x90 + loadBias, &items) && items > 0x10000ull) {
+                uint64_t req = 0;
+                if (ReadU64(items, &req) && req > 0x10000ull) {
+                    uint64_t work = 0;
+                    uint32_t rstate = 0, stage = 0;
+                    ReadU32(req + 0x38, &rstate);
+                    if (ReadU64(req + 0x70, &work) && work > 0x10000ull)
+                        ReadU32(work + 0x10c, &stage);
+                    if (rstate == 0 && work > 0x10000ull && stage == 0) {
+                        // L81: FUN_00215f50 early-exits while the (B)-channel
+                        // (&DAT_011120d0) is disabled (its +1 byte). Its own
+                        // init FUN_002158c0(channel) sets that byte and builds
+                        // the 24-slot request pool (byte-truth: the only
+                        // +1-byte writer in the module, guest 0x2158e2).
+                        static bool inited = false;
+                        if (!inited) {
+                            inited = true;
+                            using ChanInitFn = void (FL_SYSV_ABI*)(uint64_t);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] B-CHANNEL-INIT "
+                                         "chan=0x11120d0 -> FUN_002158c0\n");
+                            reinterpret_cast<ChanInitFn>(0x2158c0ull + loadBias)(
+                                0x11120d0ull + loadBias);
+                        }
+                        using FlowFn = void (FL_SYSV_ABI*)(uint64_t);
+                        static int flowLogs = 0;
+                        if (flowLogs < 8) {
+                            ++flowLogs;
+                            uint32_t f13d = 0xdead;
+                            ReadU32(work + 0x13d, &f13d);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] MOVIE-SUBMIT req=0x%llx "
+                                         "work=0x%llx flags[+0x13d]=0x%x -> FUN_002f4e40\n",
+                                         static_cast<unsigned long long>(req),
+                                         static_cast<unsigned long long>(work), f13d);
+                        }
+                        reinterpret_cast<FlowFn>(0x2f4e40ull + loadBias)(req);
+                    }
+                }
+            }
             using PumpFn = void (FL_SYSV_ABI*)(uint64_t);
             const uint64_t pumpHost = 0x2f97b0ull + loadBias;
             const uint64_t registryHost = 0x1f60d10ull + loadBias;
