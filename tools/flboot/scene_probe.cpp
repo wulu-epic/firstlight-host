@@ -163,6 +163,32 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                         ReadU32(reqW18 + 0x80, &v32); qNodeSt = v32;
                         ReadU32(reqW18 + 0xf0, &v32); qNodeFlg = v32;
                         ReadU32(reqW18 + 0x10, &v32); qNodeRef = v32;
+                        // L95: SET the node's ready-flag (+0xf0 |= 2) - the
+                        // exact gate FUN_00202340 checks before running real
+                        // delivery work (gn47 decompile: needs flag&2 != 0
+                        // AND node+0x18 == 0 to reach FUN_002000f0, the real
+                        // byte-delivery entry -> FUN_00202a00 -> FUN_00202250
+                        // completion-callback dispatch). Honest: this is the
+                        // engine's OWN "mark ready" signal bit, NOT a fake
+                        // completion - the actual delivery work is still run
+                        // entirely by engine-native code below it.
+                        static bool s_gatedReady = false;
+                        if (!s_gatedReady && qNodeSt == 0) {
+                            s_gatedReady = true;
+                            uint32_t flgReadback = 0;
+                            ReadU32(reqW18 + 0xf0, &flgReadback);
+                            *reinterpret_cast<volatile uint32_t*>(reqW18 + 0xf0) =
+                                flgReadback | 2u;
+                            ReadU32(reqW18 + 0xf0, &flgReadback);
+                            uint64_t gate18 = 0;
+                            ReadU64(reqW18 + 0x18, &gate18);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] NODE-READY-FLAG "
+                                         "node=0x%llx +0xf0 now=0x%x "
+                                         "+0x18=0x%llx (gate wants 0)\n",
+                                         (unsigned long long)reqW18, flgReadback,
+                                         (unsigned long long)gate18);
+                        }
                     }
                 }
             }
