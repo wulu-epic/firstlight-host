@@ -505,6 +505,126 @@ void DeliverPendingOps(uint64_t loadBias) {
                                     0x7f9e270ull + loadBias,
                                     reinterpret_cast<uint64_t>(&probeFileId),
                                     work + 0x198);
+                            // L92: measure the registry's own hash-key and
+                            // bucket layout (all decoded in gn30: byte-truth
+                            // contract = FUN_0049c430 CONSTRUCTS the key via
+                            // FUN_006cfe80(prefix-stripped-path), bucket-index =
+                            // ((hash>>32)^hash)%0x827, head-pointer at
+                            // &DAT_07f9e270+0xa0+idx*8, next-chain via node+0x18,
+                            // file-size-handle via node+0x20 chain). Measure
+                            // every field needed to construct a legitimate
+                            // matching INSERT next (still measurement-only,
+                            // no mutation yet - discipline).
+                            uint32_t prefixLen = 0;
+                            char prefixBuf[16] = {0};
+                            uint64_t dw64 = 0;
+                            ReadU32(0x7f9e270ull + 0x18 + loadBias, &prefixLen);
+                            for (int ppi = 0; ppi < 8; ppi += 8) {
+                                if (ReadU64(0x7f9e270ull + 0x1c + ppi + loadBias, &dw64))
+                                    std::memcpy(prefixBuf + ppi, &dw64, 8);
+                            }
+                            prefixBuf[15] = 0;
+                            const char* strippedPath = path;
+                            if (prefixLen > 0 && prefixLen < 32 &&
+                                std::strncmp(path, prefixBuf, prefixLen) == 0) {
+                                strippedPath = path + prefixLen;
+                            }
+                            using HashFn = unsigned long long (FL_SYSV_ABI*)(uint64_t);
+                            unsigned long long hashKey =
+                                reinterpret_cast<HashFn>(0x6cfe80ull + loadBias)(
+                                    reinterpret_cast<uint64_t>(strippedPath));
+                            unsigned long long bucketIdx =
+                                ((hashKey >> 32) ^ (hashKey & 0xffffffffull)) % 0x827ull;
+                            uint64_t bucketHead = 0;
+                            ReadU64(0x7f9e270ull + 0xa0 + bucketIdx * 8 + loadBias, &bucketHead);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] REGISTRY-MAP prefixLen=%u "
+                                         "prefix='%s' stripped='%s' hashKey=0x%llx "
+                                         "bucketIdx=%llu bucketHead=0x%llx",
+                                         prefixLen, prefixBuf, strippedPath, hashKey,
+                                         static_cast<unsigned long long>(bucketIdx),
+                                         static_cast<unsigned long long>(bucketHead));
+                            // L92: walk the bucket's node chain (per gn30's
+                            // contract: node+0x18 = next-in-bucket, +0x28 =
+                            // hash-key, +0x20 = handle-chain-head) and log each
+                            // node's hash-key so we can tell if ours
+                            // (hashKey above) is already present = the registry
+                            // would then resolve correctly and the whole
+                            // miss-lookup theory collapses / or is confirmed.
+                            {
+                                uint64_t nd = bucketHead;
+                                int hops = 0;
+                                while (nd > 0x10000ull && hops < 8) {
+                                    uint64_t nk = 0, nNext = 0, nHandleChain = 0;
+                                    ReadU64(nd + 0x28, &nk);
+                                    ReadU64(nd + 0x18, &nNext);
+                                    ReadU64(nd + 0x20, &nHandleChain);
+                                    std::fprintf(stderr,
+                                                 " node[%d]=0x%llx hash=0x%llx "
+                                                 "next=0x%llx handleChain=0x%llx%s",
+                                                 hops,
+                                                 static_cast<unsigned long long>(nd),
+                                                 static_cast<unsigned long long>(nk),
+                                                 static_cast<unsigned long long>(nNext),
+                                                 static_cast<unsigned long long>(nHandleChain),
+                                                 nk == hashKey ? " <== MATCH" : "");
+                                    nd = nNext;
+                                    ++hops;
+                                }
+                                std::fprintf(stderr, "\n");
+                            }
+                            // L92: construct + chain a legitimate file-record
+                            // node into bucket[158] using gn30/gn28's EXACT
+                            // field contract (node+0x18=next-in-bucket,
+                            // +0x28=hash-key, +0x20=handle-chain-head; the
+                            // handle-object's +0x70 = real file-size per gn28).
+                            // Honest: registered record carries the REAL
+                            // on-disk byte size - exactly what the engine's own
+                            // file-index scan would have recorded had it run.
+                            static bool s_recInited = false;
+                            static uint64_t s_recNode[6] = {0, 0, 0, 0, 0, 0};
+                            static uint64_t s_recHandle[16] = {0};
+                            if (!s_recInited) {
+                                s_recInited = true;
+                                // real file size via our own Fios2Mount service
+                                // (stripping the '/app0/' guest-mount prefix per
+                                // Fios2Mount's '/'-relative contract).
+                                std::string relPath2(path +
+                                    (std::strncmp(path, "/app0/", 6) == 0 ? 6 : 0));
+                                std::string errTmp, hostTmp;
+                                uint64_t realSize2 = 0;
+                                fl::hle::Fios2GetMount().Stat(relPath2, &realSize2, &errTmp);
+                                fl::hle::Fios2GetMount().Resolve(relPath2, &hostTmp, &errTmp);
+                                if (realSize2 == 0) {
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] GAP(reg-insert) "
+                                                 "path='%s' %s\n", relPath2.c_str(),
+                                                 errTmp.c_str());
+                                } else {
+                                s_recNode[3] = bucketHead;                       // +0x18 = old bucket-head (chain to it)
+                                s_recNode[4] =
+                                    reinterpret_cast<uint64_t>(&s_recHandle[0]);  // +0x20 = handle-chain head
+                                s_recNode[5] = hashKey;                          // +0x28 = hash-key (matches FUN_006cfe80-derived key)
+                                s_recHandle[14] = realSize2;                     // +0x70 = the REAL file size
+                                uint64_t oldHead = 0;
+                                ReadU64(0x7f9e270ull + 0xa0 + bucketIdx * 8 + loadBias, &oldHead);
+                                s_recNode[3] = oldHead;  // re-check in case chain changed since the earlier walk
+                                *reinterpret_cast<volatile uint64_t*>(
+                                    0x7f9e270ull + 0xa0 + bucketIdx * 8 + loadBias) =
+                                    reinterpret_cast<uint64_t>(&s_recNode[0]);
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops] REGISTRY-INSERT node=0x%llx "
+                                             "hash=0x%llx handle=0x%llx fileSize=%llu "
+                                             "bucketIdx=%llu chained-from=0x%llx\n",
+                                             static_cast<unsigned long long>(
+                                                 reinterpret_cast<uint64_t>(&s_recNode[0])),
+                                             static_cast<unsigned long long>(s_recNode[5]),
+                                             static_cast<unsigned long long>(s_recNode[4]),
+                                             static_cast<unsigned long long>(s_recHandle[14]),
+                                             static_cast<unsigned long long>(bucketIdx),
+                                             static_cast<unsigned long long>(oldHead));
+                                }
+                            }
                             std::fprintf(stderr,
                                          "fl: [archive-ops] MOVIE-SUBMIT req=0x%llx "
                                          "work=0x%llx flags[+0x13d]=0x%x sub=0x%llx "
