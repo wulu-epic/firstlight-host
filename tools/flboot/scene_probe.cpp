@@ -41,6 +41,7 @@ uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
 uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
 int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
+uint64_t g_lastQs[2] = {~0ull, ~0ull};  // L91: (B)-session's own queue-head
 int g_changeLines = 0;
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
 
@@ -186,6 +187,17 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 }
             }
         }
+        // L91: (B)-session (0xfae158)'s OWN queue-head region per L63's decoder
+        // contract ("queues into session+0x150+bucket*0x10+index*200"): sample
+        // the bucket-head bytes after the FUN_002013f0 enqueue fires - a cheap
+        // live measurement of whether that queue is gaining MEMORY entries
+        // (vs. staying empty/zeroed in this runtime).
+        uint64_t qs[2] = {~0ull, ~0ull};
+        {
+            uint64_t w64 = 0;
+            if (ReadU64(0xfae2a8ull + g_probeBias, &w64)) qs[0] = w64;
+            if (ReadU64(0xfae2b0ull + g_probeBias, &w64)) qs[1] = w64;
+        }
         const bool changed = (loaderState != g_lastLoader || splashState != g_lastSplash ||
                               subState != g_lastSub || item74 != g_lastItem74 ||
                               feNameId != g_lastFeNameId || movCnt != g_lastMovCnt ||
@@ -197,7 +209,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                               reqW18 != g_lastReqW18 ||
                               st54[0] != g_lastSt54[0] || st54[1] != g_lastSt54[1] ||
                               st54[2] != g_lastSt54[2] || st58[0] != g_lastSt58[0] ||
-                              st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2]);
+                              st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2] ||
+                              qs[0] != g_lastQs[0] || qs[1] != g_lastQs[1]);
         if (isTick && !full) {
             if (changed && g_changeLines < 60) {
                 ++g_changeLines;
@@ -210,10 +223,11 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
                 g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
                 for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
+                g_lastQs[0] = qs[0]; g_lastQs[1] = qs[1];
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
                              "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx ch0(0x%x,0x%x) "
-                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x)\n",
+                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
                              (unsigned long long)splashState,
@@ -230,7 +244,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)reqWf8, (unsigned long long)reqW18,
                              (unsigned)st54[0], (unsigned)st58[0],
                              (unsigned)st54[1], (unsigned)st58[1],
-                             (unsigned)st54[2], (unsigned)st58[2]);
+                             (unsigned)st54[2], (unsigned)st58[2],
+                             (unsigned long long)qs[0], (unsigned long long)qs[1]);
             }
             std::fflush(stderr);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -244,6 +259,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
         g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
         for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
+        g_lastQs[0] = qs[0]; g_lastQs[1] = qs[1];
         std::fprintf(stderr,
                      "fl: [probe %s] HIT host=0x%llx guest=0x%llx obj=0x%llx "
                      "rsi=0x%llx rdx=0x%llx rcx=0x%llx rsp=0x%llx\n",
