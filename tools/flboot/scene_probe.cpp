@@ -125,6 +125,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         uint64_t reqState = ~0ull, reqErr = ~0ull;
         uint64_t reqWork = ~0ull, reqW108 = ~0ull, reqW10c = ~0ull, reqWe0 = ~0ull;
         uint64_t reqW80 = ~0ull, reqW88 = ~0ull, reqWf8 = ~0ull, reqW18 = ~0ull;
+        uint64_t qNodeSt = 0, qNodeFlg = 0, qNodeRef = 0;
         uint64_t st54[3] = {~0ull, ~0ull, ~0ull}, st58[3] = {~0ull, ~0ull, ~0ull};
         ReadU32(0x806db90ull + 0x114 + g_probeBias, &v32);
         loaderState = v32;
@@ -153,6 +154,16 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                     if (ReadU64(work + 0x88, &w64)) reqW88 = w64;
                     if (ReadU64(work + 0xf8, &w64)) reqWf8 = w64;
                     if (ReadU64(work + 0x18, &w64)) reqW18 = w64;
+                    // L94: inspect the file-read-queue NODE object's own state
+                    // fields (per FUN_00201a10's real decompile (gn46):
+                    // node+0x80 = dispatch state, +0xf0 = gate flag, +0x10 =
+                    // refcount) = where exactly is the delivery state machine
+                    // stuck now that the queue is genuinely non-empty?
+                    if (reqW18 > 0x10000ull) {
+                        ReadU32(reqW18 + 0x80, &v32); qNodeSt = v32;
+                        ReadU32(reqW18 + 0xf0, &v32); qNodeFlg = v32;
+                        ReadU32(reqW18 + 0x10, &v32); qNodeRef = v32;
+                    }
                 }
             }
         }
@@ -227,7 +238,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
                              "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx ch0(0x%x,0x%x) "
-                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx)\n",
+                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx) qnode(st=0x%llx flg=0x%llx ref=%llu)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
                              (unsigned long long)splashState,
@@ -245,7 +256,9 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned)st54[0], (unsigned)st58[0],
                              (unsigned)st54[1], (unsigned)st58[1],
                              (unsigned)st54[2], (unsigned)st58[2],
-                             (unsigned long long)qs[0], (unsigned long long)qs[1]);
+                             (unsigned long long)qs[0], (unsigned long long)qs[1],
+                             (unsigned long long)qNodeSt, (unsigned long long)qNodeFlg,
+                             (unsigned long long)qNodeRef);
             }
             std::fflush(stderr);
             return EXCEPTION_CONTINUE_EXECUTION;
