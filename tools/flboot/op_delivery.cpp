@@ -409,6 +409,42 @@ void DeliverPendingOps(uint64_t loadBias) {
                     if (ReadU64(req + 0x70, &work) && work > 0x10000ull)
                         ReadU32(work + 0x10c, &stage);
                     if (rstate == 0 && work > 0x10000ull && stage == 0) {
+                        // L90: the file-registry (&DAT_07f9e270) has its OWN
+                        // one-time boot-seed call (FUN_0049c170, named for
+                        // direct calls inside FUN_0030cc00's body per gn34)
+                        // that stamp-establishes its state - worth driving
+                        // NAtively once up front (same pattern as L81's
+                        // B-CHANNEL-INIT FUN_002158c0) in case it lazily
+                        // indexes real-world file records / resets the
+                        // path-prefix field (+0x18/+0x1c) that FUN_0049c430's
+                        // hash-matcher depends on - a one-shot experiment,
+                        // this is the registry's own init entry per gn33's
+                        // boot-sequence decode (FUN_0030cc00's body).
+                        static bool regInited = false;
+                        if (!regInited) {
+                            regInited = true;
+                            using RegistrySeedFn = void (FL_SYSV_ABI*)(uint64_t);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] REGISTRY-SEED "
+                                         "reg=0x7f9e270 -> FUN_0049c170\n");
+                            reinterpret_cast<RegistrySeedFn>(0x49c170ull + loadBias)(
+                                0x7f9e270ull + loadBias);
+                            // re-probe FUN_0049c430 right after seeding to see
+                            // if the registry now resolves this path natively
+                            // (would mean no field-stitch workaround needed).
+                            using ResolveFn = long long (FL_SYSV_ABI*)(
+                                uint64_t, uint64_t, uint64_t);
+                            uint64_t reprobeFileId = 0;
+                            long long reprobeRet = reinterpret_cast<ResolveFn>(
+                                0x49c430ull + loadBias)(0x7f9e270ull + loadBias,
+                                                       reinterpret_cast<uint64_t>(&reprobeFileId),
+                                                       work + 0x198);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] REGISTRY-SEED post-probe "
+                                         "resolveRet=0x%llx fileId=0x%llx\n",
+                                         static_cast<unsigned long long>(reprobeRet),
+                                         static_cast<unsigned long long>(reprobeFileId));
+                        }
                         // L81: FUN_00215f50 early-exits while the (B)-channel
                         // (&DAT_011120d0) is disabled (its +1 byte). Its own
                         // init FUN_002158c0(channel) sets that byte and builds
