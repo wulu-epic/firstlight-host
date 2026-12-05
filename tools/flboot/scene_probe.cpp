@@ -40,6 +40,7 @@ uint64_t g_lastReqWork = ~0ull, g_lastReqW108 = ~0ull, g_lastReqW10c = ~0ull;
 uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
 uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
 int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
+int g_nodeFlagSets = 0;        // L96: count of self-applied node-ready-flag sets
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 uint64_t g_lastQs[2] = {~0ull, ~0ull};  // L91: (B)-session's own queue-head
 int g_changeLines = 0;
@@ -163,31 +164,35 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                         ReadU32(reqW18 + 0x80, &v32); qNodeSt = v32;
                         ReadU32(reqW18 + 0xf0, &v32); qNodeFlg = v32;
                         ReadU32(reqW18 + 0x10, &v32); qNodeRef = v32;
-                        // L95: SET the node's ready-flag (+0xf0 |= 2) - the
-                        // exact gate FUN_00202340 checks before running real
-                        // delivery work (gn47 decompile: needs flag&2 != 0
-                        // AND node+0x18 == 0 to reach FUN_002000f0, the real
-                        // byte-delivery entry -> FUN_00202a00 -> FUN_00202250
-                        // completion-callback dispatch). Honest: this is the
-                        // engine's OWN "mark ready" signal bit, NOT a fake
-                        // completion - the actual delivery work is still run
-                        // entirely by engine-native code below it.
-                        static bool s_gatedReady = false;
-                        if (!s_gatedReady && qNodeSt == 0) {
-                            s_gatedReady = true;
+                        // L95/L96: continuously hold the node's ready-flag
+                        // (+0xf0 |= 2) every tick while state==0 (not just
+                        // once) = test the downstream hypothesis directly:
+                        // if FUN_00202340's gate is held open, does the real
+                        // delivery FUN_002000f0 actually proceed end-to-end
+                        // (state 0->6->7, FUN_00202250 fires the completion
+                        // callback)? If yes = no need to understand the flag's
+                        // reset-writer lifecycle = if no = confirms a second
+                        // independent blocker. Honest: this is only
+                        // maintaining the engine's own "mark ready" signal
+                        // bit = the real delivery work is still 100% engine-
+                        // native = not fabricating completion.
+                        if (qNodeSt == 0) {
                             uint32_t flgReadback = 0;
                             ReadU32(reqW18 + 0xf0, &flgReadback);
-                            *reinterpret_cast<volatile uint32_t*>(reqW18 + 0xf0) =
-                                flgReadback | 2u;
-                            ReadU32(reqW18 + 0xf0, &flgReadback);
-                            uint64_t gate18 = 0;
-                            ReadU64(reqW18 + 0x18, &gate18);
-                            std::fprintf(stderr,
-                                         "fl: [archive-ops] NODE-READY-FLAG "
-                                         "node=0x%llx +0xf0 now=0x%x "
-                                         "+0x18=0x%llx (gate wants 0)\n",
-                                         (unsigned long long)reqW18, flgReadback,
-                                         (unsigned long long)gate18);
+                            if ((flgReadback & 2u) == 0) {
+                                *reinterpret_cast<volatile uint32_t*>(reqW18 + 0xf0) =
+                                    flgReadback | 2u;
+                                ReadU32(reqW18 + 0xf0, &flgReadback);
+                                ++g_nodeFlagSets;
+                                if (g_nodeFlagSets <= 6) {
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] "
+                                                 "NODE-READY-FLAG-REAPPLIED "
+                                                 "node=0x%llx count=%d now=0x%x\n",
+                                                 (unsigned long long)reqW18,
+                                                 g_nodeFlagSets, flgReadback);
+                                }
+                            }
                         }
                     }
                 }
