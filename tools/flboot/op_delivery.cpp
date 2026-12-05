@@ -623,6 +623,46 @@ void DeliverPendingOps(uint64_t loadBias) {
                                              static_cast<unsigned long long>(s_recHandle[14]),
                                              static_cast<unsigned long long>(bucketIdx),
                                              static_cast<unsigned long long>(oldHead));
+                                // L92 self-check: walk the chain the exact way
+                                // FUN_0049c430's cpu does it (byte-truth decoded:
+                                // mov rbx,[r12+rax*8+0xa0]; test rbx,rbx;
+                                // cmp [rbx+0x28],r14; mov rbx,[rbx+0x18]) so we
+                                // see literally the values the engine will see,
+                                // no interpretation layer of our own.
+                                {
+                                    uint64_t hd = 0;
+                                    ReadU64(0x7f9e270ull + 0xa0 + bucketIdx * 8 +
+                                            loadBias, &hd);
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] REGISTRY-VERIFY "
+                                                 "retry-head=0x%llx node0+0x28=0x%llx "
+                                                 "expected-hash=0x%llx node0+0x18=0x%llx "
+                                                 "node0+0x20=0x%llx match=%s\n",
+                                                 static_cast<unsigned long long>(hd),
+                                                 hd > 0x10000ull ? static_cast<unsigned long long>(s_recNode[5]) : 0ull,
+                                                 static_cast<unsigned long long>(hashKey),
+                                                 static_cast<unsigned long long>(s_recNode[3]),
+                                                 static_cast<unsigned long long>(s_recNode[4]),
+                                                 s_recNode[5] == hashKey ? "YES" : "NO");
+                                }
+                                // post-insert re-resolve: does FUN_0049c430
+                                // now find the node = definitively settle whether
+                                // the construction works (this probe runs strictly
+                                // AFTER the volatile store above, so no
+                                // ordering-artifact ambiguity).
+                                {
+                                    uint64_t ppFileId2 = 0;
+                                    long long ppRet2 = reinterpret_cast<ResolveFn>(
+                                        0x49c430ull + loadBias)(
+                                        0x7f9e270ull + loadBias,
+                                        reinterpret_cast<uint64_t>(&ppFileId2),
+                                        work + 0x198);
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] REGISTRY-POSTPROBE "
+                                                 "resolveRet=0x%llx fileId=0x%llx\n",
+                                                 static_cast<unsigned long long>(ppRet2),
+                                                 static_cast<unsigned long long>(ppFileId2));
+                                }
                                 }
                             }
                             std::fprintf(stderr,
