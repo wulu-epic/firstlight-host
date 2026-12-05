@@ -430,11 +430,54 @@ void DeliverPendingOps(uint64_t loadBias) {
                             ++flowLogs;
                             uint32_t f13d = 0xdead;
                             ReadU32(work + 0x13d, &f13d);
+                            uint64_t sub = 0;
+                            ReadU64(work + 0x28, &sub);
                             std::fprintf(stderr,
                                          "fl: [archive-ops] MOVIE-SUBMIT req=0x%llx "
-                                         "work=0x%llx flags[+0x13d]=0x%x -> FUN_002f4e40\n",
+                                         "work=0x%llx flags[+0x13d]=0x%x sub=0x%llx "
+                                         "-> FUN_002f4e40\n",
                                          static_cast<unsigned long long>(req),
-                                         static_cast<unsigned long long>(work), f13d);
+                                         static_cast<unsigned long long>(work), f13d,
+                                         static_cast<unsigned long long>(sub));
+                        }
+                        // L83: the (B)-request's first-open (FUN_00201c50,
+                        // the stage-0 branch of FUN_00219090) runs LATER on
+                        // the (B)-api async side whose completion flips
+                        // +0x13d bit0 (the 8 or-byte sites, all callbacks).
+                        // That async side is the same dead layer the L63
+                        // primitive already solves: mark the sub-descriptor
+                        // delivered via the engine's own phase machine.
+                        {
+                            uint64_t sub2 = 0;
+                            if (ReadU64(work + 0x28, &sub2) && sub2 > 0x10000ull) {
+                                using MarkFn = unsigned long long (FL_SYSV_ABI*)(
+                                    uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+                                struct KickCtx3 { uint64_t futexObj; uint8_t flag; };
+                                KickCtx3 ctx3{};
+                                ctx3.futexObj = 0xfae148ull + 0x1000ull;
+                                ctx3.flag = 1;
+                                static int markLogs = 0;
+                                if (markLogs < 8) {
+                                    ++markLogs;
+                                    uint64_t tag = 0, cb = 0, res = 0, ph = 0;
+                                    ReadU64(sub2, &tag);
+                                    ReadU64(sub2 + 0x50, &cb);
+                                    ReadU64(sub2 + 0x7c, &res);
+                                    ReadU64(sub2 + 0x80, &ph);
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops] MOVIE-DELIVER sub=0x%llx "
+                                                 "tag=0x%llx cb=0x%llx res=0x%llx phase=0x%llx "
+                                                 "-> FUN_00201810(7)\n",
+                                                 static_cast<unsigned long long>(sub2),
+                                                 static_cast<unsigned long long>(tag),
+                                                 static_cast<unsigned long long>(cb),
+                                                 static_cast<unsigned long long>(res),
+                                                 static_cast<unsigned long long>(ph));
+                                }
+                                reinterpret_cast<MarkFn>(0x201810ull + loadBias)(
+                                    0xfae158ull + loadBias, sub2, 0, 7,
+                                    reinterpret_cast<uint64_t>(&ctx3));
+                            }
                         }
                         reinterpret_cast<FlowFn>(0x2f4e40ull + loadBias)(req);
                     }
