@@ -18,6 +18,7 @@
 #include "host/tp.h"
 #include "hle/archive_ops.h"
 #include "hle/fios2_core.h"
+#include "hle/libc_all.h"
 #include "hle/fios2_mount.h"
 #include "op_delivery.h"
 
@@ -681,12 +682,180 @@ void DeliverPendingOps(uint64_t loadBias) {
                                 // Size source = our Fios2Mount::Stat (real
                                 // on-disk bytes), matching the L92-L93
                                 // registry-insert's fileSize field.
+                                // L121: walk the registry's real buckets
+                                // and dump an ENGINE-CREATED node's shape
+                                // (the .bsf insert must mirror it: the
+                                // create-path memcpy reads src =
+                                // *(*(node+0x38)+0x20)+0x38 + node+0x78).
+                                {
+                                    int dumped = 0;
+                                    for (uint32_t bi = 0;
+                                         bi < 0x827 && dumped < 2; ++bi) {
+                                        uint64_t nd = 0;
+                                        ReadU64(0x7f9e270ull + 0xa0 +
+                                                    bi * 8 + loadBias,
+                                                &nd);
+                                        if (nd <= 0x10000ull) continue;
+                                        // skip OUR inserted node (hash match)
+                                        uint64_t hv = 0;
+                                        ReadU64(nd + 0x28, &hv);
+                                        if (hv == hashKey) continue;
+                                        ++dumped;
+                                        std::fprintf(stderr,
+                                                     "fl: [archive-ops] "
+                                                     "GOODNODE b=%u n=0x%llx\n",
+                                                     bi,
+                                                     (unsigned long long)nd);
+                                        const int offs[] = {0x18, 0x20, 0x28,
+                                                            0x30, 0x38, 0x40,
+                                                            0x78, 0x88};
+                                        for (int oi = 0; oi < 8; ++oi) {
+                                            uint64_t ov = 0;
+                                            ReadU64(nd + offs[oi], &ov);
+                                            std::fprintf(stderr,
+                                                         "fl: [archive-ops] "
+                                                         "GOODNODE +%02x = "
+                                                         "0x%llx\n", offs[oi],
+                                                         (unsigned long long)
+                                                             ov);
+                                        }
+                                        uint64_t recObj = 0;
+                                        ReadU64(nd + 0x38, &recObj);
+                                        if (recObj > 0x10000ull) {
+                                            uint64_t mapObj = 0;
+                                            ReadU64(recObj + 0x20, &mapObj);
+                                            std::fprintf(stderr,
+                                                         "fl: [archive-ops] "
+                                                         "GOODNODE rec=0x%llx "
+                                                         "map=0x%llx\n",
+                                                         (unsigned long long)
+                                                             recObj,
+                                                         (unsigned long long)
+                                                             mapObj);
+                                            if (mapObj > 0x10000ull) {
+                                                uint64_t data = 0;
+                                                ReadU64(mapObj + 0x38, &data);
+                                                std::fprintf(
+                                                    stderr,
+                                                    "fl: [archive-ops] "
+                                                    "GOODNODE map+38 = 0x%llx\n",
+                                                    (unsigned long long)
+                                                        data);
+                                            }
+                                        }
+                                    }
+                                }
+                                // L122: BUILD THE MOVIE FILE'S CONTENT
+                                // CHAIN in guest memory so the engine's
+                                // create-path memcpy has a real source:
+                                //   node+0x38 -> record object
+                                //   record+0x20 -> mapping object
+                                //   mapping+0x38 -> the raw .bsf bytes
+                                //   mapping+0x40 -> the size
+                                // The buffer = allocated through the game's
+                                // own heap (sceLibcMspaceMemalign, default
+                                // mspace = 0) and filled from the dump's
+                                // real file. No fabricated data.
+                                if (ppRet2 == 0 && ppFileId2 > 0x10000ull) {
+                                    static constexpr size_t kBsfSize =
+                                        22638636ull;
+                                    // direct host call: MsMemalign = our
+                                    // sceLibcMspaceMemalign HLE; the returned
+                                    // guest pointer = host-addressable (the
+                                    // flat guest map).
+                                    void* dataBuf =
+                                        fl::hle::MsMemalignExport(nullptr, 0x1000,
+                                                            kBsfSize);
+                                    // find the .bsf on the game roots (cwd =
+                                    // the repo root when flboot runs)
+                                    const char* roots[] = {
+                                        "dump/extracted/update/art/movies/"
+                                        "cutscene/splash_america.bsf",
+                                        "dump/extracted/base/art/movies/"
+                                        "cutscene/splash_america.bsf"};
+                                    bool loaded = false;
+                                    for (const char* root : roots) {
+                                        std::ifstream f(root, std::ios::binary);
+                                        if (!f) continue;
+                                        f.read(static_cast<char*>(dataBuf),
+                                               static_cast<std::streamsize>(
+                                                   kBsfSize));
+                                        loaded = static_cast<size_t>(
+                                                     f.gcount()) == kBsfSize;
+                                        std::fprintf(
+                                            stderr,
+                                            "fl: [archive-ops] BSF-LOAD "
+                                            "root=%s loaded=%d\n", root,
+                                            loaded ? 1 : 0);
+                                        break;
+                                    }
+                                    if (loaded) {
+                                        void* mapObj =
+                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x100);
+                                        void* recObj =
+                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x80);
+                                        // zero both
+                                        std::memset(mapObj, 0, 0x100);
+                                        std::memset(recObj, 0, 0x80);
+                                        // mapping: +0x38 = the data base,
+                                        // +0x40 = the size
+                                        *reinterpret_cast<uint64_t*>(
+                                            reinterpret_cast<uintptr_t>(
+                                                mapObj) +
+                                            0x38) =
+                                            reinterpret_cast<uintptr_t>(
+                                                dataBuf);
+                                        *reinterpret_cast<uint64_t*>(
+                                            reinterpret_cast<uintptr_t>(
+                                                mapObj) +
+                                            0x40) = kBsfSize;
+                                        // record: +0x20 = the mapping object
+                                        *reinterpret_cast<uint64_t*>(
+                                            reinterpret_cast<uintptr_t>(
+                                                recObj) +
+                                            0x20) =
+                                            reinterpret_cast<uintptr_t>(
+                                                mapObj);
+                                        // wire OUR registry node: +0x38 =
+                                        // the record object, +0x78 = 0 (the
+                                        // in-file offset)
+                                        WriteU64(reinterpret_cast<uintptr_t>(
+                                                     s_recNode) +
+                                                     0x38,
+                                                 reinterpret_cast<uintptr_t>(
+                                                     recObj));
+                                        WriteU64(reinterpret_cast<uintptr_t>(
+                                                     s_recNode) +
+                                                     0x78, 0);
+                                        std::fprintf(
+                                            stderr,
+                                            "fl: [archive-ops] MOVIE-CHAIN "
+                                            "data=%p map=%p rec=%p wired "
+                                            "into node+0x38\n", dataBuf,
+                                            mapObj, recObj);
+                                    }
+                                }
                                 if (ppRet2 == 0 && ppFileId2 > 0x10000ull) {
                                     uint64_t frec = 0;
                                     ReadU64(ppFileId2 + 0x20, &frec);
                                     if (frec > 0x10000ull) {
                                         uint64_t oldSz = 0;
                                         ReadU64(frec + 0x30, &oldSz);
+                                        // L120: dump the record's first 0x50
+                                        // bytes to identify the CONTENT
+                                        // pointer field (the memcpy source
+                                        // the engine passes to its chunk
+                                        // copier - currently NULL).
+                                        for (int fo = 0; fo < 0x50; fo += 8) {
+                                            uint64_t fv = 0;
+                                            ReadU64(frec + fo, &fv);
+                                            std::fprintf(
+                                                stderr,
+                                                "fl: [archive-ops] REC "
+                                                "rec=0x%llx +%02x = 0x%llx\n",
+                                                (unsigned long long)frec, fo,
+                                                (unsigned long long)fv);
+                                        }
                                         if (WriteU64(frec + 0x30, 22638636ull)) {
                                             std::fprintf(
                                                 stderr,

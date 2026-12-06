@@ -1,5 +1,6 @@
 // libc string/memory surface (C99 signatures, direct host forwarding).
 // Portability: strcasecmp is POSIX-only (no MSVC) — local implementations.
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <cwchar>
@@ -22,7 +23,21 @@ int CaseCmp(const char* a, const char* b, size_t n) {
     return 0;
 }
 
-void* FL_SYSV_ABI LcMemcpy(void* d, const void* s, size_t n) { return memcpy(d, s, n); }
+void* FL_SYSV_ABI LcMemcpy(void* d, const void* s, size_t n) {
+    // L120: the movie read-path's chunk copies (1MB) crash on a NULL
+    // source - log every large memcpy with the guest return address to
+    // pinpoint the caller and the struct field it passes as src.
+    if (n >= 0x40000) {
+        static std::atomic<uint32_t> nBig{0};
+        if (nBig.fetch_add(1) < 16) {
+            std::fprintf(stderr,
+                         "fl: [memtrace] memcpy d=%p s=%p n=%#zx "
+                         "ret=%p\n",
+                         d, s, n, _ReturnAddress());
+        }
+    }
+    return memcpy(d, s, n);
+}
 void* FL_SYSV_ABI LcMemmove(void* d, const void* s, size_t n) { return memmove(d, s, n); }
 void* FL_SYSV_ABI LcMemset(void* d, int c, size_t n) { return memset(d, c, n); }
 int32_t FL_SYSV_ABI LcMemcmp(const void* a, const void* b, size_t n) {

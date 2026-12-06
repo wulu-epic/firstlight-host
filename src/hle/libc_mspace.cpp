@@ -8,6 +8,8 @@
 
 namespace fl::hle {
 namespace {
+// L122: the engine's most recently used mspace (for the boot probe).
+void* g_engineMspace = nullptr;
 
 
 // sceLibcMspaceCreate(name, base, size, opt) -> mspace handle.  (Call-site
@@ -32,6 +34,9 @@ int32_t FL_SYSV_ABI MsDestroy(void* mspace) {
 
 // sceLibcMspaceMemalign(mspace, alignment, size) — call-site verified.
 void* FL_SYSV_ABI MsMemalign(void* mspace, size_t alignment, size_t size) {
+    // L122: remember the engine's own mspace so the boot probe can
+    // allocate through the same heap (a null mspace = no default here).
+    if (mspace != nullptr) g_engineMspace = mspace;
     Mspace* m = LookupMspace(mspace);
     void* p = m == nullptr ? nullptr : m->Memalign(alignment, size);
     if (p == nullptr) {
@@ -79,6 +84,15 @@ size_t FL_SYSV_ABI MsMallocUsableSize(void* mspace, void* ptr) {
 }
 
 }  // namespace
+
+// L122: exported for the boot probe's guest-buffer allocation (the
+// anonymous-namespace MsMemalign is not linkable from tools/). A null
+// mspace uses the engine's own most-recent mspace.
+void* FL_SYSV_ABI MsMemalignExport(void* mspace, size_t alignment,
+                                   size_t size) {
+    if (mspace == nullptr) mspace = g_engineMspace;
+    return MsMemalign(mspace, alignment, size);
+}
 
 void InstallLibcMspace(nids::Registry* registry) {
     struct Entry {

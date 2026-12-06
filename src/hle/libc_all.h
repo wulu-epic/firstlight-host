@@ -8,6 +8,11 @@
 
 namespace fl::hle {
 
+// L122: exposed for the boot probe's guest-buffer allocation.
+void* FL_SYSV_ABI MsMemalign(void* mspace, size_t alignment, size_t size);
+void* FL_SYSV_ABI MsMemalignExport(void* mspace, size_t alignment,
+                                   size_t size);
+
 void InstallLibcString(fl::nids::Registry* reg);   // 19: mem*/str*/wcs*
 void InstallLibcStdio(fl::nids::Registry* reg);    // 22: FILE*/printf family
 void InstallLibcStdlib(fl::nids::Registry* reg);   // 13: alloc/exit/cxa/rand/sort
