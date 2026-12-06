@@ -649,15 +649,21 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
-1. Splash VISIBILITY check + Phase 3 proper: the engine now DECODES
-   the real splash (L142: 367 AU feeds, loader=4/splash=3) - first
-   verify the decoded frames reach the display path (the engine's GNM
-   texture draws -> the present seam). Then the real GNM 350
-   register-state blob + cmdproc behind the ADR-017 seam (replace the
-   PM4 NOP placeholder in libgnm_draw), GCN -> SPIR-V per the game's
-   shader set. This is what turns the clear/black engine frames into
-   rendered content.
-2. Track 2: **DONE (2026-12-06, L139-L142)** - the engine's own movie
+1. Phase 3 (rendered content) per the goal ladder in
+   docs/plans/2026-12-06-first-light-phase3-rendered-content.md.
+   G0 (the splash VISIBILITY audit) is DONE (2026-12-06, L144): the
+   verdict is NOT VISIBLE - the flip buffers are frozen zeros while the
+   engine decodes real 1080p frames and submits 665 real-shader frame
+   pipelines; the pixel writes are GPU commands the instant-GPU
+   executes as counter-bumps only. NEXT = G1: the PM4 command stream
+   decoded and recorded behind ICommandSink. Then G2 (Vulkan behind
+   the ADR-017 seam), G3 (the decoded surfaces as sampled images),
+   G4 (the movie shaders vs=0x16da9d200 / ps=0x16da92000 to SPIR-V),
+   G5 (THE GATE: the engine's own splash renders through its own
+   draws). The L144 AuInfo fix (size at +0x10, not the +0 tag) is
+   already in with a RED->GREEN test.
+2. Track 2: **DONE (2026-12-06, L139-L142 + the L144 AuInfo
+   correction)** - the engine's own movie
    chain runs end-to-end on real data: the movie request -> the
    content chain (node+0x38 = the raw bytes, L139) -> the read pump
    -> the NAL scanner -> the sub-queue -> the decode kicks ->
