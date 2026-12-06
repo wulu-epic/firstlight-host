@@ -165,8 +165,9 @@ dispatch, unknown-signature landmines), and the honest-delivery doctrine
 (engine-native completion over fabricated data, per ADR-020). For Ghidra
 access itself, the registered `ghidra` MCP server (registered in
 `~/.pi/agent/mcp.json`, headless over the FLPort project) is the preferred
-interactive path; see the skill's Section 3 for the verified tool surface
-and the fallback headless-script invocation.
+interactive path; see the skill's Section 3 for the verified tool surface,
+the FACT-only durable-rename discipline, and the fallback headless-script
+invocation.
 
 **Compliance enforcement.** Same consequence class as the debugging rule
 above: a RE conclusion that rests on decompiled C alone - a function

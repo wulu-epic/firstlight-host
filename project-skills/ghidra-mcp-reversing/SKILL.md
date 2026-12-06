@@ -122,6 +122,28 @@ same thing manually. The WiringDump script loop below stays the method
 of record for anything the MCP tool surface does not cover (custom
 probes, raw instruction dumps, bulk listing scripts).
 
+**Durable renames/comments: strict FACT-only bar (2026-12-06).**
+Renaming decoded anchor functions is encouraged - named functions make
+every future decompile self-documenting - under these rules:
+
+- **FACT-only.** Rename a function only when its identity is a FACT row
+  (or a FACT column within a row) in `PROGRESS.md`, never from an
+  un-filled hypothesis. A wrong name is worse than `FUN_<addr>` because
+  it sounds authoritative. The ledger stays the source of truth; the
+  Ghidra name is a convenience layer over it.
+- **Keep the address in the name** (`<SUBSYS>_<Role>_<guest-addr>`, e.g.
+  `GNM_FenceWait_002388c0`, `NAL_ReadPump_002ff9f0`) so ledger
+  cross-referencing stays trivial. Current anchors live in
+  `scripts/ghidra-rename-anchors.java` with their L-row citations.
+- **Persist via the one-shot headless script, not the MCP write tools.**
+  The MCP rename tools keep changes in memory only; save-on-exit fires
+  on graceful exit, which Windows shells cannot reliably deliver to the
+  uvx process (a hard kill silently loses every rename of the session).
+  Copy `scripts/ghidra-rename-anchors.java` into
+  `build-clang/ghidra_scripts/` and run it via the analyzeHeadless
+  invocation below - headless auto-saves the project on normal exit.
+  Every entry in the script must cite its L-row.
+
 Conventions that prevent recurring pain:
 
 - **One script, one question.** Each `WiringDump<N>.java` answers exactly one
@@ -301,6 +323,16 @@ that file, not a re-statement here.
   xref queries. Registered as a stdio server in `~/.pi/agent/mcp.json`,
   launcher at `scripts/ghidra-mcp-serve.sh`. WiringDump scripts remain
   the method of record for custom probes.
+- **2026-12-06 (FACT-only anchor renames).** Added the durable-rename
+  discipline (Section 3): FACT-only bar, address-suffixed names,
+  persistence via the one-shot headless script
+  (`scripts/ghidra-rename-anchors.java`) because MCP renames are
+  memory-only and a hard kill loses them. First anchor set applied and
+  verified across a server restart: GNM_FenceWait_002388c0,
+  GNM_Delay50us_0060bb40, GNM_FenceEmit_00709840, NAL_ReadPump_002ff9f0,
+  NAL_SlicingDriver_002ffc70, NAL_DecodeKick_002f6020,
+  NAL_RequestCtor_002fa260, NAL_MovieSubmit_002f4e40,
+  NAL_Scanner_002ff5c0 (L133/L131/L129/L102 citations in-script).
 - **2026-12-03 (slim-down).** Cut Section 7's write-loop restatement and
   Section 9's self-improvement body after explicit review flagged them as
   `smart-debugging` duplication that adds ceremony cost without RE-specific
