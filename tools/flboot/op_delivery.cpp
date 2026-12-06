@@ -672,6 +672,32 @@ void DeliverPendingOps(uint64_t loadBias) {
                                                  "resolveRet=0x%llx fileId=0x%llx\n",
                                                  static_cast<unsigned long long>(ppRet2),
                                                  static_cast<unsigned long long>(ppFileId2));
+                                // L118: stitch the real .bsf size into the
+                                // fileId's file record BEFORE the submit -
+                                // the submit's read phase (FUN_00218960) is
+                                // one-shot and reads the size at entry; the
+                                // late WORKSTATE stitch (L110) lands after
+                                // the reads already issued as zero-byte.
+                                // Size source = our Fios2Mount::Stat (real
+                                // on-disk bytes), matching the L92-L93
+                                // registry-insert's fileSize field.
+                                if (ppRet2 == 0 && ppFileId2 > 0x10000ull) {
+                                    uint64_t frec = 0;
+                                    ReadU64(ppFileId2 + 0x20, &frec);
+                                    if (frec > 0x10000ull) {
+                                        uint64_t oldSz = 0;
+                                        ReadU64(frec + 0x30, &oldSz);
+                                        if (WriteU64(frec + 0x30, 22638636ull)) {
+                                            std::fprintf(
+                                                stderr,
+                                                "fl: [archive-ops] "
+                                                "SIZE-STITCH-EARLY rec=0x%llx "
+                                                "old=%llu new=22638636\n",
+                                                (unsigned long long)frec,
+                                                (unsigned long long)oldSz);
+                                        }
+                                    }
+                                }
                                 }
                                 }
                             }

@@ -507,8 +507,70 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         // the f58 flip (pre-wake); this one repeats unconditionally so a
         // wake that changed nothing stays visible.
         if (isTick && ++g_q2stepTick % 40 == 1 && g_q2stepTick < 500) {
+            // L115: the watch-list measurement - does the movie node's
+            // +0xf0 flag cell ever REGISTER (0xfade10 array) and do its
+            // bits ever move? Read count (0xfade90), walk the array,
+            // report the movie work's node + its +0xf0 bits + FSM state.
+            {
+                static int wl = 0;
+                if (wl < 12) {
+                    ++wl;
+                    uint32_t wcnt = 0, wflag = 0;
+                    ReadU32(0xfade90ull + g_probeBias, &wcnt);
+                    ReadU32(0xfade98ull + g_probeBias, &wflag);
+                    std::fprintf(stderr,
+                                 "fl: [archive-ops] WATCHLIST cnt=%u "
+                                 "flag98=%u\n", wcnt, wflag);
+                }
+            }
+            // L116: the movie node's gate fields - the queue FSM's case-0
+            // gate (FUN_00202340) needs node+0xf0 bit1 AND node+0x18 == 0.
             uint64_t rq = 0;
             uint64_t items = 0;
+            {
+                static int ng = 0;
+                if (ng < 12) {
+                    ++ng;
+                    uint64_t work = 0;
+                    if (ReadU64(0x1f60d10ull + 0x90 + g_probeBias, &items) &&
+                        items > 0x10000ull && ReadU64(items, &rq) &&
+                        rq > 0x10000ull && ReadU64(rq + 0x70, &work) &&
+                        work > 0x10000ull) {
+                        uint64_t node = 0, sub = 0;
+                        ReadU64(work + 0x18, &node);
+                        ReadU64(work + 0x28, &sub);
+                        if (node > 0x10000ull) {
+                            // L117: walk the node chain (up to 8) - who is
+                            // queued ahead of the movie node, is the head
+                            // stuck, do the +0xf0 bits ever move?
+                            uint64_t cur = node;
+                            for (int depth = 0;
+                                 depth < 8 && cur > 0x10000ull; ++depth) {
+                                uint64_t nx = 0, f80 = 0;
+                                uint32_t cf0 = 0;
+                                ReadU64(cur + 0x18, &nx);
+                                ReadU64(cur + 0x80, &f80);
+                                ReadU32(cur + 0xf0, &cf0);
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops] NODEWALK "
+                                             "d=%d n=0x%llx f0=0x%x "
+                                             "n18=0x%llx fsm80=%llu\n",
+                                             depth,
+                                             (unsigned long long)cur, cf0,
+                                             (unsigned long long)nx,
+                                             (unsigned long long)f80);
+                                cur = nx;
+                            }
+                        } else {
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] NODEGATE "
+                                         "node=0 (work=0x%llx)\
+",
+                                         (unsigned long long)work);
+                        }
+                    }
+                }
+            }
             if (ReadU64(0x1f60d10ull + 0x90 + g_probeBias, &items) &&
                 items > 0x10000ull && ReadU64(items, &rq) && rq > 0x10000ull) {
                 uint32_t rstate = 0, kind = 0, slotIdx = 0, decSlot = 0;
