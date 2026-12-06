@@ -147,6 +147,16 @@ void DumpThread(HANDLE th, DWORD tid) {
                              static_cast<unsigned long long>(v));
             }
         }
+        // L132: locate the completion-counter table's field - dump the
+        // deep region the fence-wait reads (slot@+0x124, target@+0x130;
+        // the table = *r13 must come from one of these fields).
+        for (int i = 20; i < 44; ++i) {
+            uint64_t v = 0;
+            if (SafeReadU64(0x7FAA3A0ull + i * 8, &v) && v != 0) {
+                std::fprintf(stderr, "watchdog:   qdeep[+%03x]=0x%llx\n",
+                             i * 8, static_cast<unsigned long long>(v));
+            }
+        }
         uint64_t fobj = 0, fbegin = 0, fcursor = 0;
         if (SafeReadU64(obj + 0x1dca0, &fobj) && fobj != 0 &&
             SafeReadU64(fobj + 8 + 0x00, &fbegin) &&

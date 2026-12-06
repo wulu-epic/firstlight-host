@@ -85,6 +85,9 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             value = static_cast<uint64_t>(p[5]) |
                     (static_cast<uint64_t>(p[6]) << 32);
             size = 7;
+            FL_LOG("fl: gnm fence kFence addr=%llx val=%llx",
+                   static_cast<unsigned long long>(addr),
+                   static_cast<unsigned long long>(value));
         } else if (p[0] == 0xC0044700u && p + 6 <= end) {
             // Event-write (6d).  d3's top 16 bits are flag bits; the
             // address high dword is its low 16 bits (live frame cb:
@@ -94,6 +97,9 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             value = static_cast<uint64_t>(p[4]) |
                     (static_cast<uint64_t>(p[5]) << 32);
             size = 6;
+            FL_LOG("fl: gnm fence evt-write addr=%llx val=%llx",
+                   static_cast<unsigned long long>(addr),
+                   static_cast<unsigned long long>(value));
         } else if (p[0] == 0xC0055000u && p + 7 <= end) {
             // EOP-write (7d): d2:d3=addr, d4:d5=value (emitter stores
             // decoded at guest 0x7053a5).  d6 is control, not value.
@@ -102,6 +108,9 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             value = static_cast<uint64_t>(p[4]) |
                     (static_cast<uint64_t>(p[5]) << 32);
             size = 7;
+            FL_LOG("fl: gnm fence eop-write addr=%llx val=%llx",
+                   static_cast<unsigned long long>(addr),
+                   static_cast<unsigned long long>(value));
         } else if ((p[0] & 0xFFFFu) == 0x6900u && (p[0] >> 30) == 3 && p + 2 <= end) {
  // SET_x_REG (0xC00x6900, count = (h>>16)): {base, values...}
  // burst-write into the register file (libgnm_regs).
