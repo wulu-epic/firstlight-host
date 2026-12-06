@@ -31,13 +31,20 @@ The boot now RUNS THE ENGINE'S FRAME LOOP AT ~11 FPS, PRESENTING
 boot SPLASH VIDEO 1:1 through fl::media (MILESTONE 2; vendored LGPL
 ffmpeg, ADR-020).  Next: Phase 3 rendered content and Track 2 - the
 engine's own movie player driving the same pipeline (the libSceVideodec
-HLE LANDED in session 32: six contracts over `fl::media`; the remaining
-gate is the REQUEST side - the request builder 0x2fa260 / submitter
-0x5c97f0 / attach 0x2fba10 chain stays dormant while the movie worker
-sits ready (see PROGRESS round 6 map), and the FE state field's parking
-value 9 is written by `41 89 57 6c` at guest 0x181a3b from a caller-side
-register (round 9-10) - the state-setter's edx=9 provenance is the
-direct next step).
+HLE LANDED in session 32: six contracts over `fl::media`).
+**RESOLVED (2026-12-06, L139-L142):** the engine's own chain now runs
+END-TO-END on real data - the movie request -> the content chain
+(node+0x38 = the raw .bsf bytes) -> the read pump -> the NAL scanner ->
+the sub-queue -> the decode kicks -> sceVideodecDecode decoding the
+real splash_america.bsf (367 AU feeds, 0 crashes, loader=4/splash=3).
+The gates that fell: the GPU-fence contract (L133/L137/L138 - the
+instant-GPU executes the management ring and satisfies the fence
+waits), the content-base semantics (L139), the guest-layout trilogy
+(L141: direct maps below 4 GiB for the engine's u32 buffer fields, the
+tp_shim TEB swap = the HLE-TLS contract, the boot-time .bsf preload),
+and the measured AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
+Remaining: verify the decoded frames are VISIBLE through the engine's
+GNM texture draws (Phase 3).
 Chapter 33 (session 33) decoded the GPU sync completely: the
 WAIT_REG_MEM emitter (guest 0x709540) has ctrl bit 8 = flag,
 ref_lo/ref_hi in r8/r9, and the observed ctrl 0x13 is the
