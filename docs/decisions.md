@@ -108,6 +108,19 @@ value so every later EnsureThreadPointer re-applies the wrong one. A
 thread with no recorded TCB is never healed; its fault is real and gets
 reported.
 
+Revision (2026-12-06, L141): the shim ALSO swaps FS to the thread's
+REAL TEB for the duration of the host call (`mov rax,gs:[0x30];
+wrfsbase rax` before `call r11`, restore on return) - the HLE-TLS
+contract. Guest threads otherwise run host CRT/locale/TLS code with FS
+= the emulated TCB, and MSVC thread-local storage (magic-static
+init-epochs, locale facets) read garbage - the
+`locale::id::_Get_index` crash class (g187-g192). The absolute gs read
+needs the SIB form (`65 48 8B 04 25 30 00 00 00`); ModRM rm=101
+without SIB is RIP-relative. Guest-code callbacks inside a host callee
+must re-enter via `EnsureThreadPointer` (unchanged contract); the RAII
+`host::HostFsScope` covers host->guest-callable host paths that need
+the swap without the shim (see libvideodec/libfios2 exports).
+
 ## ADR-014: Fios2 host design - layered mount + ASYNC completion delivery (2026-11-29, REVISED 2026-11-30 session 26)
 
 **Revision (session 26):** the original SYNCHRONOUS completion contract is

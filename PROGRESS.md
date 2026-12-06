@@ -91,7 +91,28 @@ cascade that owned sessions 28e-30 is fully root-caused and closed:
   ABI pinned at guest 0x13fcdd..0x13fd08) presenting registered buffers
   through the ADR-017 seam.
 
-**Current state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
+**Current state (2026-12-06): TRACK 2 DONE - the engine's own movie
+chain decodes the real splash end-to-end (L139-L142).** The engine
+requests the movie itself, our content chain feeds the real .bsf
+bytes, the NAL scanner fills the sub-queue, the decode kicks fire,
+and sceVideodecDecode decodes real H.264 (367 AU feeds, 0 crashes,
+loader=4/splash=3, g199). ADR-020's asterisk is retired. The gates
+that fell after session 32's M2: the GPU-fence contract (the
+instant-GPU executes the kicked queue's management ring + satisfies
+the fence waits, L133/L137/L138), the content-base semantics (L139:
+node+0x38 = the raw bytes, not a record object), the guest-layout
+trilogy (L141: direct maps below 4 GiB for the engine's u32 buffer
+fields - kDirectMapBase 0x80000000; the tp_shim TEB swap = the
+HLE-TLS contract; the boot-time .bsf preload), and the measured
+AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
+
+**Next: the splash VISIBILITY check (are the decoded frames on
+screen through the engine's GNM texture draws?) then M3 rendered
+content (Phase 3: the real 350 register state + GNM->Vulkan behind
+the same seam).** The M2 history below stands as the record of the
+host-side bridge that predates the engine-native chain:
+
+**Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
 (user-confirmed).** The boot plays the game's own splash
 (`art/movies/cutscene/splash_america.bsf`) through fl::media before the
 guest entry: raw Annex-B H.264 (the .bsf "container" is none - E73) ->
@@ -628,30 +649,28 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
-1. Phase 3 proper: the real GNM 350 register-state blob + cmdproc
-   behind the ADR-017 seam (replace the PM4 NOP placeholder in
-   libgnm_draw), GCN -> SPIR-V per the game's shader set.  This is
-   what turns the clear/black engine frames into rendered content.
-2. Track 2 (engine-driven splash): THE PIPELINE IS ALIVE (2026-12-05,
-   L106-L125) - the engine creates the decoder natively
-   (QueryResourceInfo/CreateDecoder/Reset fire, a MovieDecoder thread
-   runs), the .bsf content chain is wired (SIZE-STITCH-EARLY + the
-   L122 mapping objects), and the read phase delivered real bytes
-   (2.6MB of the 8MB stream). REMAINING (superseded by L126-L130): the
-   REAL root of the freeze = the NAL scanner (FUN_002ff5c0) runs forever
-   - the read-delivery hands it OUR fabricated rec object as the stream
-   buffer (rsi = rec+0xC0) with a per-boot-garbage size (r8 ~= 245GB,
-   uninitialized pool memory) because the L122 fabrication left the
-   rec's buffer-pointer field uninitialized. Decode the delivery fn's
-   buffer source (@0x2ffecf: mov rsi,[rbx+8]), populate the field, and
-   the scan/sub-queue/decode cascade should fire (PROGRESS L126-L130).
-   (SUPERSEDED again by L131-L133: the NAL chain is HEALTHY - the real
-   wall = the GPU fence. The E70 spin (FUN_002388c0) waits on the
-   completion-counter table *(void**)(kLoadBias+0xF2E0B0) + slot*8
-   (slot@obj+0x124=0, target@obj+0x130) that our instant-GPU never
-   advances; the fix = DingDong bumps the counter (L133 has the full
-   contract). After that: NAL pump at frame rate -> sub-queue fills ->
-   FUN_002f6020 decode kick -> sceVideodecDecode.)
+1. Splash VISIBILITY check + Phase 3 proper: the engine now DECODES
+   the real splash (L142: 367 AU feeds, loader=4/splash=3) - first
+   verify the decoded frames reach the display path (the engine's GNM
+   texture draws -> the present seam). Then the real GNM 350
+   register-state blob + cmdproc behind the ADR-017 seam (replace the
+   PM4 NOP placeholder in libgnm_draw), GCN -> SPIR-V per the game's
+   shader set. This is what turns the clear/black engine frames into
+   rendered content.
+2. Track 2: **DONE (2026-12-06, L139-L142)** - the engine's own movie
+   chain runs end-to-end on real data: the movie request -> the
+   content chain (node+0x38 = the raw bytes, L139) -> the read pump
+   -> the NAL scanner -> the sub-queue -> the decode kicks ->
+   sceVideodecDecode decoding the real splash_america.bsf H.264
+   (367 AU feeds, 0 crashes, loader=4/splash=3, g199). The gates that
+   fell: the GPU-fence contract (L133/L137/L138 - the instant-GPU
+   executes the queue's management ring and satisfies the fence
+   waits), the content-base semantics (L139), the guest-layout
+   trilogy (L141: direct maps below 4 GiB = kDirectMapBase
+   0x80000000, the tp_shim TEB swap = the HLE-TLS contract, the
+   boot-time .bsf preload), and the measured AuInfo layout {u32
+   size@+0, u64 ptr@+8} (L142). ADR-020's asterisk is retired
+   (docs/decisions.md).
 3. The Update* shader trap family (sceGnmUpdateVsShader V31V01UiScY
    etc.): deterministic dword-count returns per ADR-018 rule 2 - the
    remaining per-frame trap surface (cadence + correctness).

@@ -62,14 +62,19 @@ stream the engine read from the file's own header).  Two host bugs
 fixed along the way: the gated-unlock deadlock (HostMutex::Unlock
 now fully releases) and the guest-thread stack sizes (honored +
 64MB floor; the movie workers overflowed the 1MB host default).
-The remaining gate (L126-L133): a tp-heal filter gap was fixed (the
-E69 emulation fallback now runs even when the heal's writeback fails
-to stick). The freeze was then fully decoded: the NAL chain is
-healthy - the REAL wall = the GPU fence. The engine's E70 spin waits
-on a completion-counter table that our instant-GPU never advances;
-the full contract (the static queue obj, the 0xF2E0B0 table cell,
-the DingDong-side fix) is pinned in PROGRESS L133. Implementing that
-bump should let the decode cascade fire - ADR-020 retirement.
+The freeze was then fully decoded and CLEARED (2026-12-06,
+L133-L142): the GPU fence wall fell first (the instant-GPU now
+executes the kicked queue's management ring, satisfies the fence
+waits, and advances the fetch pointer - L133/L137/L138), then the
+content-base semantics (L139: the engine's chunk copier reads
+node+0x38 as the RAW CONTENT BASE), then the guest-layout trilogy
+(L141: direct maps below 4 GiB, the tp_shim TEB swap = the HLE-TLS
+contract, the boot-time .bsf preload) and the measured AuInfo layout
+(L142). THE CHAIN NOW DECODES REAL H.264: 367 sceVideodecDecode
+calls of splash_america.bsf, 0 crashes, loader=4/splash=3 (g199).
+ADR-020's asterisk is retired. REMAINING for the splash: verify the
+decoded frames are VISIBLE through the engine's GNM texture draws
+(Phase 3's draw pipeline is the next milestone).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 

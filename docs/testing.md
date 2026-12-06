@@ -30,12 +30,15 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **403 tests (clang)**
-(the delta vs the older MSVC count = the new HLE contract tests; MSVC
+are documented in the header). Current suite: **409 tests (clang)**
+(the delta vs the older MSVC count = the new HLE contract tests,
+including L140's direct-memory window and L141's HostFsScope; MSVC
 is second-class per ADR-003 and its count lags the clang suite).  Media tests (8) cover the I420->BGRA
 converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled
-only when the vendored ffmpeg is present - FL_HAVE_FFMPEG). GNM
+only when the vendored ffmpeg is present - FL_HAVE_FFMPEG; the
+libvideodec AuInfo fixture pins the live-measured engine layout
+{u32 size@+0, u64 ptr@+8}, L142). GNM
 state-emitter contracts (8) pin every Set*/Update* span/advance pair;
 service contracts pin the one-shot login event and the status
 eventNum answer; math pins __isfinitef. libvideodec (4) pins the six movie-decoder
