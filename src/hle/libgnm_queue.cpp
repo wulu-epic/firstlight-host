@@ -21,6 +21,7 @@ namespace fl::hle {
 namespace {
 
 uint64_t g_writerRuntime = 0;
+uint64_t g_tableCellRuntime = 0;
 
 // Honest guard: only write through addresses that are committed host
 // memory and dword-aligned (a fence writes a u32; the engine's counter
@@ -235,6 +236,82 @@ void SetGnmQueueWriterRuntime(uint64_t writerRuntimeAddr) {
     g_writerRuntime = writerRuntimeAddr;
 }
 
+void SetGnmFenceTableCellRuntime(uint64_t tableCellRuntimeAddr) {
+    g_tableCellRuntime = tableCellRuntimeAddr;
+}
+
+namespace {
+
+// The queue object sits 0x10 below the writer (writer = obj+0x10, E66).
+// Wait-contract fields (L133, FUN_002388c0 decode): slot@+0x124,
+// wait-target@+0x130; the frame cmd-buffer writer pointer@+0x1dca0
+// (its writer triplet lives at fobj+8, same {begin,end,cursor}).
+constexpr uint64_t kQoSlot = 0x124;
+constexpr uint64_t kQoTarget = 0x130;
+constexpr uint64_t kQoFrameWriterPtr = 0x1dca0;
+
+// Executes the frame writer's counter packets - the fence the wait fn
+// emits lands there, targeting the completion table.  Returns true if
+// a writer with a non-empty stream was found and scanned.
+bool ExecuteFrameWriter(const uint8_t* obj) {
+    uint64_t fobj = 0;
+    std::memcpy(&fobj, obj + kQoFrameWriterPtr, sizeof fobj);
+    if (fobj == 0) return false;
+    const auto* w = reinterpret_cast<const uint64_t*>(fobj + 8);
+    if (!ReadableRange(fobj + 8, 24)) return false;
+    auto* begin = reinterpret_cast<uint32_t*>(w[0]);
+    auto* end = reinterpret_cast<uint32_t*>(w[1]);
+    auto* cursor = reinterpret_cast<uint32_t*>(w[2]);
+    if (begin == nullptr || cursor <= begin || cursor > end) return false;
+    if (static_cast<uint64_t>(cursor - begin) * 4 > 0x20000) return false;
+    if (!ReadableRange(reinterpret_cast<uint64_t>(begin),
+                       static_cast<uint64_t>(cursor - begin) * 4)) {
+        return false;
+    }
+    ExecuteFencePackets(begin, cursor);
+    return true;
+}
+
+// The L133 instant-GPU completion contract: a kicked queue's completion
+// counter reaches the value the object wrote.  After the packet
+// execution pass, if table[slot] is still below the wait target
+// (obj+0x130), advance it there - the honest CPU-only equivalent of the
+// GPU command processor finishing the queue's fences.
+void SatisfyFenceWaitContract() {
+    // The contract is only armed when the table-pointer cell anchor is
+    // wired (flboot main.cpp).  Without it (bare-executor tests, other
+    // hosts) the object below the writer is not a real queue object.
+    if (g_writerRuntime == 0 || g_tableCellRuntime == 0) return;
+    const uint64_t objAddr = g_writerRuntime - 0x10;
+    if (!ReadableRange(objAddr + kQoTarget, 8)) return;
+    auto* obj = reinterpret_cast<const uint8_t*>(objAddr);
+    ExecuteFrameWriter(obj);
+    if (!ReadableRange(g_tableCellRuntime, 8)) {
+        return;
+    }
+    uint64_t table = 0;
+    std::memcpy(&table, reinterpret_cast<const void*>(g_tableCellRuntime),
+                sizeof table);
+    if (table == 0) return;
+    int slot = 0;
+    std::memcpy(&slot, obj + kQoSlot, sizeof slot);
+    uint64_t target = 0;
+    std::memcpy(&target, obj + kQoTarget, sizeof target);
+    const uint64_t cell = table + static_cast<uint64_t>(slot) * 8;
+    if (!WritableCounterAddr(cell)) return;
+    uint64_t cur = 0;
+    std::memcpy(&cur, reinterpret_cast<const void*>(cell), sizeof cur);
+    if (cur < target) {
+        std::memcpy(reinterpret_cast<void*>(cell), &target, sizeof target);
+        FL_LOG("fl: gnm fence-wait table[%d] %lld -> %lld (instant GPU "
+               "completion, L133)",
+               slot, static_cast<long long>(cur),
+               static_cast<long long>(target));
+    }
+}
+
+}  // namespace
+
 uint64_t FL_SYSV_ABI GnmDingDong(int64_t queueId, int64_t ringUsedDwords,
                                  int64_t mainUsedDwords, int64_t unused1,
                                  int64_t unused2, int64_t unused3) {
@@ -257,6 +334,7 @@ uint64_t FL_SYSV_ABI GnmDingDong(int64_t queueId, int64_t ringUsedDwords,
     FL_LOG("fl: sceGnmDingDong queue=%lld kick -> %d fences executed "
            "(instant GPU)",
            static_cast<long long>(queueId), fences);
+    SatisfyFenceWaitContract();
     return 0;  // kicked; the call-site return is not consumed (E66)
 }
 
@@ -269,6 +347,7 @@ void GnmQueueProcessPending() {
     if (begin != nullptr && cursor > begin && cursor <= end) {
         ExecuteFencePackets(begin, cursor);
     }
+    SatisfyFenceWaitContract();
 }
 
 namespace {

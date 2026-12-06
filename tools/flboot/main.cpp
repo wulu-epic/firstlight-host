@@ -266,6 +266,10 @@ int main(int argc, char** argv) {
     // from its static object (probe-pinned, libgnm_queue.h E66).
     fl::hle::SetGnmQueueWriterRuntime(
         kLoadBias + fl::hle::kGnmQueueObjectGuestVa + 0x10);
+    // The completion-counter table pointer cell (L133: the fence-wait
+    // fn spins on *(void**)0xF2E0B0[slot]).
+    fl::hle::SetGnmFenceTableCellRuntime(
+        kLoadBias + fl::hle::kGnmFenceTableCellGuestVa);
     // Trap-dispatch fence hook (ADR-019): the engine emits fences between
     // kicks and waits before the next kick, so kick-time-only execution
     // deadlocks the frame loop; every GNM trap processes pending fences.

@@ -81,6 +81,114 @@ TEST(gnm_dingdong_executes_ring_fences) {
     CHECK_EQ(ring[0], fl::hle::kPm4NopHeader);
 }
 
+// L133 contract: the kicked queue's own fence-wait must be satisfiable.
+// The wait fn (FUN_002388c0) emits its fence into the FRAME cmd-buffer
+// writer at *(obj+0x1dca0)+8 (same {begin,end,cursor} triplet as the
+// ring writer) targeting the completion table *(kLoadBias+0xF2E0B0) at
+// slot *(int*)(obj+0x124); the spin compares table[slot] < *(obj+0x130).
+TEST(gnm_dingdong_satisfies_fence_wait_contract) {
+    // Full-size fake queue object: the wait fields live at +0x124,
+    // +0x130 and the frame-writer pointer at +0x1dca0.
+    static uint8_t obj[0x1dd00];
+    std::memset(obj, 0, sizeof obj);
+    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
+    fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
+
+    // Ring writer at obj+0x10 (empty: no packets).
+    static uint32_t ring[8];
+    std::memset(ring, 0, sizeof ring);
+    uint64_t writer[3] = {reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring)};
+    std::memcpy(obj + 0x10, writer, sizeof writer);
+
+    // Frame writer (*(obj+0x1dca0) -> writer triplet at ptr+8) with
+    // the wait's own emitted fence: table[0] = 9.
+    static uint32_t fcb[16];
+    std::memset(fcb, 0, sizeof fcb);
+    WriteFence(fcb, reinterpret_cast<uint64_t>(&table[0]), 9, 0x600);
+    static uint64_t frameObj[4] = {0, 0, 0, 0};
+    frameObj[1] = reinterpret_cast<uint64_t>(fcb);
+    frameObj[2] = reinterpret_cast<uint64_t>(fcb + 7);
+    frameObj[3] = reinterpret_cast<uint64_t>(fcb + 7);
+    const uint64_t framePtr = reinterpret_cast<uint64_t>(frameObj);
+    std::memcpy(obj + 0x1dca0, &framePtr, sizeof framePtr);
+
+    // Wait fields: slot 0, target 9 (what the wait wrote before spinning).
+    const int slot = 0;
+    const uint64_t target = 9;
+    std::memcpy(obj + 0x124, &slot, sizeof slot);
+    std::memcpy(obj + 0x130, &target, sizeof target);
+
+    fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(table[0], 9u);  // the frame writer's fence executed
+
+    // Idempotent: a second kick does not regress the table.
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(table[0], 9u);
+}
+
+// The final instant-GPU guarantee: even when the frame writer carries
+// no packets (cursor == begin), a kicked queue's completion counter
+// reaches the value the object wrote (L133 semantics).
+TEST(gnm_dingdong_bumps_completion_counter_when_frame_writer_silent) {
+    static uint8_t obj[0x1dd00];
+    std::memset(obj, 0, sizeof obj);
+    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
+    fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
+
+    static uint32_t ring[8];
+    std::memset(ring, 0, sizeof ring);
+    uint64_t writer[3] = {reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring)};
+    std::memcpy(obj + 0x10, writer, sizeof writer);
+    // Frame writer: pointer present, empty stream (no packets).
+    static uint32_t fcb[8];
+    std::memset(fcb, 0, sizeof fcb);
+    static uint64_t frameObj[4] = {0, reinterpret_cast<uint64_t>(fcb),
+                                   reinterpret_cast<uint64_t>(fcb),
+                                   reinterpret_cast<uint64_t>(fcb)};
+    const uint64_t framePtr = reinterpret_cast<uint64_t>(frameObj);
+    std::memcpy(obj + 0x1dca0, &framePtr, sizeof framePtr);
+
+    const int slot = 2;
+    const uint64_t target = 0x402;
+    std::memcpy(obj + 0x124, &slot, sizeof slot);
+    std::memcpy(obj + 0x130, &target, sizeof target);
+
+    fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(table[2], 0x402u);
+}
+
+// The trap-hook path (GnmQueueProcessPending) satisfies the same
+// contract - other threads' GNM traps must unblock a waiter.
+TEST(gnm_process_pending_satisfies_fence_wait_contract) {
+    static uint8_t obj[0x1dd00];
+    std::memset(obj, 0, sizeof obj);
+    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
+    fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
+    static uint32_t ring[8];
+    std::memset(ring, 0, sizeof ring);
+    uint64_t writer[3] = {reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring)};
+    std::memcpy(obj + 0x10, writer, sizeof writer);
+    const int slot = 0;
+    const uint64_t target = 7;
+    std::memcpy(obj + 0x124, &slot, sizeof slot);
+    std::memcpy(obj + 0x130, &target, sizeof target);
+    fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
+
+    fl::hle::GnmQueueProcessPending();
+    CHECK_EQ(table[0], 7u);
+}
+
 // Event-write (0xc0044700) and EOP (0xc0055000) families, byte-pinned
 // against the live frame command buffer (INVESTIGATION 5): d3's top 16
 // bits are flag bits for 4700 (addr high = its low 16 bits).

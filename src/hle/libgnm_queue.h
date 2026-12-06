@@ -39,6 +39,12 @@ namespace fl::hle {
 // is at obj+0x10 with {begin@+0, end@+8, cursor@+0x10}.
 constexpr uint64_t kGnmQueueObjectGuestVa = 0x7F9A3A0;
 
+// The GPU completion-counter TABLE POINTER cell at guest VA 0xF2E0B0
+// (L133: the fence-wait fn FUN_002388c0 spins while
+// `*(long*)(table + slot*8) < *(long*)(obj+0x130)` with
+// table = *(void**)0xF2E0B0, slot = *(int*)(obj+0x124)).
+constexpr uint64_t kGnmFenceTableCellGuestVa = 0xF2E0B0;
+
 // PM4 signatures.
 constexpr uint32_t kPm4FenceHeader = 0xC0054902;
 constexpr uint32_t kPm4NopHeader = 0xC0001000;
@@ -52,6 +58,11 @@ int ExecuteFencePackets(uint32_t* begin, uint32_t* end);
 // Points the kick at the engine's queue writer (runtime address =
 // guest VA + load bias; flboot wires this after bring-up).
 void SetGnmQueueWriterRuntime(uint64_t writerRuntimeAddr);
+
+// Points the completion-counter guarantee at the engine's table-pointer
+// cell (runtime address = kLoadBias + kGnmFenceTableCellGuestVa; flboot
+// wires this after bring-up, L133).
+void SetGnmFenceTableCellRuntime(uint64_t tableCellRuntimeAddr);
 
 // int fn(int queueId, int ringUsedDwords, int mainUsedDwords, ...):
 // contract pinned from the commit fn's call site (guest 0x18dd0e via
