@@ -587,6 +587,33 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 ReadU64(rq + 0x2690, &c980);
                 ReadU64(rq + 0x26a0, &c950);
                 ReadU64(rq + 0x70, &w70);
+                // L129: ALSO walk the registry's per-state request lists
+                // (heads at registry+0xa8+state*0x10) - the L128 probe's
+                // request (deref of +0x90) disagreed with the one the
+                // worker actually slices. Print the state-2 chain with
+                // the NAL-slicing fields for every request found.
+                for (int st = 1; st <= 3; ++st) {
+                    uint64_t head = 0, node = 0;
+                    ReadU64(0x1f60d10ull + g_probeBias + 0xa8 + st * 0x10, &head);
+                    node = head;
+                    int n = 0;
+                    while (n < 4 && ReadU64(node, &node) && node > 0x10000ull && n < 4) {
+                        uint64_t n25a0 = 0, n25a8 = 0, n25c0 = 0, n38 = 0;
+                        ReadU64(node + 0x25a0, &n25a0);
+                        ReadU64(node + 0x25a8, &n25a8);
+                        ReadU64(node + 0x25c0, &n25c0);
+                        ReadU64(node + 0x38, &n38);
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] REQWALK st=%d node=0x%llx "
+                                     "state=%u q25a0=0x%llx q25a8=0x%llx q25c0=%llu\n",
+                                     st, (unsigned long long)node,
+                                     (unsigned)n38,
+                                     (unsigned long long)n25a0,
+                                     (unsigned long long)n25a8,
+                                     (unsigned long long)n25c0);
+                        ++n;
+                    }
+                }
                 // L128: the NAL-slicing driver's fields (FUN_002ffc70):
                 // +0x25a0 = the scan buffer, +0x25a8 = the remaining
                 // bytes (the scan size the caller passes; observed

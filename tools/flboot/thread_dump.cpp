@@ -89,7 +89,8 @@ void DumpThread(HANDLE th, DWORD tid) {
     if (rip >= kNalScanLo && rip < kNalScanHi) {
         std::fprintf(stderr,
                      "watchdog:   NALSCAN cursor=0x%llx base=0x%llx "
-                     "rax=0x%llx rdx=0x%llx r8=0x%llx r9=0x%llx r10=0x%llx r14=0x%llx r15=0x%llx\n",
+                     "rax=0x%llx rdx=0x%llx r8=0x%llx r9=0x%llx r10=0x%llx r14=0x%llx r15=0x%llx "
+                     "rdi=0x%llx rsi=0x%llx rcx=0x%llx\n",
                      static_cast<unsigned long long>(ctx.R11),
                      static_cast<unsigned long long>(ctx.Rbx),
                      static_cast<unsigned long long>(ctx.Rax),
@@ -98,7 +99,10 @@ void DumpThread(HANDLE th, DWORD tid) {
                      static_cast<unsigned long long>(ctx.R9),
                      static_cast<unsigned long long>(ctx.R10),
                      static_cast<unsigned long long>(ctx.R14),
-                     static_cast<unsigned long long>(ctx.R15));
+                     static_cast<unsigned long long>(ctx.R15),
+                     static_cast<unsigned long long>(ctx.Rdi),
+                     static_cast<unsigned long long>(ctx.Rsi),
+                     static_cast<unsigned long long>(ctx.Rcx));
         uint64_t v = 0;
         if (SafeReadU64(ctx.R11, &v)) {
             std::fprintf(stderr, "watchdog:   NALSCAN [cursor]=0x%016llx\n",
