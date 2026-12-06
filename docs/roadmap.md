@@ -55,9 +55,13 @@ stream the engine read from the file's own header).  Two host bugs
 fixed along the way: the gated-unlock deadlock (HostMutex::Unlock
 now fully releases) and the guest-thread stack sizes (honored +
 64MB floor; the movie workers overflowed the 1MB host default).
-The remaining gate: the chunk-node FSM's +0xf0 approval flag never
-opens, freezing reads at 2.6MB and silencing the frame loop - see
-PROGRESS L125 for the exact plan.
+The remaining gate (L126-L130): a tp-heal filter gap was fixed (the
+E69 emulation fallback now runs even when the heal's writeback fails
+to stick), and the freeze was root-caused - the NAL scanner is handed
+OUR fabricated rec object as the stream buffer with a garbage size
+(the L122 fabrication left the rec's buffer-pointer field
+uninitialized). Populate that field and the decode cascade should
+fire - see PROGRESS L130 for the exact plan.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
