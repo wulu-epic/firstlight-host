@@ -27,7 +27,7 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
   queue-kick AND at submit over the frame command buffers (ADR-019),
   submit-and-flip -> the ADR-017 seam; zero-trap HLE surface - the
   13-member state-emitter family carries call-site-pinned contracts,
-  E76-E78); libSceVideodec movie-decoder pump (six contracts over `fl::media`; the engine now drives its own request chain natively - decoder create/reset + real .bsf reads live, the read freeze root-caused to the NAL scanner being handed the fabricated rec as the stream buffer (a missing buffer-pointer field in the L122 fabrication), PROGRESS L96-L130) | `nids`,`mem`,`host` |
+  E76-E78); libSceVideodec movie-decoder pump (six contracts over `fl::media`; the engine now drives its own request chain natively - decoder create/reset + real .bsf reads live, the read freeze decoded to the GPU-fence wall: the engine's E70 spin waits on a completion-counter table our instant-GPU never advances, contract pinned in PROGRESS L133, PROGRESS L96-L133) | `nids`,`mem`,`host` |
 | `media` | video seam: `VideoDecoder` (Annex-B in -> I420 frames out, EOS flush per E74), I420->BGRA, `SplashPlayer` (retries / black / error policy); vendored LGPL ffmpeg backend behind `FL_HAVE_FFMPEG` | `base` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
 | `shaders` | GCN ISA -> SPIR-V (phase 3) | - |
