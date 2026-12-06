@@ -1512,6 +1512,43 @@ The visibility gap is EXACTLY Phase 3 Workstream A (PM4 decode)
 between here and rendered content. | FACT (g200 audit + g201
 struct dump + g202 fixed run; RED->GREEN test cycle verified,
 409 green) | `g200.log`-`g202.log` |
+| L149 | **G4-E2/E3: THE ORBSHDR TAIL STRUCTURE + THE ENCODING
+CASCADE BOTH MEASURED, AND THE DECODER VALIDATES END-TO-END ON
+BOTH LIVE MOVIE SHADERS.** E2 (g279): the dump extended to the
+binary-info tail - the OrbShdr structure = shadPS4's
+regs_shader.h BinaryInfo (GPL): signature "OrbShdr"+version 7,
+bitfield {pssl_or_cg, cached, type:4, source_type:2,
+length:24}, chunk_usage_base_offset_in_dw,
+num_input_usage_slots, srt bitfield, u64 shader_hash, crc32.
+MEASURED: the tail position = (code[1]+1)*2 dwords when
+code[0]=0xBEEB03FF (the s_mov_b64-head token fast path;
+movie VS: (11+1)*2=24) else the magic scan (movie PS: d66).
+THE LENGTH LAW: the bitfield's length:24 = the CODE LENGTH IN
+BYTES - VS 0x4C=76 bytes = 19 dwords (s_endpgm at d18), PS
+0xF0=240 bytes = 60 dwords (s_endpgm at d59) - both end
+EXACTLY at s_endpgm. num_input_usage_slots: VS=1, PS=2 (the
+two texture inputs - Y and UV planes). E3: the decoder module
+`src/shaders/gcn_decode.{h,cpp}` (the encoding cascade
+9->7->6->5->4->2->1-bit masks + the per-encoding opcode fields
+EXACTLY per shadPS4's decode.cpp field layouts - SOP1 op[15:8], SOPP/SOPC op [22:16], SOPK op [27:23], SOP2 op [29:23],
+VOP1 op [16:9], VOPC op [24:17], VOP2 op [30:25], SMRD op[26:22], VINTRP op [17:16], VOP3 op [25:17]+msb*512, MUBUF/MIMGop [24:18], MTBUF op [18:16], DS op [25:18]; 32-bit encodings= SOP1/SOPP/SOPC/SOPK/SOP2/VOP1/VOPC/VOP2/SMRD/VINTRP, the
+rest 64-bit) - TDD synthetic (5 tests, 422 green), then
+VALIDATED LIVE: both movie shaders decode with ZERO illegal
+instructions and both walks terminate exactly at the measured
+s_endpgm positions. HISTOGRAMS (the whole ISA surface G4 must
+translate): VS(19 inst) = SOP1x2 VOP2 MTBUFx3 VOP3 VOP1 SOPPx3
+EXPx2; PS(60 inst) = VOP2x25 SOP1x6 SOPPx3 VINTRPx4 MIMGx1
+VOP1x4 VOPCx3 VOP3x4 SOPKx3 EXPx1. CAVEAT pinned: the literal
+dword following an instruction (src0=0xFF) consumes a stream
+dword (shadPS4 decodeLiteralConstant) - the python validation
+walk did not skip literals and still aligned; the operand-level
+C++ slice must handle them per shadPS4 before trusting
+instruction boundaries. The VS prologue: s_mov_b64 s[107:108],
+literal 11 (the head token) + s_mov_b64 s[124:125], literal
+= the shader hash dword (both stages embed their hash at d3)
+- the PSSL prologue convention. NEXT: the operand-level slice
+(OperandField + the literal rule), opcode names from the
+shadPS4 tables, then the SPIR-V translation of the movie pair.| FACT (g279 + shadPS4 tables + end-to-end live validation)| `g279.log` |
 | L148 | **G4-E1: THE SHADER BINARIES ARE RAW GCN3 ISA AT THE
 PROGRAM ADDRESS (anchored).** New instrument:
 `DumpShaderProgram(stage, addr, rsrc1, rsrc2)` in

@@ -1,5 +1,10 @@
 #include "libgnm_shblob.h"
 
+#include "base/log.h"
+#include "libgnm_queue.h"
+
+#include <atomic>
+
 namespace fl::hle {
 namespace {
 
@@ -12,6 +17,64 @@ uint64_t ProgramAddrFrom(uint32_t pgmLo, uint32_t pgmHi) {
 }
 
 } // namespace
+
+void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
+                       uint32_t rsrc2) {
+    // Bounded + deduped per stage: the emitters re-fire every frame
+    // with the same programs (plain arrays; the render thread is the
+    // only emitter in practice, races are a duplicate dump at worst).
+    static unsigned dumpedVs = 0;
+    static unsigned dumpedPs = 0;
+    static uint64_t seenVs[4] = {};
+    static uint64_t seenPs[4] = {};
+    const bool isPs = stage[0] == 'P';
+    unsigned& cap = isPs ? dumpedPs : dumpedVs;
+    uint64_t* seen = isPs ? seenPs : seenVs;
+    for (int k = 0; k < 4; ++k) {
+        if (seen[k] == addr) return;  // already dumped this address
+        if (seen[k] == 0) {
+            seen[k] = addr;
+            break;
+        }
+    }
+    if (++cap > 3) return;
+    if (!fl::hle::ReadableRange(addr, 8192)) {
+        FL_LOG("[g4-prog] %s @%llx unreadable", stage,
+               static_cast<unsigned long long>(addr));
+        return;
+    }
+    FL_LOG("[g4-prog] %s @%llx rsrc1=%08x rsrc2=%08x:", stage,
+           static_cast<unsigned long long>(addr), rsrc1, rsrc2);
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(addr);
+    // E2: scan for the OrbShdr binary-info tail ('OrbS' 'hdr\x07')
+    // - it replaces guessing the shader length.
+    int tailAt = -1;
+    for (int q = 4; q + 1 < 2048; ++q) {
+        if (w[q] == 0x5362724fu && w[q + 1] == 0x07726468u) {
+            tailAt = q;
+            break;
+        }
+    }
+    if (tailAt < 0) {
+        FL_LOG("[g4-prog] %s: no OrbShdr within 8KB", stage);
+        return;
+    }
+    FL_LOG("[g4-prog] %s: code dwords=%d, header @d%d:", stage,
+           tailAt, tailAt);
+    for (int q = tailAt; q < tailAt + 24 && q < 2048; q += 8) {
+        FL_LOG(
+            "[g4-prog]   h%02d.. %08x %08x %08x %08x %08x %08x %08x %08x",
+            q, w[q], w[q + 1], w[q + 2], w[q + 3], w[q + 4], w[q + 5],
+            w[q + 6], w[q + 7]);
+    }
+    // The full instruction stream (bounded by the header position).
+    for (int q = 0; q < tailAt; q += 8) {
+        FL_LOG(
+            "[g4-prog]   d%03d.. %08x %08x %08x %08x %08x %08x %08x %08x",
+            q, w[q], w[q + 1], w[q + 2], w[q + 3], w[q + 4], w[q + 5],
+            w[q + 6], w[q + 7]);
+    }
+}
 
 bool DecodeVsStageRegs(const uint32_t* words, VsStageRegs* out) {
     if (words == nullptr || out == nullptr) return false;

@@ -3,6 +3,14 @@
 
 namespace fl::hle {
 
+// G4 (goal ladder): dump the shader binary at a decoded program
+// address - the first measurement of the GCN->SPIR-V ladder. Bounded
+// (a fixed cap on total dumps per process) and logged, never silent.
+// rsrc1/rsrc2 are the SPI_SHADER_PGM_RSRC1/2 values beside the program
+// (they encode the resource allocation the ISA decode needs).
+void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
+                       uint32_t rsrc2);
+
 // GnmVsStageRegisters (the register-state blob the game hands to
 // sceGnmSetVsShader / UpdateVsShader). 7 dwords, little-endian.
 struct VsStageRegs {
