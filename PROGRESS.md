@@ -106,11 +106,12 @@ fields - kDirectMapBase 0x80000000; the tp_shim TEB swap = the
 HLE-TLS contract; the boot-time .bsf preload), and the measured
 AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 
-**Next: the splash VISIBILITY check (are the decoded frames on
-screen through the engine's GNM texture draws?) then M3 rendered
-content (Phase 3: the real 350 register state + GNM->Vulkan behind
-the same seam).** The M2 history below stands as the record of the
-host-side bridge that predates the engine-native chain:
+**Next: Phase 3's goal ladder (docs/plans/2026-12-06-first-light-
+phase3-rendered-content.md) - G0 (the VISIBILITY audit) and G1 (the
+PM4 command stream decoded + recorded) are DONE (L144/L145); the
+next active goal = G2: the Vulkan backend alive behind the ADR-017
+seam.** The M2 history below stands as the record of the host-side
+bridge that predates the engine-native chain:
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
 (user-confirmed).** The boot plays the game's own splash
@@ -655,13 +656,20 @@ compiles/tests green first.
    verdict is NOT VISIBLE - the flip buffers are frozen zeros while the
    engine decodes real 1080p frames and submits 665 real-shader frame
    pipelines; the pixel writes are GPU commands the instant-GPU
-   executes as counter-bumps only. NEXT = G1: the PM4 command stream
-   decoded and recorded behind ICommandSink. Then G2 (Vulkan behind
-   the ADR-017 seam), G3 (the decoded surfaces as sampled images),
-   G4 (the movie shaders vs=0x16da9d200 / ps=0x16da92000 to SPIR-V),
-   G5 (THE GATE: the engine's own splash renders through its own
-   draws). The L144 AuInfo fix (size at +0x10, not the +0 tag) is
-   already in with a RED->GREEN test.
+   executes as counter-bumps only.
+   G1 is DONE (2026-12-06, L145): the PM4 command stream is decoded
+   and recorded behind ICommandSink (src/gpu: the walker with the
+   measured alignment law payload=count+1, the recorder, the live
+   novelty-triggered stream recorder with the IB follow); the draws
+   are NAMED (sceGnmDrawIndexAuto export calls, vertex counts 4/3);
+   the consumed-NOP preserves the count field. NEXT = G2: the Vulkan
+   backend alive behind the ADR-017 seam (device + swapchain, a clear
+   color through Vulkan, GDI fallback intact). Then G3 (the decoded
+   surfaces as sampled images), G4 (the movie shaders
+   vs=0x16da9d200 / ps=0x16da92000 to SPIR-V), G5 (THE GATE: the
+   engine's own splash renders through its own draws). The L144
+   AuInfo fix (size at +0x10, not the +0 tag) is already in with a
+   RED->GREEN test.
 2. Track 2: **DONE (2026-12-06, L139-L142 + the L144 AuInfo
    correction)** - the engine's own movie
    chain runs end-to-end on real data: the movie request -> the

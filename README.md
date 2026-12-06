@@ -22,8 +22,8 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 | Orbis system libraries (HLE) | ✅ Phase 2 done (STEADY FRAME LOOP ~34 fps + SPLASH VIDEO via fl::media; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
-| GNM -> Vulkan renderer | 🚧 Frame loop runs at ~34 fps via placeholder stubs (instant-GPU, ADR-019); real cmdproc = Phase 3 (VS/PS register-state blob decoders landed, see PROGRESS) |
-| Video / splash | ✅ Milestone 2: the game's own splash decodes and plays 1:1 (vendored LGPL ffmpeg, ADR-020 bridge; engine-driven playback = Track 2) |
+| GNM -> Vulkan renderer | 🚧 Phase 3 goal ladder under way: G0 (visibility audit: splash NOT visible - the draws are GPU commands) + G1 (PM4 stream decoded/recorded behind ICommandSink, draws named, L144-L145) done; next G2 = Vulkan device/swapchain behind the ADR-017 seam |
+| Video / splash | ✅ Milestone 2 host bridge (fl::media) + Track 2 DONE: the engine's OWN movie chain decodes real H.264 end-to-end (L139-L144); on-screen visibility via the engine's draws = Phase 3 (G5) |
 | GCN -> SPIR-V shaders | 📋 Phase 3 |
 | Audio / input / engine / polish | 📋 Planned |
 

@@ -325,6 +325,16 @@ The model extends to any counter family the loop waits on
 (acquire-mem, interrupts).  Phase 3 replaces it with real Vulkan
 signals behind the same seam.
 
+Revision (2026-12-06, L145): the NOP stamp PRESERVES the packet's
+count field (0xC0054902 -> 0xC0051000, i.e. opcode/tail reset only).
+A bare 0xC0001000 stamp desyncs any later PM4 stream walk (the
+consumed packet's payload then decodes as packet headers - measured
+live, g207), while a count-preserving NOP keeps every packet's true
+length decodable; the CONTEXT_CONTROL class (opcode 0x10) is the
+platform's skip shape, so both the executor and the new `src/gpu`
+decoder pass over consumed packets cleanly. Idempotence contract
+unchanged (tests updated, same guarantees).
+
 ## ADR-020: splash display bridge through the ADR-017 seam (2026-12-02, session 32)
 
 **Status:** Accepted, implemented (Milestone 2); **ASTERISK RETIRED
