@@ -38,7 +38,7 @@ converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled
 only when the vendored ffmpeg is present - FL_HAVE_FFMPEG; the
 libvideodec AuInfo fixture pins the live-measured engine layout
-{u32 size@+0, u64 ptr@+8}, L142). GNM
+the g201-measured layout: tag@+0, ptr@+8, SIZE@+0x10, pts/dts@+0x18/+0x20 = -1, L144). GNM
 state-emitter contracts (8) pin every Set*/Update* span/advance pair;
 service contracts pin the one-shot login event and the status
 eventNum answer; math pins __isfinitef. libvideodec (4) pins the six movie-decoder

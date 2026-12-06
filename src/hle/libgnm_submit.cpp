@@ -74,6 +74,33 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
         bufs[static_cast<size_t>(bufferIndex)] != nullptr) {
         host::PresentFrame(bufs[static_cast<size_t>(bufferIndex)], kPresentWidth,
                            kPresentHeight);
+        // Gate 0 (plan 2026-12-06): the visibility verdict needs the
+        // CONTENT of the presented buffer. If the engine's GPU writes
+        // (the TC upload + the movie quad's draws) reach the buffer,
+        // the checksum moves and the head bytes are picture data; if
+        // the instant-GPU's no-op draw model leaves it untouched, the
+        // checksum stays frozen (typically the clear color). Sampled:
+        // flips 0..3 in full detail + every 32nd (checksum only).
+        {
+            static std::atomic<unsigned> gateFlipCount{0};
+            const unsigned n = gateFlipCount.fetch_add(1);
+            if (n < 4 || n % 32 == 0) {
+                const auto* p =
+                    static_cast<const uint8_t*>(bufs[static_cast<size_t>(
+                        bufferIndex)]);
+                constexpr size_t kBufBytes =
+                    static_cast<size_t>(kPresentWidth) * kPresentHeight * 4;
+                uint64_t h = 1469598103934665603ull;
+                for (size_t i = 0; i < kBufBytes; ++i) {
+                    h = (h ^ p[i]) * 1099511628211ull;
+                }
+                FL_LOG("[gate0-flip] n=%u idx=%lld head=%02x %02x %02x %02x %02x"
+                       " %02x %02x %02x fnv=%016llx",
+                       n, static_cast<long long>(bufferIndex), p[0], p[1], p[2],
+                       p[3], p[4], p[5], p[6], p[7],
+                       static_cast<unsigned long long>(h));
+            }
+        }
         ++g_flipCount;
         // Instant-GPU flip completion (ADR-019): the present is
         // synchronous, so the flip is done the moment it is submitted.

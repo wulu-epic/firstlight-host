@@ -56,6 +56,16 @@ int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
         return 0;
     }
     CopyTightI420(f, buffer);
+    // Gate 0 (plan 2026-12-06): the decode output surface's guest address
+    // - the anchor the visibility verdict compares the flip buffer
+    // against. Bounded: the first 8 emissions only.
+    static std::atomic<unsigned> gateEmitCount{0};
+    if (gateEmitCount.fetch_add(1) < 8) {
+        FL_LOG("[gate0-dec] out=%llx first=%02x %02x %02x %02x %dx%d",
+               static_cast<unsigned long long>(
+                   *reinterpret_cast<uint64_t*>(output + 8)),
+               buffer[0], buffer[1], buffer[2], buffer[3], f.width, f.height);
+    }
     const uint32_t bytes = static_cast<uint32_t>(f.width) * f.height * 3 / 2;
     infoW[2] = bytes;   // nonzero = frame written (pump reads info+8)
     infoW[4] = static_cast<uint32_t>(f.width);   // info+0x10
@@ -127,16 +137,45 @@ int32_t FL_SYSV_ABI VideodecDecode(int64_t decoder, int64_t input,
     media::VideoDecoder* dec = Slot(decoder);
     TraceDecode("S1-slot", reinterpret_cast<unsigned long long>(dec), 0);
     if (dec == nullptr) return kErrorEinval;
-    // L141 (live-measured, g197): the engine's AuInfo = {u32 auSize @ +0,
-    // u64 auPtr @ +8} - the pointer is a 32-bit store (valid: guest buffers
-    // live below 4 GiB since the L140 direct-map move). The previous
-    // read order (ptr@+0, size@+8) fed the decoder (0x30, 0xAB0ED901) -
-    // the g183 NULL-deref and the parser-assert cascade.
+    // L142 + Gate 0 (g201 measured): the engine's AuInfo = {u32 tag @+0
+    // (0x30 constant), u64 auPtr @+8, u32 auSize @+0x10, u64 pts @+0x18
+    // (-1 = unknown), u64 dts @+0x20 (-1 = unknown), u32 counter @+0x28}.
+    // The L142 read (size @+0) captured the TAG (0x30 = 48), so every AU
+    // was truncated to 48 bytes - the slices never completed and no frame
+    // was ever emitted (g200: 0 emits, frozen-zero flip buffers). The
+    // pointer is a 32-bit store (guest buffers live below 4 GiB since the
+    // L140 direct-map move).
     const uint32_t auSize =
-        *reinterpret_cast<const uint32_t*>(input);
+        *reinterpret_cast<const uint32_t*>(input + 0x10);
     const auto* au = reinterpret_cast<const uint8_t*>(
         *reinterpret_cast<const uint64_t*>(input + 8));
     TraceDecode("S2-au", reinterpret_cast<unsigned long long>(au), auSize);
+    // Gate 0 finding (g200): every AU arrives with size=48 while the
+    // engine's stream cursor advances by tens of KB per AU - the real
+    // byte count must live elsewhere in the input struct. Hex-dump the
+    // first 0x40 bytes of the struct (bounded) to locate the real size.
+    static std::atomic<uint32_t> nAuDumps{0};
+    if (nAuDumps.fetch_add(1) < 4 && input != 0) {
+        const auto* p = reinterpret_cast<const uint8_t*>(input);
+        std::fprintf(stderr,
+                     "fl: [gate0-au] struct@%p:\n"
+                     "  +00 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +08 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +10 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +18 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +20 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +28 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +30 %02x %02x %02x %02x %02x %02x %02x %02x\n"
+                     "  +38 %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                     p, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                     p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15],
+                     p[16], p[17], p[18], p[19], p[20], p[21], p[22], p[23],
+                     p[24], p[25], p[26], p[27], p[28], p[29], p[30], p[31],
+                     p[32], p[33], p[34], p[35], p[36], p[37], p[38], p[39],
+                     p[40], p[41], p[42], p[43], p[44], p[45], p[46], p[47],
+                     p[48], p[49], p[50], p[51], p[52], p[53], p[54], p[55],
+                     p[56], p[57], p[58], p[59], p[60], p[61], p[62], p[63]);
+    }
     // L141: the parser assert (libavcodec/parser.c:177) killed the run
     // mid-decode - log the exact AU stream the engine feeds (bounded).
     static std::atomic<uint32_t> nDecodeLogs{0};
