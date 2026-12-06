@@ -77,6 +77,12 @@ shader ISA decode settles it.
 ### G4 - the movie shaders translate to SPIR-V
 Parse the engine's shader blobs (shblob work), decode the GCN ISA they
 use, translate to SPIR-V (shadPS4-derived, GPL).
+Rename candidate for the worklist (L147): the guest-side WRITER of the
+SH register block at 0x2F18+ (the per-frame bind emitter that passes
+the display buffer base in 256B-page form) - its output is measured
+(g273), its address is not; name it when a probe or the shader decode
+pins the guest PC. The G3 runtime objects (the 0xa83544e8 surface
+registry, the 0xEC display buffers) are heap data, not image anchors.
 **Acceptance:**
 - [ ] vs=0x16da9d200 and ps=0x16da92000 translate and validate.
 - [ ] Synthetic ISA fixtures cover every opcode those two use.
