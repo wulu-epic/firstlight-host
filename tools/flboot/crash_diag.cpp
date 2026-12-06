@@ -171,8 +171,13 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
                     // EXCEPTION RESUME clobbers FS.base (observed live:
                     // fs_readback==expected but the retry faulted again).
                     // Emulate the fs:[disp] read instead of retrying -
-                    // immune to the resume clobber.
-                    if (verified && TryEmulateFsRead(c, healed)) {
+                    // immune to the resume clobber. L126: the emulation
+                    // must NOT be gated on `verified`: g165 showed a
+                    // thread whose heal writeback itself failed to stick
+                    // (fs_readback=0 after the wrfsbase) - emulation
+                    // touches no machine state, so it is the right
+                    // fallback for BOTH failure shapes.
+                    if (TryEmulateFsRead(c, healed)) {
                         return EXCEPTION_CONTINUE_EXECUTION;
                     }
                     std::fprintf(stderr,
