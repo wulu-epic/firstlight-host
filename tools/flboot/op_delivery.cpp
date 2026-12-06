@@ -816,14 +816,25 @@ void DeliverPendingOps(uint64_t loadBias) {
                                             0x20) =
                                             reinterpret_cast<uintptr_t>(
                                                 mapObj);
-                                        // wire OUR registry node: +0x38 =
-                                        // the record object, +0x78 = 0 (the
-                                        // in-file offset)
+                                        // L139: the memtrace pinned the
+                                        // chunk copier's SOURCE = node+0x38
+                                        // VERBATIM (memcpy s=0x12B0ED1C0 =
+                                        // the rec object we wired there -
+                                        // 1MB of heap noise, zero H.264
+                                        // start codes downstream). The
+                                        // engine derefs node+0x38 as the
+                                        // RAW CONTENT BASE, not a record
+                                        // object. Wire the .bsf bytes
+                                        // directly; node+0x78 stays 0 (the
+                                        // in-file offset). The map/rec
+                                        // objects stay allocated for the
+                                        // create-path walkers that read
+                                        // them via other fields.
                                         WriteU64(reinterpret_cast<uintptr_t>(
                                                      s_recNode) +
                                                      0x38,
                                                  reinterpret_cast<uintptr_t>(
-                                                     recObj));
+                                                     dataBuf));
                                         WriteU64(reinterpret_cast<uintptr_t>(
                                                      s_recNode) +
                                                      0x78, 0);
@@ -831,7 +842,8 @@ void DeliverPendingOps(uint64_t loadBias) {
                                             stderr,
                                             "fl: [archive-ops] MOVIE-CHAIN "
                                             "data=%p map=%p rec=%p wired "
-                                            "into node+0x38\n", dataBuf,
+                                            "into node+0x38 (content-base "
+                                            "semantics, L139)\n", dataBuf,
                                             mapObj, recObj);
                                     }
                                 }

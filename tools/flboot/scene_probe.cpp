@@ -169,6 +169,73 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             if (req > 0x10000ull) {
                 ReadU32(req + 0x38, &v32); reqState = v32;
                 ReadU32(req + 0x26d8, &v32); reqErr = v32;
+                // L138: pump-struct state - the pump's param_1 is either
+                // req or req+0x80 (FUN_002f4f30 adds 0x80); dump BOTH
+                // candidate bases' fields to pin which is live:
+                // stream base (+0x8), mode/read pair (+0x10,+0x14),
+                // total (+0x18), scan cursor (+0x1c), the established
+                // req+0x25a0/0x25a8 scan fields, the +0x80-shifted
+                // 0x4b4..0x4bb qwords (scan buffer, accumulated, EOF
+                // flag, lock depth), and the decoder ring head/tail at
+                // +0x2668.
+                {
+                    static uint64_t l_sig = 0xffffffffffffffffull;
+                    static int l_pn = 0;
+                    uint64_t p88 = 0, p90 = 0, q25a0 = 0, q25a8 = 0;
+                    uint64_t p2620 = 0, p2628 = 0, p2630 = 0;
+                    uint32_t p98 = 0, p9c = 0, p2638 = 0, r2660 = 0;
+                    uint32_t r2668 = 0, r266c = 0, r2670 = 0;
+                    uint64_t buf0 = 0, bufMid = 0, d8 = 0;
+                    ReadU64(req + 0x88, &p88);
+                    if (p88 > 0x10000ull) {
+                        ReadU64(p88, &buf0);
+                        ReadU64(p88 + 0x2e000, &bufMid);
+                    }
+                    uint64_t wrk = 0;
+                    ReadU64(req + 0x70, &wrk);
+                    if (wrk > 0x10000ull) ReadU64(wrk + 0xd8, &d8);
+                    ReadU64(req + 0x90, &p90);
+                    ReadU32(req + 0x98, &p98);
+                    ReadU32(req + 0x9c, &p9c);
+                    ReadU64(req + 0x25a0, &q25a0);
+                    ReadU64(req + 0x25a8, &q25a8);
+                    ReadU64(req + 0x2620, &p2620);
+                    ReadU64(req + 0x2628, &p2628);
+                    ReadU64(req + 0x2630, &p2630);
+                    ReadU32(req + 0x2638, &p2638);
+                    ReadU32(req + 0x2660, &r2660);
+                    ReadU32(req + 0x2668, &r2668);
+                    ReadU32(req + 0x266c, &r266c);
+                    ReadU32(req + 0x2670, &r2670);
+                    uint64_t sig = p88 ^ (p90 << 1) ^ ((uint64_t)p98 << 2) ^
+                                   ((uint64_t)p9c << 3) ^ q25a0 ^ (q25a8 << 1) ^
+                                   p2620 ^ (p2628 << 1) ^ ((uint64_t)p2638 << 2) ^
+                                   ((uint64_t)r2660 << 3) ^
+                                   ((uint64_t)r2668 << 4) ^ ((uint64_t)r266c << 5) ^
+                                   buf0 ^ (bufMid << 1) ^ d8;
+                    if (sig != l_sig && l_pn < 40) {
+                        ++l_pn;
+                        l_sig = sig;
+                        std::fprintf(stderr,
+                                     "fl: [PUMPSTATE] p88=0x%llx p90=0x%llx "
+                                     "p98=0x%x p9c=0x%x q25a0=0x%llx "
+                                     "q25a8=0x%llx p2620=0x%llx p2628=0x%llx "
+                                     "p2630=0x%llx p2638=0x%x r2660=0x%x "
+                                     "r2668=0x%x r266c=0x%x r2670=0x%x "
+                                     "buf0=%016llx bufMid=%016llx wd8=0x%llx\n",
+                                     (unsigned long long)p88,
+                                     (unsigned long long)p90, p98, p9c,
+                                     (unsigned long long)q25a0,
+                                     (unsigned long long)q25a8,
+                                     (unsigned long long)p2620,
+                                     (unsigned long long)p2628,
+                                     (unsigned long long)p2630, p2638, r2660,
+                                     r2668, r266c, r2670,
+                                     (unsigned long long)buf0,
+                                     (unsigned long long)bufMid,
+                                     (unsigned long long)d8);
+                    }
+                }
                 uint64_t work = 0;
                 if (ReadU64(req + 0x70, &work) && work > 0x10000ull) {
                     reqWork = work;

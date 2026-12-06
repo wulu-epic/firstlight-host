@@ -138,7 +138,7 @@ void DumpThread(HANDLE th, DWORD tid) {
         // the GPU ring read pointer **(int**)(obj+0x1ba0) to come within
         // 7 dwords of the write cursor.  Dump the whole ring-management
         // block (+0x1b70..+0x1bf0) + the read-pointer deref.
-        for (int i = 0x16e; i <= 0x27e; ++i) {
+        for (int i = 0x36e; i <= 0x37e; ++i) {
             uint64_t v = 0;
             if (SafeReadU64(obj + i * 8, &v) && v != 0) {
                 std::fprintf(stderr, "watchdog:   qring[+%x]=0x%llx\n", i * 8,
