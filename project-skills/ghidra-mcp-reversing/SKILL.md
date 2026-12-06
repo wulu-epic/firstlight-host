@@ -89,6 +89,19 @@ ghidra_eboot.elf -noanalysis -scriptPath build-clang/ghidra_scripts \
 -postScript <Script>.java
 ```
 
+**Interactive alternative: the GhidraMCP server (preferred for xref
+chasing, 2026-12-06).** For multi-hop questions ("what calls X, and what
+calls the caller of X"), a headless WiringDump round trip costs ~20s per
+hop. The registered `ghidra` MCP server (LaurieWired/GhidraMCP 2.0,
+headless mode over the same FLPort project, no GUI) answers those
+interactively: `decompile_function`, xref/listing tools, rename —
+structured JSON, seconds per call, no script files. It is registered as a
+stdio MCP server in `~/.pi/agent/mcp.json` (the host launches it per
+session); `scripts/ghidra-mcp-serve.sh` runs the same thing manually.
+The WiringDump script loop below stays the method of record for anything
+the MCP tool surface does not cover (custom probes, raw instruction
+dumps, bulk listing scripts).
+
 Conventions that prevent recurring pain:
 
 - **One script, one question.** Each `WiringDump<N>.java` answers exactly one
@@ -260,6 +273,13 @@ that file, not a re-statement here.
 
 ## Revision log
 
+- **2026-12-06 (GhidraMCP server wired in).** Added the GhidraMCP 2.0
+  headless MCP server as the preferred interactive access path for
+  xref chasing and decompile loops (Section 3): verified live against
+  FLPort (27,151 functions listed via `list_functions`), registered as a
+  stdio server in `~/.pi/agent/mcp.json`, launcher at
+  `scripts/ghidra-mcp-serve.sh`. WiringDump scripts remain the method of
+  record for custom probes.
 - **2026-12-03 (slim-down).** Cut Section 7's write-loop restatement and
   Section 9's self-improvement body after explicit review flagged them as
   `smart-debugging` duplication that adds ceremony cost without RE-specific
