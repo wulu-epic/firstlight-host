@@ -49,6 +49,15 @@ constexpr uint64_t kGuestHi = 0x11000 + 0x1000000;
 constexpr uint64_t kWaitSpinLo = 0x61bb00;
 constexpr uint64_t kWaitSpinHi = 0x61bc00;
 
+// L128: the NAL scanner's start-code scan loop (guest FUN_002ff5c0,
+// host 0x30f5e0-0x30f680): a thread resident here is scanning bytes
+// at [r11]/[r11+1]/[r11+2] with a jbe back-edge. g166 showed a thread
+// resident across 34 samples = the read-freeze suspect. Dump the scan
+// registers (r11 = the cursor, rbx = the base, r9/r10 = the end/limit
+// candidates) plus the bytes at the cursor.
+constexpr uint64_t kNalScanLo = 0x30f5e0;
+constexpr uint64_t kNalScanHi = 0x30f680;
+
 bool SafeReadU64(uint64_t addr, uint64_t* out) {
     __try {
         *out = *reinterpret_cast<const uint64_t*>(addr);
@@ -77,6 +86,27 @@ void DumpThread(HANDLE th, DWORD tid) {
     // thread is in the decoded wait spin, dump slot/target + the
     // counter table entries - the exact discriminator for what the
     // loop is waiting on.
+    if (rip >= kNalScanLo && rip < kNalScanHi) {
+        std::fprintf(stderr,
+                     "watchdog:   NALSCAN cursor=0x%llx base=0x%llx "
+                     "rax=0x%llx rdx=0x%llx r8=0x%llx r9=0x%llx r10=0x%llx r14=0x%llx r15=0x%llx\n",
+                     static_cast<unsigned long long>(ctx.R11),
+                     static_cast<unsigned long long>(ctx.Rbx),
+                     static_cast<unsigned long long>(ctx.Rax),
+                     static_cast<unsigned long long>(ctx.Rdx),
+                     static_cast<unsigned long long>(ctx.R8),
+                     static_cast<unsigned long long>(ctx.R9),
+                     static_cast<unsigned long long>(ctx.R10),
+                     static_cast<unsigned long long>(ctx.R14),
+                     static_cast<unsigned long long>(ctx.R15));
+        uint64_t v = 0;
+        if (SafeReadU64(ctx.R11, &v)) {
+            std::fprintf(stderr, "watchdog:   NALSCAN [cursor]=0x%016llx\n",
+                         static_cast<unsigned long long>(v));
+        } else {
+            std::fprintf(stderr, "watchdog:   NALSCAN [cursor] unreadable\n");
+        }
+    }
     if (rip >= kWaitSpinLo && rip < kWaitSpinHi) {
         uint64_t slot = 0, target = 0, tbl = 0, obj = ctx.R12;
         const bool gotSlot = SafeReadU64(obj + 0x124, &slot);

@@ -587,11 +587,21 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 ReadU64(rq + 0x2690, &c980);
                 ReadU64(rq + 0x26a0, &c950);
                 ReadU64(rq + 0x70, &w70);
+                // L128: the NAL-slicing driver's fields (FUN_002ffc70):
+                // +0x25a0 = the scan buffer, +0x25a8 = the remaining
+                // bytes (the scan size the caller passes; observed
+                // garbage 0x3941fff800 = 245GB in g166/167), +0x25c0 =
+                // the consumed total.
+                uint64_t q25a0 = 0, q25a8 = 0, q25c0 = 0;
+                ReadU64(rq + 0x25a0, &q25a0);
+                ReadU64(rq + 0x25a8, &q25a8);
+                ReadU64(rq + 0x25c0, &q25c0);
                 std::fprintf(stderr,
                              "fl: [archive-ops] REQ2STEP-P#%d state=%u "
                              "work=0x%llx kind=%u slotIdx=%u decClaim=0x%x "
                              "decObj=0x%llx ring2680=%llu fq27ec=%llu "
-                             "fq27e8=%llu c980res=%llu c950res=%llu\n",
+                             "fq27e8=%llu c980res=%llu c950res=%llu "
+                             "q25a0=0x%llx q25a8=0x%llx q25c0=%llu\n",
                              g_q2stepTick, rstate, (unsigned long long)w70,
                              kind, slotIdx, decSlot,
                              (unsigned long long)decObj,
@@ -599,7 +609,10 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)fqIn,
                              (unsigned long long)fqCnt,
                              (unsigned long long)c980,
-                             (unsigned long long)c950);
+                             (unsigned long long)c950,
+                             (unsigned long long)q25a0,
+                             (unsigned long long)q25a8,
+                             (unsigned long long)q25c0);
             }
         }
 
