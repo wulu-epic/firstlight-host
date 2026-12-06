@@ -78,6 +78,11 @@ decoded frames are VISIBLE through the engine's GNM texture draws
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
+Plan: docs/plans/2026-12-06-first-light-phase3-rendered-content.md
+(Gate 0 = the splash VISIBILITY audit, then the PM4 command processor,
+the Vulkan backend behind the ADR-017 seam, GCN -> SPIR-V, and the
+texture pipeline).
+
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
 Phase 3 swaps the Vulkan swapchain behind the same seam.
