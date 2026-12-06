@@ -12,6 +12,8 @@
 // Usage: flboot <path-to-eboot.bin> [--game-root LAYERS] [--no-splash]
 #include <csetjmp>
 #include <cstdint>
+
+#include "host/present.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -141,6 +143,7 @@ int main(int argc, char** argv) {
     std::string gameRoot;
     unsigned watchdogSeconds = 0;
     bool noSplash = false;
+    bool presentTest = false;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
         if (std::string(argv[i]) == "--watchdog-seconds")
@@ -148,6 +151,12 @@ int main(int argc, char** argv) {
     }
     for (int i = 2; i < argc; ++i) {
         if (std::string(argv[i]) == "--no-splash") noSplash = true;
+        if (std::string(argv[i]) == "--present-test") presentTest = true;
+        if (std::string(argv[i]) == "--present-gdi") {
+            // G2 ops flag: force the GDI presenter even when the Vulkan
+            // runtime is alive (exercises the ADR-017 fallback contract).
+            fl::host::SetPresentForceGdi(true);
+        }
     }
     std::vector<std::string> rootLayers;
     if (!gameRoot.empty()) {
@@ -299,6 +308,42 @@ int main(int argc, char** argv) {
     }
     // Milestone 2: the game's own boot splash through the ADR-017 seam
     // (ADR-020 bridge) - before the guest entry owns the loop.
+    if (presentTest) {
+        // G2 isolation drive: present synthetic BGRA frames through the
+        // chosen backend (with a mid-loop window resize to force the
+        // swapchain out-of-date/recreate path), then exit.  No guest.
+        std::vector<uint8_t> frame(1920 * 1080 * 4);
+        for (int i = 0; i < 240; ++i) {
+            const uint8_t b = static_cast<uint8_t>(i);
+            for (int y = 0; y < 1080; y += 1) {
+                uint8_t* row = frame.data() + static_cast<size_t>(y) * 1920 * 4;
+                std::memset(row, b, 4);
+                std::memset(row + 4, static_cast<uint8_t>(255 - b), (1920 - 1) * 4);
+            }
+            if (i == 20) {
+                // Bring the presenter window to the top so screen captures
+                // show the Vulkan content (the window is created lazily on
+                // the first PresentFrame, so this waits until it exists).
+                if (HWND w = FindWindowA("fl_present", nullptr)) {
+                    SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                }
+            }
+            if (i == 40) {
+                // Force the out-of-date path: resize the window.
+                std::fprintf(stderr, "[g2-test] resizing window\n");
+                if (HWND w = FindWindowA("fl_present", nullptr)) {
+                    SetWindowPos(w, nullptr, 100, 100, 1600, 900,
+                                 SWP_NOZORDER | SWP_SHOWWINDOW);
+                }
+            }
+            fl::host::PresentFrame(frame.data(), 1920, 1080);
+            Sleep(16);
+        }
+        std::fprintf(stderr, "[g2-test] done presented=%u\n",
+                     fl::host::PresentedFrameCount());
+        return 0;
+    }
     if (!noSplash) fl::boot::PlayBootSplash(rootLayers);
     if (setjmp(g_exitJmp) == 0) {
         fl::loader::InvokeEntry(result.entry, &params, &GameExit);

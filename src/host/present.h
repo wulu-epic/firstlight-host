@@ -20,4 +20,8 @@ unsigned PresentedFrameCount();
 // only counts frames - keeps the unit-test suite window-free.
 void SetPresentHeadless(bool headless);
 
+// Test/ops seam: force the GDI backend even when the Vulkan runtime is
+// alive (the G2 fallback contract is exercised this way live).
+void SetPresentForceGdi(bool force);
+
 }  // namespace fl::host

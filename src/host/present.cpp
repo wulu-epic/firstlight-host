@@ -1,12 +1,16 @@
 #include "present.h"
 
-#include "../base/log.h"
+#include "present_internal.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
+#include "../base/log.h"
+#include "../gpu/vulkan_swapchain.h"
+
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -14,46 +18,17 @@
 
 namespace fl::host {
 namespace {
-
 std::mutex g_mtx;
+std::condition_variable g_cv;
 std::vector<uint8_t> g_frame;
 int g_width = 0;
 int g_height = 0;
+uint64_t g_seq = 0;  // bumped per presented frame; the UI thread waits on it
 std::atomic<unsigned> g_presented{0};
 std::atomic<bool> g_uiStarted{false};
 std::atomic<bool> g_headless{false};
+std::atomic<bool> g_forceGdi{false};
 HWND g_hwnd = nullptr;
-
-void PaintWindow(HWND hwnd) {
-    std::vector<uint8_t> local;
-    int w = 0, h = 0;
-    {
-        std::lock_guard<std::mutex> lk(g_mtx);
-        local = g_frame;
-        w = g_width;
-        h = g_height;
-    }
-    if (w <= 0 || h <= 0 || local.empty()) return;
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(hwnd, &ps);
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;  // top-down
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    // Quality scaling: the window client is rarely pixel-identical to the
-    // frame (DPI, work-area fit), and nearest-neighbor looks like a 720p
-    // upscale (observed in the Milestone 2 splash).
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, local.data(),
-                  &bmi, DIB_RGB_COLORS, SRCCOPY);
-    EndPaint(hwnd, &ps);
-}
 
 // Sizes the window once, to fit the first frame into the work area at its
 // native aspect ratio (1:1 when it fits).
@@ -83,7 +58,13 @@ void EnsureWindowSizedFor(int w, int h) {
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT:
-            PaintWindow(hwnd);
+            if (present_internal::VulkanAlive()) {
+                // Vulkan owns the window pixels in this mode; a GDI paint
+                // would corrupt the presented image.  Validate only.
+                ValidateRect(hwnd, nullptr);
+            } else {
+                present_internal::GdiPaint(hwnd);
+            }
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -110,6 +91,42 @@ void UiThreadMain() {
                static_cast<unsigned long>(GetLastError()));
         return;
     }
+
+    // G2: try the Vulkan backend first; GDI stays the fallback (ADR-017).
+    bool vulkan = false;
+    if (!g_forceGdi.load() &&
+        present_internal::VulkanInit(g_hwnd, 1280, 720)) {
+        vulkan = true;
+        FL_LOG("fl: present backend = VULKAN (%s)",
+               present_internal::VulkanDeviceName());
+    } else {
+        FL_LOG("fl: present backend = GDI%s",
+               g_forceGdi.load() ? " (forced)" : "");
+    }
+
+    if (vulkan) {
+        // Push-driven loop: pump messages, present newly-arrived frames.
+        // The wait wakes on each new frame (cv notify) or every 100 ms so
+        // messages keep flowing during idle gaps.
+        uint64_t lastSeen = 0;
+        for (;;) {
+            MSG msg;
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) return;
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            {
+                std::unique_lock<std::mutex> lk(g_mtx);
+                g_cv.wait_for(lk, std::chrono::milliseconds(100),
+                              [&] { return g_seq != lastSeen; });
+            }
+            if (g_seq != lastSeen) {
+                lastSeen = g_seq;
+                present_internal::VulkanPumpFrame();
+            }
+        }
+    }
     MSG msg;
     while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -124,6 +141,19 @@ void EnsureUiThread() {
 }
 
 }  // namespace
+
+namespace present_internal {
+
+bool CopyFrame(std::vector<uint8_t>* out, int* w, int* h) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    if (g_width <= 0 || g_height <= 0 || g_frame.empty()) return false;
+    *out = g_frame;
+    *w = g_width;
+    *h = g_height;
+    return true;
+}
+
+}  // namespace present_internal
 
 void PresentFrame(const void* bgraPixels, int width, int height) {
     if (bgraPixels == nullptr || width <= 0 || height <= 0) return;
@@ -142,13 +172,16 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
         const size_t bytes = static_cast<size_t>(width) * height * 4;
         g_frame.resize(bytes);
         std::memcpy(g_frame.data(), bgraPixels, bytes);
+        ++g_seq;
     }
-    if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+    g_cv.notify_all();
 }
 
 unsigned PresentedFrameCount() { return g_presented.load(); }
 
 void SetPresentHeadless(bool headless) { g_headless.store(headless); }
+
+void SetPresentForceGdi(bool force) { g_forceGdi.store(force); }
 
 }  // namespace fl::host
 
@@ -158,6 +191,7 @@ namespace fl::host {
 void PresentFrame(const void*, int, int) {}
 unsigned PresentedFrameCount() { return 0; }
 void SetPresentHeadless(bool) {}
+void SetPresentForceGdi(bool) {}
 }  // namespace fl::host
 
 #endif

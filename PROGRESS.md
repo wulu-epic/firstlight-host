@@ -107,10 +107,10 @@ HLE-TLS contract; the boot-time .bsf preload), and the measured
 AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 
 **Next: Phase 3's goal ladder (docs/plans/2026-12-06-first-light-
-phase3-rendered-content.md) - G0 (the VISIBILITY audit) and G1 (the
-PM4 command stream decoded + recorded) are DONE (L144/L145); the
-next active goal = G2: the Vulkan backend alive behind the ADR-017
-seam.** The M2 history below stands as the record of the host-side
+phase3-rendered-content.md) - G0/G1/G2 are DONE (L144/L145/L146: the
+splash now presents THROUGH VULKAN on the RTX 4060); the next active
+goal = G3: the four decoder surfaces (0xd1000000 family) as sampled
+Vulkan images - measure the tiling question first.** The M2 history below stands as the record of the host-side
 bridge that predates the engine-native chain:
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
@@ -662,10 +662,17 @@ compiles/tests green first.
    measured alignment law payload=count+1, the recorder, the live
    novelty-triggered stream recorder with the IB follow); the draws
    are NAMED (sceGnmDrawIndexAuto export calls, vertex counts 4/3);
-   the consumed-NOP preserves the count field. NEXT = G2: the Vulkan
-   backend alive behind the ADR-017 seam (device + swapchain, a clear
-   color through Vulkan, GDI fallback intact). Then G3 (the decoded
-   surfaces as sampled images), G4 (the movie shaders
+   the consumed-NOP preserves the count field.
+   G2 is DONE (2026-12-06, L146): the Vulkan backend is ALIVE behind
+   the ADR-017 seam - runtime-loaded (three-tier function
+   resolution), device/swapchain/staging/present on the RTX 4060, the
+   host-driven clear color and THE ENGINE'S OWN SPLASH presenting
+   through Vulkan (screenshot-verified), GDI fallback intact
+   (--present-gdi). Two measured laws are now contracts: the
+   device-lost copy-clip law (VkBufferImageCopy does NOT clip) and
+   the swapchain-scoped semaphore law. NEXT = G3: the four decoder
+   surfaces (0xd1000000 family) as sampled Vulkan images - measure
+   the tiling question first. Then G4 (the movie shaders
    vs=0x16da9d200 / ps=0x16da92000 to SPIR-V), G5 (THE GATE: the
    engine's own splash renders through its own draws). The L144
    AuInfo fix (size at +0x10, not the +0 tag) is already in with a
@@ -1480,6 +1487,50 @@ The visibility gap is EXACTLY Phase 3 Workstream A (PM4 decode)
 between here and rendered content. | FACT (g200 audit + g201
 struct dump + g202 fixed run; RED->GREEN test cycle verified,
 409 green) | `g200.log`-`g202.log` |
+| L146 | **G2 DONE: the Vulkan backend is ALIVE behind the ADR-017
+seam - the splash presents through a real GPU API (RTX 4060).**
+(a) Vendored Khronos Vulkan headers (Apache-2.0 OR MIT;
+third_party/vulkan + vk_video, header version 370) - no link-time
+dependency: the loader DLL (vulkan-1.dll) is loaded at runtime and
+every function resolves through vkGetInstanceProcAddr /
+vkGetDeviceProcAddr. (b) The loader resolves in THREE TIERS -
+measured law: vkGetInstanceProcAddr(nullptr, name) returns NULL
+for anything beyond the null-instance core (vkCreateInstance,
+vkEnumerateInstanceVersion, vkEnumerateInstanceExtensionProperties);
+instance-level fns (incl. WSI) resolve only against a real instance
+WITH their extensions enabled; device-level fns (incl.
+VK_KHR_swapchain) only against a device WITH the extension.
+(c) New module src/gpu: VulkanSwapchain = instance -> Win32
+surface -> device pick (first DISCRETE GPU whose queue family 0 is
+graphics+present) -> device -> swapchain (BGRA8_UNORM preferred,
+FIFO) -> staging upload -> copy -> present; any failure reports
+false and the presenter falls back to GDI (ADR-017 contract;
+--present-gdi forces it, verified live: "present backend = GDI
+(forced)"). (d) present.cpp split into the seam + GDI backend
+(present_gdi.cpp) + Vulkan backend (present_vulkan.cpp) behind
+present_internal.h; the UI thread owns all Vulkan objects and
+presents push-driven (cv-woken) per arrived frame. (e) THE
+DEVICE-LOST LAW (the big one): VkBufferImageCopy does NOT clip -
+copying a 1920x1080 frame into a stale 1262x673 swapchain image
+page-faults the GPU and VK_ERROR_DEVICE_LOST (-4) surfaces at the
+NEXT submit (g226-g230: looked like a swapchain-recreation bug,
+was NOT; the recreate was innocent). Fix: clip the copy extent to
+the image and keep the source pitch via bufferRowLength/
+bufferImageHeight. (f) Swapchain-scoped semaphores: a present
+rejected with OUT_OF_DATE leaves the render semaphore signaled
+(its wait never consumed it) and re-signaling it fails the next
+submit (g219/g222) - fresh semaphores per swapchain generation.
+(g) The acceptance drives, all verified LIVE: the host-driven
+clear color reaches the window through Vulkan (init drive;
+"[g2-vk] clear color presented"); the engine's own splash
+presents through Vulkan - screenshots show the purple First Light
+swirl with live video variance across captures (PrintWindow
+PW_RENDERFULLCONTENT; backend log: VULKAN on the RTX 4060;
+--present-test presents a synthetic gradient for isolation).
+(h) 4 loader tests (417 green); VkLoadTrace prints only on
+failure paths. NEXT = G3: the four decoder surfaces as sampled
+Vulkan images (measure the tiling question first). | FACT(g217-g248: logs + screenshots + the isolation drive) |
+`g217.log`-`g248.log` |
 | L145 | **G1 DONE (the goal ladder's first build goal): the PM4
 command stream is DECODED, RECORDED, and the draws are NAMED.**
 (a) New module `src/gpu`: `ICommandSink` (the seam the instant-GPU

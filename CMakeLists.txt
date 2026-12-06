@@ -87,6 +87,8 @@ add_library(fl_host STATIC
   src/host/tp_heal.cpp
   src/host/crash_guard.cpp
   src/host/present.cpp
+  src/host/present_gdi.cpp
+  src/host/present_vulkan.cpp
   src/pkg/blob_source.cpp
   src/pkg/pkg_file.cpp
   src/pkg/param_sfo.cpp
@@ -113,6 +115,11 @@ add_library(fl_host STATIC
   src/media/splash_player.cpp
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
+  src/gpu/vulkan_loader.cpp
+  src/gpu/vulkan_swapchain.cpp
+  src/gpu/vulkan_swapchain_teardown.cpp
+  src/gpu/vulkan_staging.cpp
+  src/gpu/vulkan_present.cpp
   src/hle/libgnm_stream_record.cpp
 )
 # Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
@@ -131,6 +138,7 @@ else()
   set(FL_FFMPEG_DLLS "")
 endif()
 target_include_directories(fl_host PUBLIC src)
+target_include_directories(fl_host SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 target_include_directories(fl_host PRIVATE third_party/puff)
 target_include_directories(fl_host PUBLIC third_party/shad_printf)
 
@@ -218,6 +226,7 @@ add_executable(fl_tests
   tests/libgnm_submit_test.cpp
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
+  tests/vulkan_loader_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
   tests/media_yuv_test.cpp

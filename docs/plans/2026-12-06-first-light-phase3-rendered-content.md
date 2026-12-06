@@ -41,13 +41,16 @@ test-visible; the Vulkan executor plugs in at the same seam in G2).
       the consumed-NOP now preserves the count field so stream walks
       stay aligned - a G1-discovered fix).
 
-### G2 - the Vulkan backend is alive behind the seam
+### G2 - the Vulkan backend is alive behind the seam - **DONE (2026-12-06, L146)**
 Device + swapchain (Win32 surface) behind `PresentFrame`; GDI stays as
 the fallback backend.
-**Acceptance:**
-- [ ] A host-driven clear color reaches the window through Vulkan.
-- [ ] GDI fallback still presents (seam contract, ADR-017).
-- [ ] 409 tests green; no guest-side behavior change.
+- [x] A host-driven clear color reaches the window through Vulkan
+      (init drive; RTX 4060, BGRA8_UNORM, FIFO).
+- [x] GDI fallback still presents (seam contract, ADR-017; forced via
+      --present-gdi, verified live).
+- [x] 417 tests green; no guest-side behavior change (the guest still
+      presents through the seam; the engine splash now displays
+      THROUGH VULKAN - screenshots in the g245/g246 runs).
 
 ### G3 - the decoded splash surface is a sampled Vulkan image
 The TC/texture path: engine texture descriptors (the state-emitter
@@ -102,4 +105,8 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   G0 already DONE via the Gate 0 audit (L144).
 - **2026-12-06 (later):** G1 DONE (L145) - the PM4 decoder + recorder
   modules, the alignment law, the count-preserving NOP fix, and the
-  draw-export naming handler. Next active goal: G2.
+  draw-export naming handler.
+- **2026-12-06 (later still):** G2 DONE (L146) - the Vulkan loader
+  (three-tier resolution), the device/swapchain/staging/present stack,
+  the device-lost copy-clip law, the swapchain-scoped semaphore law,
+  and the splash presenting through Vulkan live. Next active goal: G3.

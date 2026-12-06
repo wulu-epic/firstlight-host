@@ -373,3 +373,42 @@ backend for the libSceVideodec HLE (6 imported NIDs), so Track 2
 bridge is explicitly temporary host-side sequencing; when the engine's
 movie player reaches its state, it drives the same fl::media seam and
 the host-side boot trigger is removed.
+
+## ADR-021: Vulkan presentation backend behind the ADR-017 seam (2026-12-06, L146)
+
+**Status:** Accepted, implemented (goal ladder G2).
+
+**Context:** Phase 3's goal ladder requires a real GPU behind the
+present seam; the Milestone-2 GDI bridge is the fallback, not the
+destination. The host has a Vulkan 1.4 runtime (measured: RTX 4060,
+loader DLL in System32) and no SDK install.
+
+**Decision:** a runtime-loaded backend (no link-time Vulkan
+dependency): `vulkan-1.dll` loads via LoadLibrary, and every function
+resolves through vkGetInstanceProcAddr / vkGetDeviceProcAddr in THREE
+TIERS - null-instance core, instance-level (only for an instance with
+the WSI extensions enabled), device-level (only for a device with
+VK_KHR_swapchain). Measured: vkGetInstanceProcAddr(nullptr, name)
+returns NULL for everything beyond the core trio. The presenter tries
+Vulkan first, falls back to GDI on ANY init failure (--present-gdi
+forces GDI; verified live).
+
+Two platform laws were measured on the way and are now contracts:
+1. **The device-lost copy-clip law**: VkBufferImageCopy does NOT clip.
+   Copying a 1920x1080 frame into a stale 1262x673 swapchain image
+   page-faults the GPU and VK_ERROR_DEVICE_LOST surfaces at the NEXT
+   submit - which looks like a swapchain-recreation bug and is not.
+   Copy extents must be clipped to the image, with the source pitch
+   kept via bufferRowLength/bufferImageHeight.
+2. **The swapchain-scoped semaphore law**: a present rejected with
+   OUT_OF_DATE leaves the render semaphore signaled (its wait never
+   consumed it); re-signaling a signaled semaphore fails the next
+   submit. Semaphores are created and destroyed with each swapchain
+   generation.
+
+**Consequences:** the engine's own splash presents through Vulkan
+(verified live with screenshots: the purple First Light swirl, live
+video variance across captures). The host UI thread owns all Vulkan
+objects and presents push-driven per arrived frame. G3/G4/G5 build on
+this stack (decoded surfaces as sampled images, SPIR-V shaders, the
+engine's own draws).
