@@ -134,6 +134,27 @@ void DumpThread(HANDLE th, DWORD tid) {
                 }
             }
         }
+        // L137: the ring-submit spin (FUN_0018da50 @0x18dc3a) waits for
+        // the GPU ring read pointer **(int**)(obj+0x1ba0) to come within
+        // 7 dwords of the write cursor.  Dump the whole ring-management
+        // block (+0x1b70..+0x1bf0) + the read-pointer deref.
+        for (int i = 0x16e; i <= 0x27e; ++i) {
+            uint64_t v = 0;
+            if (SafeReadU64(obj + i * 8, &v) && v != 0) {
+                std::fprintf(stderr, "watchdog:   qring[+%x]=0x%llx\n", i * 8,
+                             static_cast<unsigned long long>(v));
+            }
+        }
+        uint64_t rpHolder = 0;
+        if (SafeReadU64(obj + 0x1ba0, &rpHolder) && rpHolder != 0) {
+            uint64_t rp = 0;
+            if (SafeReadU64(rpHolder, &rp)) {
+                std::fprintf(stderr,
+                             "watchdog:   QRING rpHolder=0x%llx gpuRead=%u\n",
+                             static_cast<unsigned long long>(rpHolder),
+                             static_cast<unsigned>(rp));
+            }
+        }
         // Frame command-buffer dump: the counter-writing event packets
         // (0xc0044700 family) are emitted into the FRAME's cmd-buffer
         // writer at [obj+0x1dca0]+8, not the queue ring.

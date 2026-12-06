@@ -300,17 +300,26 @@ void SatisfyFenceWaitContract() {
         std::memcpy(&writeCur, obj + 0x1bc0, sizeof writeCur);
         if (ringBase != 0 && writeCur >= ringBase &&
             writeCur - ringBase < 0x100000) {
-            const uint32_t dwords =
+            // Keep a healthy consumer lag: the engine's wrap-safe check
+            // (uVar5 = fetchPtr - written; spin while (uVar5-1)+
+            // ((uVar5>>18)&0x2000) < 7) proceeds when the GPU fetch
+            // pointer lags the write cursor by 1..0x1FF8 dwords and
+            // spins at lag 0 or lag >= 0x1FF9 (g174/g176 live-verified
+            // both sides).  Park the pointer half a window behind.
+            const uint32_t written =
                 static_cast<uint32_t>((writeCur - ringBase) >> 2);
-            uint32_t cur = 0;
-            std::memcpy(&cur, reinterpret_cast<const void*>(rpHolder),
-                        sizeof cur);
-            if (cur < dwords) {
-                std::memcpy(reinterpret_cast<void*>(rpHolder), &dwords,
-                            sizeof dwords);
-                FL_LOG("fl: gnm ring read ptr %u -> %u dwords (instant GPU "
-                       "consumed, L137)",
-                       cur, dwords);
+            if (written > 0x1000) {
+                const uint32_t target = written - 0x1000;
+                uint32_t cur = 0;
+                std::memcpy(&cur, reinterpret_cast<const void*>(rpHolder),
+                            sizeof cur);
+                if (cur < target) {
+                    std::memcpy(reinterpret_cast<void*>(rpHolder), &target,
+                                sizeof target);
+                    FL_LOG("fl: gnm ring read ptr %u -> %u dwords (written "
+                           "%u; instant GPU consumed, L137)",
+                           cur, target, written);
+                }
             }
         }
     }

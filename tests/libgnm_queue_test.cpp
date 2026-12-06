@@ -148,23 +148,26 @@ TEST(gnm_dingdong_advances_gpu_ring_read_pointer) {
                           reinterpret_cast<uint64_t>(ring)};
     std::memcpy(obj + 0x10, writer, sizeof writer);
 
-    // GPU read pointer: *(u32*)rpHolder.
+    // GPU read pointer: *(u32*)rpHolder.  The instant-GPU parks it
+    // half a window (0x1000 dwords) behind the write cursor - the
+    // engine's wrap-safe check proceeds only for lag 1..0x1FF8
+    // (lag 0 spins too, g176 live-verified).
     static uint32_t gpuRead = 0;
     const uint64_t rpHolder = reinterpret_cast<uint64_t>(&gpuRead);
     std::memcpy(obj + 0x1ba0, &rpHolder, sizeof rpHolder);
-    // Ring base + write cursor: 64 dwords written since base.
+    // Ring base + write cursor: 0x2000 dwords written since base.
     const uint64_t ringBase = 0x14be84000ull;
-    const uint64_t writeCur = ringBase + 64 * 4;
+    const uint64_t writeCur = ringBase + 0x2000 * 4;
     std::memcpy(obj + 0x1bb0, &ringBase, sizeof ringBase);
     std::memcpy(obj + 0x1bc0, &writeCur, sizeof writeCur);
 
     fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
     fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
-    CHECK_EQ(gpuRead, 64u);
+    CHECK_EQ(gpuRead, 0x1000u);
 
-    // Idempotent: a second kick with no new writes does not regress.
+    // Idempotent-monotone: a second kick with no new writes keeps it.
     fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
-    CHECK_EQ(gpuRead, 64u);
+    CHECK_EQ(gpuRead, 0x1000u);
 }
 
 // The final instant-GPU guarantee: even when the frame writer carries
