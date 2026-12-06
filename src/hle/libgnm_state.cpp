@@ -1,5 +1,7 @@
 #include "libgnm_state.h"
 
+#include <atomic>
+
 #include "../base/log.h"
 #include "hle/kernel_errors.h"
 #include "libgnm_regstate.h"
@@ -122,6 +124,29 @@ uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
     (void)a4;
     (void)a5;
     (void)a6;
+    return EmitStateSpanCore(cmd, sizeInDwords);
+}
+
+// G1: sceGnmDrawIndexAuto's own handler - the DRAW COMMAND flows
+// through this EXPORT (the engine builds draws as HLE calls, not as
+// pre-built PM4). The placeholder silently NOP-filled the span (ADR-006
+// violation surfaced by the G1 audit); this handler names every draw
+// and its parameters (bounded), then fills the span as before - the
+// real packet emission is G2's cmdproc work.
+uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
+                                      int64_t a3, int64_t a4, int64_t a5,
+                                      int64_t a6) {
+    static std::atomic<uint32_t> nLogged{0};
+    if (nLogged.fetch_add(1) < 24) {
+        FL_LOG("[g1-draw] DrawIndexAuto cmd=%llx dwords=%lld args=%llx %llx"
+               " %llx %llx",
+               static_cast<unsigned long long>(cmd),
+               static_cast<long long>(sizeInDwords),
+               static_cast<unsigned long long>(a3),
+               static_cast<unsigned long long>(a4),
+               static_cast<unsigned long long>(a5),
+               static_cast<unsigned long long>(a6));
+    }
     return EmitStateSpanCore(cmd, sizeInDwords);
 }
 
@@ -250,7 +275,6 @@ void InstallLibgnmState(nids::Registry* reg) {
         "Kx-h-nWQJ8A", // sceGnmSetCsShaderWithModifier
     };
     const char* otherEmitters[] = {
-        "GGsn7jMTxw4", // sceGnmDrawIndexAuto (draw cmd, not shader state)
         "1qXLHIpROPE", // sceGnmInsertWaitFlipDone (sync cmd, not shader state)
     };
     for (const char* nid11 : vsEmitters) {
@@ -300,6 +324,14 @@ void InstallLibgnmState(nids::Registry* reg) {
         if (nids::NidValueFrom11(nid11, &nid)) {
             reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
                             &GnmEmitStatePlaceholder);
+        }
+    }
+    // G1: the draw command export gets its own naming handler.
+    {
+        uint64_t nid = 0;
+        if (nids::NidValueFrom11("GGsn7jMTxw4", &nid)) {
+            reg->RegisterFn({"libSceGnmDriver", "libSceGnmDriver", nid},
+                            &GnmDrawIndexAuto);
         }
     }
     reg->RegisterFn(

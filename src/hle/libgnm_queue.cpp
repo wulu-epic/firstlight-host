@@ -1,9 +1,14 @@
 // libSceGnmDriver queue-kick stub - the "instant GPU" fence executor.
 // See libgnm_queue.h for the pinned anatomy (PROGRESS.md E66).
+// SIZE JUSTIFICATION (AGENTS.md rule 2): this file holds the kick,
+// ring, and counter-execution contracts as ONE measured unit (>400
+// lines pre-dates G1; the G1 stream recorder lives in its own module
+// libgnm_stream_record.cpp).
 #include "libgnm_pm4_census.h"
 #include "libgnm_regs.h"
 #include "libgnm_queue.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -14,6 +19,7 @@
 
 #include "base/log.h"
 #include "base/sysv.h"
+#include "libgnm_stream_record.h"
 #include "nids/nid_derive.h"
 #include "nids/trap_map.h"
 
@@ -72,11 +78,21 @@ int ExecuteFencePackets(uint32_t* begin, uint32_t* end) {
 
 int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     if (begin == nullptr || end == nullptr || end <= begin) return 0;
+    fl::hle::RecordGnmStream(begin, end);
     int executed = 0;
     for (uint32_t* p = begin; p < end; ++p) {
         uint64_t addr = 0;
         uint64_t value = 0;
         int size = 0;
+        if (((p[0] >> 8) & 0xFFu) == 0x10 && (p[0] >> 30) == 3) {
+            // CONTEXT_CONTROL class, incl. the count-preserving NOPs the
+            // executor leaves behind (G1): skip count+1 payload dwords
+            // (the platform's alignment law) - never a census hit.
+            const int n = static_cast<int>((p[0] >> 16) & 0x3FFFu);
+            if (p + n + 1 > end) break;
+            p += n + 1;
+            continue;
+        }
         if (p[0] == kPm4FenceHeader && p + 7 <= end) {
             // d1 carries the 0x500/0x600 selector above the 6-bit type
             // (live ring dump E67: 0x62f = 0x600 | type 0x2f).
@@ -187,7 +203,13 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             continue;
         }
         *reinterpret_cast<uint64_t*>(addr) = value;
-        p[0] = kPm4NopHeader;  // consumed: idempotent rescans
+        // Consumed: idempotent rescans. The NOP PRESERVES the count
+        // field (G1, g207): a bare 0xC0001000 desyncs any later stream
+        // walk (the payload of the consumed packet then reads as packet
+        // headers), while a count-preserving NOP keeps the packet's
+        // true length decodable - opcode 0x10 (CONTEXT_CONTROL) is the
+        // platform's skip-class, so both walkers pass over it cleanly.
+        p[0] = (p[0] & 0x3FFF0000u) | kPm4NopHeader;
         FL_LOG("fl: gnm counter EXEC *%llx = %llx (instant GPU)",
                static_cast<unsigned long long>(addr),
                static_cast<unsigned long long>(value));

@@ -69,7 +69,7 @@ TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
     // never guessed from the ambiguous shared dword-count span
     // (session 33's E76/E77 table showed 29d/40d families MIX VS and
     // PS names, so registration must dispatch on NID NAME only).
-    enum Kind { kVs, kPs, kEs, kHs, kLs, kCs, kOther };
+    enum Kind { kVs, kPs, kEs, kHs, kLs, kCs, kOther, kDraw };
     struct {
         const char* name;
         Kind kind;
@@ -85,7 +85,7 @@ TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
         {"sceGnmUpdateHsShader", kHs},
         {"sceGnmSetLsShader", kLs},
         {"sceGnmSetCsShaderWithModifier", kCs},
-        {"sceGnmDrawIndexAuto", kOther},
+        {"sceGnmDrawIndexAuto", kDraw},
         {"sceGnmInsertWaitFlipDone", kOther},
     };
     fl::nids::Registry reg;
@@ -105,6 +105,8 @@ TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
         case kCs: want = reinterpret_cast<fl::nids::StubFn>(&fl::hle::GnmEmitCsState); break;
         case kOther: want = reinterpret_cast<fl::nids::StubFn>(
             &fl::hle::GnmEmitStatePlaceholder); break;
+        case kDraw: want = reinterpret_cast<fl::nids::StubFn>(
+            &fl::hle::GnmDrawIndexAuto); break;
         }
         CHECK_EQ(want, fn);
     }

@@ -37,8 +37,10 @@ TEST(gnm_fence_stamps_consumed_packets_idempotent) {
     std::memset(ring, 0, sizeof ring);
     WriteFence(ring, reinterpret_cast<uint64_t>(&counter), 7, 0x500);
     CHECK_EQ(fl::hle::ExecuteFencePackets(ring, ring + 7), 1);
-    // A second scan must not re-execute: the header is now IT_NOP.
-    CHECK_EQ(ring[0], fl::hle::kPm4NopHeader);
+    // A second scan must not re-execute: the header is now the
+    // count-preserving IT_NOP (G1: count kept so later stream walks
+    // stay aligned).
+    CHECK_EQ(ring[0], 0xC0051000u);
     counter = 99;  // prove the second scan does not overwrite it
     CHECK_EQ(fl::hle::ExecuteFencePackets(ring, ring + 7), 0);
     CHECK_EQ(counter, 99u);
@@ -78,7 +80,9 @@ TEST(gnm_dingdong_executes_ring_fences) {
     uint64_t ret = fl::hle::GnmDingDong(0, 4, 0x44, 1, 1, 0x50);
     CHECK_EQ(ret, 0u);
     CHECK_EQ(counter, 21u);
-    CHECK_EQ(ring[0], fl::hle::kPm4NopHeader);
+    // The count-preserving NOP (G1): the fence header 0xC0054902
+    // becomes 0xC0051000 - opcode/tail reset, count kept.
+    CHECK_EQ(ring[0], 0xC0051000u);
 }
 
 // L133 contract: the kicked queue's own fence-wait must be satisfiable.

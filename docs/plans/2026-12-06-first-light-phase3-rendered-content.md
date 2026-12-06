@@ -25,18 +25,21 @@
 Verdict: NOT VISIBLE; gap = G1 + G2 + G4. Bonus: fixed the L142 AuInfo
 misread (size lives at +0x10; +0 is a 0x30 tag) with a RED->GREEN test.
 
-### G1 - the PM4 command stream is decoded and recorded
-The engine's frame command buffers become typed, test-recorded command
-streams behind `fl::gpu::ICommandSink` (recorder backend = test-visible;
-Vulkan backend plugs in later at the same seam).
-**Acceptance:**
-- [ ] Synthetic CB fixtures (tests/fixtures/, no game data) decode to
-      expected recorded commands: draws, state packets, event-writes,
-      sync packets.
-- [ ] A live run records at least one full splash frame's command
-      stream; the dump names every draw and its bound state.
-- [ ] The instant-GPU keeps its fence/queue semantics unchanged
-      (L133/L137/L138 contracts still hold, tests green).
+### G1 - the PM4 command stream is decoded and recorded - **DONE (2026-12-06, L145)**
+The engine's frame command buffers decode into typed, test-recorded
+command streams behind `fl::gpu::ICommandSink` (recorder backend =
+test-visible; the Vulkan executor plugs in at the same seam in G2).
+- [x] Synthetic CB fixtures decode to expected recorded packets
+      (5 decoder tests; 414 green).
+- [x] Live runs record full splash-frame streams: SET_SH_REG x42,706 /
+      SET_CONTEXT_REG x12,908 histograms, INDEX_TYPE + SET_UCONFIG
+      per-frame init, and THE DRAWS NAMED - sceGnmDrawIndexAuto export
+      calls with vertex counts 4 (quads) / 3 (triangles) at 0x200-stride
+      per-frame CB slots. The ring slots are pure fence scaffolding; the
+      draws flow as HLE export calls, now never silent (ADR-006).
+- [x] Instant-GPU fence/queue semantics unchanged (contracts retested;
+      the consumed-NOP now preserves the count field so stream walks
+      stay aligned - a G1-discovered fix).
 
 ### G2 - the Vulkan backend is alive behind the seam
 Device + swapchain (Win32 surface) behind `PresentFrame`; GDI stays as
@@ -97,3 +100,6 @@ leaves the splash. Expect new walls; decode them per the standing loop.
 
 - **2026-12-06:** Created (replacing the same-day task-level draft).
   G0 already DONE via the Gate 0 audit (L144).
+- **2026-12-06 (later):** G1 DONE (L145) - the PM4 decoder + recorder
+  modules, the alignment law, the count-preserving NOP fix, and the
+  draw-export naming handler. Next active goal: G2.

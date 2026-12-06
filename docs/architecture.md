@@ -23,6 +23,7 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
 | `nids` | import registry (module, lib, NID)->stub; trap map (ADR-006); guest-call TP shim (ADR-013); JSON worklist | `base`,`host` |
 | `host` | thread-pointer (fsbase) discipline: set/get, per-thread self-heal (ADR-013); crash-report guard (one report per thread, never re-entrant); the ADR-017 `PresentFrame(bgra, w, h)` seam (Win32 + StretchDIBits on a UI thread; headless test seam) | - |
 | `loader` | bring-up: parse->map->resolve->patch GOT->entry; TLS template (Variant II), SCE relocs | `elf`,`mem`,`nids` |
+| `gpu`  | the GNM GPU side (Phase 3, goal ladder G1+): `ICommandSink` (the seam the instant-GPU and the future Vulkan executor share), `Pm4DecodeBuffer` (the PM4 stream decoder; measured alignment law: type-3 payload = count+1), `Pm4Recorder` (test-visible), the live stream recorder wired at every instant-GPU walk entry (novelty-triggered logging + per-target IB follow, L145) | `hle` |
 | `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out (init/open contracts), libSceNet (errno-loc), GNM stubs (draw-init placeholder, instant-GPU counter execution at
   queue-kick AND at submit over the frame command buffers (ADR-019),
   submit-and-flip -> the ADR-017 seam; zero-trap HLE surface - the

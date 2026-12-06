@@ -111,6 +111,9 @@ add_library(fl_host STATIC
   src/crypto/cbc_aes128.cpp
   src/media/yuv_to_bgra.cpp
   src/media/splash_player.cpp
+  src/gpu/pm4_decode.cpp
+  src/gpu/pm4_recorder.cpp
+  src/hle/libgnm_stream_record.cpp
 )
 # Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
 # pure parts of fl::media build and test without it; when present, the
@@ -214,6 +217,7 @@ add_executable(fl_tests
   tests/libgnm_state_test.cpp
   tests/libgnm_submit_test.cpp
   tests/libvideodec_test.cpp
+  tests/gpu_pm4_decode_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
   tests/media_yuv_test.cpp

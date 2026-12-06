@@ -24,7 +24,10 @@ TEST(gnm_release_mem_writes_the_counter_when_addr_nonzero) {
     const int n = fl::hle::ExecuteCounterPackets(buf, buf + 7);
     CHECK_EQ(n, 1);
     CHECK_EQ(counter, 0x2345u);
-    CHECK_EQ(buf[0], 0xC0001000u);  // consumed, idempotent rescans
+    // Consumed, idempotent rescans - and the NOP PRESERVES the count
+    // field (G1/g207): a later stream walk must skip the packet's true
+    // length, so the header keeps count=5 and only opcode/tail reset.
+    CHECK_EQ(buf[0], 0xC0051000u);
 }
 
 TEST(gnm_release_mem_event_only_is_logged_not_a_counter) {

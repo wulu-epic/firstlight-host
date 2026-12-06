@@ -53,6 +53,14 @@ uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
                                              int64_t a3 = 0, int64_t a4 = 0,
                                              int64_t a5 = 0, int64_t a6 = 0);
 
+// G1: the draw-command export's naming handler - sceGnmDrawIndexAuto
+// (nid GGsn7jMTxw4) routes here: the DRAW COMMAND flows through this
+// EXPORT, so the handler names every draw + its args (bounded) while
+// keeping the placeholder span/advance contract.
+uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
+                                      int64_t a3 = 0, int64_t a4 = 0,
+                                      int64_t a5 = 0, int64_t a6 = 0);
+
 // Same span/advance contract as placeholder, but additionally decodes
 // a3's payload as GnmVsStageRegisters and records it as "the current
 // VS stage state" (libgnm_regstate) - routed by NID NAME only

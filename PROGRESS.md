@@ -1472,6 +1472,45 @@ The visibility gap is EXACTLY Phase 3 Workstream A (PM4 decode)
 between here and rendered content. | FACT (g200 audit + g201
 struct dump + g202 fixed run; RED->GREEN test cycle verified,
 409 green) | `g200.log`-`g202.log` |
+| L145 | **G1 DONE (the goal ladder's first build goal): the PM4
+command stream is DECODED, RECORDED, and the draws are NAMED.**
+(a) New module `src/gpu`: `ICommandSink` (the seam the instant-GPU
+and the future Vulkan executor share), `Pm4DecodeBuffer` (the
+walker), `Pm4Recorder` (the test-visible backend). The ALIGNMENT
+LAW is now measured, not assumed: type-3 payload = count+1 dwords
+(the header count field = payload-1; count-0 = 1 pad dword - the
+0xC0001000 NOP shape) - verified by g203's full-CB hand-decode
+(~25 consecutive packets landing on headers). (b) The executor
+now NOPs CONSUMED packets with the count PRESERVED (0xC0054902 ->
+0xC0051000): a bare NOP desyncs every later stream walk (g207:
+the consumed fence's payload read as packet headers) and the
+engine's own writer stamps bare NOPs over consumed slots, so
+the walker also RESYNCS past them (bounded 8-dword lookahead,
+type-3-known-opcode candidates only, logged - g213's garbage
+cascade came from accepting data dwords as type-0 headers).
+(c) The wiring records the PRISTINE stream at every walk entry
+(kick + submit) with novelty-triggered per-packet logging (g209
+lesson: draws surface thousands of calls in - the first calls
+are only the boot fence chain) + a per-target-deduped IB follow
+(spaced re-follows: slot content changes per kick). (d) The live
+census (g210/g214 histograms, pristine): SET_SH_REG x42,706,
+SET_CONTEXT_REG x12,908, INDIRECT_BUFFER x84,255 (the frame
+content flows through IBs - all targeting the ring base
+0xcbe84000 whose 68-dword slots = pure fence scaffolding:
+EOP/CC/FENCE/WAIT/RELEASE - the draws are NOT in the ring),
+INDEX_TYPE/SET_UCONFIG x823 (per-frame init), EVENT_WRITE
+families as known. (e) THE DRAW PATH FOUND: the engine builds
+draws as HLE EXPORTS - sceGnmDrawIndexAuto (nid GGsn7jMTxw4) was
+routed to the silent GnmEmitStatePlaceholder (an ADR-006
+violation the G1 audit surfaced); it now has its own handler
+naming every draw: vertex counts 4 (QUADS) and 3 (TRIANGLES) at
+0x200-stride per-frame CB slots (c8e9a3ac family), dwords=7 per
+the 0x7057c6 call-site contract - the movie quad's geometry,
+named. (f) 5 new decoder tests (414 green); the real-GFX opcode
+names in the table carry (census) markers until an aligned dump
+confirms them. G2 (Vulkan behind the seam) is next. | FACT(g203-g216: full-CB dumps, histograms, the draw-export census;
+RED->GREEN on the NOP-contract tests, 414 green) |
+`g203.log`-`g216.log` |
 | L140 | **THE NEW WALL = THE 32-BIT AU POINTER FIELD vs OUR >4GiB DIRECT-MAP BASE: the guest truncates the AU address and ffmpeg crashes on garbage.** g183's crash: GUEST CRASH in avcodec-62.dll off=0x3a5ec0, NULL-based read (rcx=0x30), rdi=0x2b0ed281 = the scan buffer 0x12b0ed281 with bit 32 LOST - the engine's AU descriptor stores the buffer address in a u32 field (valid on PS4 where direct-mapped buffers live below 4 GiB), but our port maps ALL direct memory at kDirectMapBase=0x100000000 (src/hle/libkernel_memory.cpp), so every engine buffer = >4GiB and the AU ptr truncates -> our VideodecDecode Feed() parses a bogus host address -> the H.264 decoder state machine NULL-derefs. The full chain is otherwise ALIVE: MovieDecoder thread -> sceVideodecDecode -> our HLE -> avcodec (guest rets: 0x2f7d08 -> trampoline -> avcodec). FIX (TDD next): move kDirectMapBase to 0x40000000 (PS4-realistic low placement, below the engine's 32-bit-field ceiling) and move the PRT apertures (0x600000000/0x700000000) above the direct span (the DMS budget = 5184 MiB, so the span reaches ~0x17C000000) -> apertures 0x200000000/0x300000000. Then the AU pointer survives intact and the decode should produce real frames. | FACT (g183 crash dump + the memtrace data path + libkernel_memory.cpp L16) | `g183.log` |
 | L136 | **ANCHOR RENAMES APPLIED + DURABILITY MECHANISM SETTLED (tooling): 9 fully-verified functions named in FLPort, persisted via one-shot headless script because MCP renames are memory-only.** (a) First lesson, live: `rename_function_by_address` via MCP works in-session but saves ONLY on graceful server exit (`--save` is the default with `--project`, but Windows shells cannot deliver a graceful signal to the uvx process - taskkill soft-kill ignored, kill -INT unresolvable); a hard kill silently lost the entire rename set (verified: restart -> FUN_* back). (b) Durable path = copy `scripts/ghidra-rename-anchors.java` into build-clang/ghidra_scripts and run via the standard analyzeHeadless invocation: headless auto-saves the project on normal exit; all 9 renames verified surviving a full MCP server restart. (c) The strict bar (skill Section 3): rename ONLY ledger-FACT identities; keep the guest address in the name (`<SUBSYS>_<Role>_<addr>`); every script entry cites its L-row; ledger stays the source of truth. (d) Anchors applied: GNM_FenceWait_002388c0, GNM_Delay50us_0060bb40, GNM_FenceEmit_00709840 (L133/L135), NAL_ReadPump_002ff9f0 (L131), NAL_SlicingDriver_002ffc70 + NAL_RequestCtor_002fa260 + NAL_MovieSubmit_002f4e40 (L129/L102/L118), NAL_Scanner_002ff5c0 + NAL_DecodeKick_002f6020 (Investigation 9 chain). WORKLIST (when time allows): expand the anchor set the same way - the sync executors (FUN_00201bf0/00201c50/00201a10), FUN_00216270 work-unit stage machine, FUN_002ff9f0's callee FUN_002168d0, plus decompiler comments pinning the decoded field contracts (pump req+0x25a8/+0x25a0, request layout, fence-wait table). | FACT (rename round trip + restart persistence test, 2026-12-06) | analyzeHeadless output in-session, `ghmcp_srv4.log` |
 | L135 | **GHIDRAMCP VERIFIED END-TO-END + DOCS UPDATED (tooling, no engine change): the decompile output INDEPENDENTLY CONFIRMS the L133 fence-wait decode.** (a) Live test suite over the HTTP transport: server ready in ~10s (lazy project open); MCP initialize + session OK; `tools/list` = 28 tools (decompile by name/address, disassemble, get_xrefs_to/from, get_function_calls, read_memory, rename/retype/comment write tools, paginated listings); `decompile_function_by_address("0x2388c0")` returned the FULL 16,031-char FUN_002388c0 decompile as structured JSON in seconds; `get_xrefs_to("0x60bb40")` returned structured call sites (from-function names) in about a second. (b) CROSS-VALIDATION: the MCP decompile of FUN_002388c0 matches the L133 gn125 WiringDump decode exactly - the +0x128 write-counter increment (+2 with the +1 overflow guard), the FUN_00709840 fence emit with target `(long)*(int*)(param_1+0x124)*8 + DAT_00f2e0b0` and value lVar14, the spin `while (*(long*)(DAT_00f2e0b0 + slot*8) < *(long*)(param_1+0x130)) FUN_0060bb40(0x32)`, and a previously UNSEEN tail detail: `*(long*)(param_1+0x130) = lVar14` AFTER the wait passes (the target self-advances once satisfied) plus a SECOND spin on FUN_00a69680(*(param_1+0x14)) further down. (c) Docs: AGENTS.md RE section + skill Section 3 now name the registered `ghidra` MCP server the preferred interactive path (stdio entry in ~/.pi/agent/mcp.json; launcher scripts/ghidra-mcp-serve.sh); WiringDump scripts remain method of record for custom probes. | FACT (live tool calls 2026-12-06 + byte-level agreement with gn125) | `/tmp/dec.json`, `/tmp/xref.json` (ephemeral), this commit |
