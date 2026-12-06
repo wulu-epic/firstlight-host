@@ -2,7 +2,13 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-06 (session 36 close - **G2 DONE: the
+- **Last updated:** 2026-12-06 (session 36 latest - **G3's tiling
+  chapter: the display path is the FLIP** of two registered 1920x1080
+  BGRA buffers (0xEC568000/0xECD60000, tile-mode attribute, L147); the
+  decoder surfaces = linear I420; the display base rides SH reg 0x2F18
+  in 256B-page form; the YUV input bind waits on G4's shader decode.
+  Probe scaffolding trimmed to the texture radar. Tests **417 clang**).
+- **Prior (2026-12-06, session 36 close - **G2 DONE: the
   Vulkan backend is ALIVE behind the ADR-017 seam** - runtime-loaded
   three-tier loader, device/swapchain/staging/present on the RTX 4060;
   the host-driven clear color AND THE ENGINE'S OWN SPLASH present
@@ -119,8 +125,9 @@ AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 **Next: Phase 3's goal ladder (docs/plans/2026-12-06-first-light-
 phase3-rendered-content.md) - G0/G1/G2 are DONE (L144/L145/L146: the
 splash now presents THROUGH VULKAN on the RTX 4060); the next active
-goal = G3: the four decoder surfaces (0xd1000000 family) as sampled
-Vulkan images - measure the tiling question first.** The M2 history below stands as the record of the host-side
+goal = G4: the movie shaders (vs=0x16da9d200, ps=0x16da92000)
+translate to SPIR-V - their ISA decode also settles the YUV input
+bind mechanism G3 left open (L147).** The M2 history below stands as the record of the host-side
 bridge that predates the engine-native chain:
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
@@ -680,9 +687,13 @@ compiles/tests green first.
    through Vulkan (screenshot-verified), GDI fallback intact
    (--present-gdi). Two measured laws are now contracts: the
    device-lost copy-clip law (VkBufferImageCopy does NOT clip) and
-   the swapchain-scoped semaphore law. NEXT = G3: the four decoder
-   surfaces (0xd1000000 family) as sampled Vulkan images - measure
-   the tiling question first. Then G4 (the movie shaders
+   the swapchain-scoped semaphore law.
+   G3's tiling chapter is DONE (2026-12-06, L147): the display path =
+   the FLIP of two registered 1920x1080 BGRA buffers (tile-mode
+   attribute); the decoder surfaces = linear I420; the display base
+   rides SH reg 0x2F18 in page form; the in-VEH thread dumps are
+   disabled (stochastic-fatal). The YUV input bind + the sampled-image
+   pipeline wait on G4. Then G4 (the movie shaders
    vs=0x16da9d200 / ps=0x16da92000 to SPIR-V), G5 (THE GATE: the
    engine's own splash renders through its own draws). The L144
    AuInfo fix (size at +0x10, not the +0 tag) is already in with a
@@ -1501,6 +1512,54 @@ The visibility gap is EXACTLY Phase 3 Workstream A (PM4 decode)
 between here and rendered content. | FACT (g200 audit + g201
 struct dump + g202 fixed run; RED->GREEN test cycle verified,
 409 green) | `g200.log`-`g202.log` |
+| L147 | **G3 CHAPTER: THE DISPLAY PATH IS THE FLIP - and the
+tiling verdict is pinned.** The engine registers TWO 1920x1080
+display buffers (0xEC568000/0xECD60000, 0x7F8000 apart = EXACTLY
+1920x1080x4 BGRA) through sceVideoOutRegisterBuffers (g269;
+bounded attr log in libvideo_out, trimmed after pinning). The
+buffer ATTRIBUTE decodes against shadPS4's videoout types
+(GPL): {u64 pixelFormat=0x8000000020400001 (the 32bpp
+sRGB-family, 0x80000000 = the A8R8G8B8_SRGB marker), s32
+tilingMode=0 = TilingMode::Tile (shadPS4: Tile=0, Linear=1;
+the driver validates tiling in [Tile..Linear]), aspect=0,
+w=1920, h=1080}. THE TILING VERDICT (the G3 acceptance item):
+(a) the DISPLAY buffers = TILE-tiled 32bpp sRGB-family - the
+GPU writes them tiled and the display controller untiles at
+scanout; (b) the DECODER surfaces = LINEAR tight I420 (the
+videodec contract, L142). THE MECHANISM MAP: (1) our flip path
+ALREADY PresentFrames the registered buffers (libgnm_submit)
+- they stay frozen zeros only because the GPU composite is
+still counter-bumps (Gate-0 verdict unchanged); (2) the
+display buffer base reaches the GPU through SH register block
+0x2F18+ in 256B-PAGE form (SET_SH_REG reg=792,
+payload[1]=0x00EC5680 = 0xEC568000>>8; the full 15-dword block
+is in g273) - the movie quad stores its output through it;
+(3) GCN base regs hold addresses in 256B PAGES (addr>>8) -
+the reason four probe rounds found "no references": the raw
+address windows never match the shifted forms. NEGATIVE
+RESULTS (all measured, 5.2 GiB committed-window sweeps
+g256-g266): NO plausible T# descriptor references the 0xd1
+window anywhere in guest memory; NO 1080p-class T# exists
+ANYWHERE; the SetPsShader350 emitter blob (40 dwords)
+carries 12 shader regs + NO user-data table; the PM4 stream
+never names the YUV planes raw or page-form. The YUV->BGRA
+input bind mechanism remains open - G4's shader ISA decode
+(vs=0x16da9d200/ps=0x16da92000) will name the fetch
+instructions and their user-data slots. ALSO: the in-VEH
+thread dumps (L110 pop-wake + L73 pumpCt snapshots) DISABLED
+- they faulted stochastically (SafeReadSlots' vectorized
+copy reads past a thread whose guest rsp sits near its stack
+region top; the nested fault dies unhandled, g253-g255) -
+the watchdog's out-of-VEH dump covers future needs. Process
+violation caught and fixed at wake-up: the probe rounds ran
+before the L-row landed - the write-loop rule is back in
+force. Probe scaffolding TRIMMED to the radar (ScanSurfaceRefs
+with both windows in raw+page form) + the decode-emission
+counter; 417 tests green. NEXT: G4 (the movie shaders ->
+SPIR-V; the ISA decode settles the YUV bind), then the
+host-driven test draw that displays one decoded frame. |
+FACT (g250-g274: logs + shadPS4 types + the attr decode) |
+`g250.log`-`g274.log` |
 | L146 | **G2 DONE: the Vulkan backend is ALIVE behind the ADR-017
 seam - the splash presents through a real GPU API (RTX 4060).**
 (a) Vendored Khronos Vulkan headers (Apache-2.0 OR MIT;

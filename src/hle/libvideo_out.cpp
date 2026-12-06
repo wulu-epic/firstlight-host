@@ -1,5 +1,6 @@
 #include "hle/libvideo_out.h"
 
+
 #include "base/sysv.h"
 #include "hle/video_out_state.h"
 #include "nids/nid_derive.h"
@@ -18,7 +19,7 @@ int32_t FL_SYSV_ABI VideoOutClose(int32_t handle) {
 
 int32_t FL_SYSV_ABI VideoOutRegisterBuffers(int32_t handle, int32_t startIndex,
                                             void* const* addresses, int32_t count,
-                                            const GuestVideoBufferAttribute*) {
+                                            const GuestVideoBufferAttribute* attr) {
     return GlobalVideoOutService().RegisterBuffers(handle, startIndex, addresses,
                                                    count);
 }

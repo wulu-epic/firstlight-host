@@ -37,6 +37,58 @@ void RecordIntoGlobal(const fl::gpu::Pm4Recorder::Record& r) {
                              static_cast<uint32_t>(r.payload.size())});
 }
 
+// G3 (tiling-question census): scan each packet's payload for dwords in
+// the decoder-surface window [0xd1000000, 0xd2000000) - the four live
+// video surfaces sit at 0xd1000000/0xd1400000/0xd1800000/0xd1c00000
+// (4 MiB stride, L142). The packet classes that name a surface tell
+// the tiling verdict: WRITE_DATA/COPY_DATA = a linear CPU-side path;
+// SET_SH/SET_CONTEXT resource binds = the surface is READ through the
+// texture path (an SRD defines the real layout); draws with no surface
+// reference = the engine samples an upload target copied elsewhere.
+// Bounded: the first 48 distinct (opcode, dword-slot) signatures log.
+void ScanSurfaceRefs(const fl::gpu::Pm4Recorder::Record& r) {
+    struct Sig { uint32_t op; uint32_t slot; };
+    static Sig seen[48] = {};
+    static unsigned logged = 0;
+    if (logged >= 48) return;
+    for (size_t i = 0; i < r.payload.size(); ++i) {
+        const uint32_t d = r.payload[i];
+        // Two windows: the decoder-surface family (0xd1) and the
+        // DISPLAY-buffer family (0xEC568000/0xECD60000, g269) - the
+        // latter names the render-target binds the quad draws write
+        // through.
+        const bool inD1 = d >= 0xd1000000u && d < 0xd2000000u;
+        const bool inEc = (d >= 0xec500000u && d < 0xec700000u) ||
+                          (d >= 0xecd00000u && d < 0xecf00000u);
+        // GCN base regs hold ADDRESSES IN 256-BYTE PAGES (addr >> 8):
+        // 0xd1000000>>8 = 0xd10000, 0xec568000>>8 = 0xec5680.
+        const bool inD1p = d >= 0xd10000u && d < 0xd20000u && (d & 3u) == 0;
+        const bool inEcp = ((d >= 0xec5000u && d < 0xec7000u) ||
+                            (d >= 0xecd000u && d < 0xecf000u)) &&
+                           (d & 1u) == 0;
+        if (!inD1 && !inEc && !inD1p && !inEcp) continue;
+        bool known = false;
+        for (unsigned k = 0; k < logged; ++k) {
+            if (seen[k].op == r.opcode && seen[k].slot == i) {
+                known = true;
+                break;
+            }
+        }
+        if (known) continue;
+        seen[logged].op = r.opcode;
+        seen[logged].slot = static_cast<uint32_t>(i);
+        ++logged;
+        // reg= = the SH/CONTEXT register the value lands in (the G3
+        // verdict: SH reg 0x2F18 carries the display-buffer base in
+        // 256B-page form; the full-packet dump that pinned it is in
+        // g273's log).
+        FL_LOG("[g3-surf] %s reg=%u payload[%zu]=%08x (of %zu)",
+               fl::gpu::Pm4OpcodeName(r.opcode),
+               r.payload.size() > 0 ? r.payload[0] : 0, i, d,
+               r.payload.size());
+    }
+}
+
 }  // namespace
 
 void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
@@ -59,7 +111,10 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
             novel = true;
         }
     }
-    for (const auto& r : frameRec.records()) RecordIntoGlobal(r);
+    for (const auto& r : frameRec.records()) {
+        RecordIntoGlobal(r);
+        ScanSurfaceRefs(r);
+    }
     if (novel && callNo < kLogCallCap) {
         for (size_t k = 0; k < frameRec.records().size(); ++k) {
             LogPacket("cb", k, frameRec.records()[k]);
@@ -117,6 +172,7 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
         for (size_t j = 0; j < ibRec.records().size(); ++j) {
             const auto& q = ibRec.records()[j];
             RecordIntoGlobal(q);
+            ScanSurfaceRefs(q);
             LogPacket("  ib", j, q);
         }
     }

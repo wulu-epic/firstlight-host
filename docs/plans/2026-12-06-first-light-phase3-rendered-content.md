@@ -53,15 +53,26 @@ the fallback backend.
       THROUGH VULKAN - screenshots in the g245/g246 runs).
 
 ### G3 - the decoded splash surface is a sampled Vulkan image
-The TC/texture path: engine texture descriptors (the state-emitter
-contracts already pin the srd spans) become Vulkan images/views/
-samplers; the decoder surfaces upload (or map, if the layout proves
-linear - measure the tiling question first).
+The TC/texture path: engine texture descriptors become Vulkan images/
+views/samplers; the decoder surfaces upload (or map, if the layout
+proves linear).
+**TILING VERDICT - MEASURED (2026-12-06, L147):** the decoder surfaces
+are LINEAR tight I420; the DISPLAY buffers the engine registers with
+video-out (0xEC568000/0xECD60000, 1920x1080x4 BGRA) are TILE-tiled
+32bpp sRGB-family (the video-out attribute's tilingMode=0 =
+TilingMode::Tile). The display path = the FLIP of those buffers (our
+port already presents them; they stay zeros until the GPU composite
+lands). The display base reaches the GPU via SH register block 0x2F18+
+(256B-page form). The YUV input bind mechanism is still open - G4's
+shader ISA decode settles it.
 **Acceptance:**
 - [ ] The four live decoder surfaces (0xd1000000 family) exist as
-      Vulkan images with correct extents/format.
+      Vulkan images with correct extents/format (linear I420, extents
+      known).
 - [ ] A host-driven test draw displays one decoded frame on screen.
-- [ ] The tiling verdict for the video surface is ledger-pinned.
+- [x] The tiling verdict for the video surface is ledger-pinned
+      (L147: decoder = linear I420; display buffers = tile-mode
+      BGRA, flip-presented).
 
 ### G4 - the movie shaders translate to SPIR-V
 Parse the engine's shader blobs (shblob work), decode the GCN ISA they
@@ -110,3 +121,8 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   (three-tier resolution), the device/swapchain/staging/present stack,
   the device-lost copy-clip law, the swapchain-scoped semaphore law,
   and the splash presenting through Vulkan live. Next active goal: G3.
+- **2026-12-06 (latest):** G3's tiling chapter (L147) - the display
+  path is the FLIP of two registered 1920x1080 BGRA buffers (tile-mode
+  attribute measured), the decoder surfaces are linear I420, and the
+  display base reaches the GPU via SH reg 0x2F18 in page form. The
+  YUV input bind waits on G4's shader decode.

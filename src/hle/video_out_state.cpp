@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "base/log.h"
+
 namespace fl::hle {
 
 int32_t VideoOutService::Open(int32_t /*userId*/, int32_t /*busType*/) {

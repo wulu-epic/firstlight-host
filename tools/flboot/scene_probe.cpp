@@ -712,9 +712,16 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
 
         // L110: right after a registry-condvar wake, snapshot the just-
         // woke worker's stack (post-wake RIP identification).
+        // DISABLED (g253-g255): the in-VEH all-thread dump faults
+        // stochastically (SafeReadSlots' vectorized copy reads past a
+        // thread whose guest rsp sits near its stack-region top; the
+        // nested fault then dies unhandled). Its L110 evidence is
+        // recorded; the watchdog's out-of-VEH dump covers future needs.
         {
             static bool dumped = false;
-            if (isTick && !dumped && fl::hle::g_popWakeFlag.load() == 1) {
+            (void)dumped;
+            if (false && isTick && !dumped &&
+                fl::hle::g_popWakeFlag.load() == 1) {
                 dumped = true;
                 std::fprintf(stderr, "fl: [probe tick] pop-wake snapshot\n");
                 fl::bootdiag::DumpThreadsNow();
@@ -724,7 +731,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         // registry consumer's identity): the counter moves only when the
         // inline poke or the consumer touches it. First two tick hits with
         // pumpCt > 0 (the flip + the next frame) - bounded, one-shot.
-        if (isTick && pumpCt > 0 && g_threadDumps < 2) {
+        // DISABLED with L110 for the same in-VEH dump fragility.
+        if (false && isTick && pumpCt > 0 && g_threadDumps < 2) {
             ++g_threadDumps;
             std::fprintf(stderr,
                          "fl: [probe tick] pumpCt=%llu -> thread snapshot #%d\n",

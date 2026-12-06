@@ -7,7 +7,13 @@
 #include "../base/log.h"
 #include "../host/tp.h"
 #include "hle/kernel_errors.h"
+#include "hle/libkernel_memory.h"
 #include "nids/nid_derive.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace fl::hle {
 namespace {
@@ -42,6 +48,10 @@ void CopyTightI420(const media::VideoFrame& f, uint8_t* dst) {
     }
 }
 
+// G3: cross-module read of the movie decode progress (file-scope so
+// other modules can gate post-decode diagnostics on it).
+std::atomic<unsigned> g_decodeEmits{0};
+
 // Emits at most one frame through the pump's out/info contract.
 int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
     auto* infoW = reinterpret_cast<uint32_t*>(info);
@@ -59,8 +69,8 @@ int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
     // Gate 0 (plan 2026-12-06): the decode output surface's guest address
     // - the anchor the visibility verdict compares the flip buffer
     // against. Bounded: the first 8 emissions only.
-    static std::atomic<unsigned> gateEmitCount{0};
-    if (gateEmitCount.fetch_add(1) < 8) {
+    const unsigned emitN = g_decodeEmits.fetch_add(1);
+    if (emitN < 8) {
         FL_LOG("[gate0-dec] out=%llx first=%02x %02x %02x %02x %dx%d",
                static_cast<unsigned long long>(
                    *reinterpret_cast<uint64_t*>(output + 8)),
@@ -78,6 +88,10 @@ int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
 void SetVideodecDecoderFactory(VideodecDecoderFactory factory) {
     g_factory = factory;
 }
+
+// G3: cross-module read of the movie decode progress (file-scope so
+// other modules can gate post-decode diagnostics on it).
+uint32_t VideodecEmitCount() { return g_decodeEmits.load(); }
 
 namespace {
 // L141: bounded decode-path tracer (the first calls only - the live

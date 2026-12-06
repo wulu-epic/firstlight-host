@@ -58,6 +58,10 @@ int32_t FL_SYSV_ABI VideodecDeleteDecoder(int64_t decoder);
 
 void InstallLibVideodec(nids::Registry* reg);
 
+// G3: how many frames the engine's movie chain has decoded so far
+// (other modules gate their post-decode diagnostics on this).
+uint32_t VideodecEmitCount();
+
 }  // namespace fl::hle
 
 #endif  // FL_HLE_LIBVIDEODEC_H_

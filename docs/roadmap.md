@@ -90,9 +90,12 @@ backend) is DONE too (L146): the runtime-loaded three-tier Vulkan
 stack behind the ADR-017 seam presents the engine's own splash
 through Vulkan (RTX 4060; the device-lost copy-clip law and the
 swapchain-scoped semaphore law are contracts in ADR-021); GDI stays
-the fallback. The remaining gap = the texture pipeline (G3) + shader
-translation (G4); G5 = the engine's own splash rendering through its
-own draws.
+the fallback. G3's tiling chapter is DONE (2026-12-06, L147): the display path is
+the video-out FLIP of two registered 1920x1080 BGRA buffers (tile-mode
+attribute measured; the display base rides SH reg 0x2F18 in page form;
+ADR-022). The remaining gap = the YUV->BGRA composite (G3's sampled
+image + G4's shader translation); G5 = the engine's own splash
+rendering through its own draws.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

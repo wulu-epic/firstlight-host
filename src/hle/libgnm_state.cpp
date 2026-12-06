@@ -4,8 +4,10 @@
 
 #include "../base/log.h"
 #include "hle/kernel_errors.h"
+#include "libgnm_queue.h"
 #include "libgnm_regstate.h"
 #include "libgnm_shblob.h"
+#include "libvideodec.h"
 #include "nids/nid_derive.h"
 
 namespace fl::hle {

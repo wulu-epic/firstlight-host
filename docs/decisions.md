@@ -412,3 +412,48 @@ video variance across captures). The host UI thread owns all Vulkan
 objects and presents push-driven per arrived frame. G3/G4/G5 build on
 this stack (decoded surfaces as sampled images, SPIR-V shaders, the
 engine's own draws).
+
+## ADR-022: the movie display path is the video-out FLIP of tiled BGRA buffers (2026-12-06, L147)
+
+**Status:** Accepted, measured (G3's tiling chapter).
+
+**Context:** G3 needed the decoder surfaces sampled as Vulkan images,
+but five probe rounds (PM4 payload scans, SH user-data scans, and full
+5.2 GiB committed-window T# sweeps) found NO texture descriptor
+referencing the 0xd1000000 decoder-surface family - and none anywhere
+else either. The display path had to be something else.
+
+**Decision (all measured, g250-g274):** the splash's display path is
+the video-out FLIP: the engine registers two 1920x1080 display buffers
+(0xEC568000/0xECD60000, exactly 1920x1080x4 BGRA each) through
+sceVideoOutRegisterBuffers with attribute {u64 pixelFormat =
+0x8000000020400001 (32bpp sRGB-family; 0x80000000 = the
+A8R8G8B8_SRGB-family marker), s32 tilingMode = 0 = TilingMode::Tile
+(shadPS4's videoout types: Tile=0, Linear=1), width=1920, height=1080}.
+The FLIP of these buffers is what reaches the screen; our port's flip
+path already presents them through the ADR-017 seam - they stay frozen
+zeros only because the GPU composite (the YUV->BGRA quad work) is
+still counter-bumps. The display buffer base reaches the GPU through
+the SH register block at 0x2F18+ in 256-BYTE-PAGE form
+(SET_SH_REG reg=792, value 0x00EC5680 = base>>8).
+
+**The tiling verdict (G3's pinned acceptance item):** decoder surfaces
+= LINEAR tight I420 (the videodec contract); display buffers =
+TILE-tiled 32bpp sRGB (the GPU writes them tiled; the display
+controller untiles at scanout).
+
+**Two platform laws:**
+1. **GCN base registers hold addresses in 256-byte pages** (addr>>8).
+   Raw-address window scans over PM4 payloads miss every bind; scans
+   must include the shifted forms.
+2. **In-VEH all-thread dumps are forbidden** (g253-g255): the dumper's
+   SafeReadSlots vectorized copy reads past a thread whose guest rsp
+   sits near its stack-region top; the nested fault then dies
+   unhandled. The L110/L73 snapshots are disabled; the watchdog's
+   out-of-VEH dump covers future needs.
+
+**Consequences:** G3's remaining acceptance (the four surfaces as
+sampled Vulkan images + a host-driven test draw) builds on the Vulkan
+stack directly - our compositor samples the linear I420 and presents;
+the engine's own YUV-input bind mechanism is settled by G4's shader
+ISA decode (the fetch instructions name their user-data slots).
