@@ -88,6 +88,17 @@ uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout** attr, E
     if (out == nullptr || fn == nullptr) return kErrorEinval;
     auto* t = new HostThread();
     const GuestAttrLayout* cfg = AttrCfg(attr);
+    // L123: FLOOR every guest thread's stack at 16 MB. The host 1MB
+    // default overflowed the movie workers (g152/g160: the crash at the
+    // stack limit during the deep generation-barrier recursion + lazy
+    // init), and even the game's own explicit sizes assume the PS4's
+    // cheap native HLE hops - each guest<->HLE hop here costs far more
+    // host stack (the tp-shim + our C++ frames). The extra range is
+    // reserved, not committed, so this is cheap. 64MB: even the
+    // floored 16MB overflowed (g163: the guard page hit at the barrier
+    // walk x the deep HLE frames).
+    uint64_t stackSize = 64ull * 1024ull * 1024ull;
+    if (cfg != nullptr && cfg->stackSize > stackSize) stackSize = cfg->stackSize;
     if (cfg != nullptr) {
         t->prio = cfg->prio;
         t->affinity = cfg->affinity;
@@ -108,7 +119,7 @@ uint32_t FL_SYSV_ABI ThreadCreate(uint64_t* out, const GuestAttrLayout** attr, E
     fl::loader::SpawnedEntry entry = fn;
     void* entryArg = arg;
     fl::loader::MakeTlsEntry(fn, arg, &entry, &entryArg);
-    t->Start(entry, entryArg, detached);
+    t->Start(entry, entryArg, detached, stackSize);
     *out = reinterpret_cast<uint64_t>(t);
     return 0;
 }

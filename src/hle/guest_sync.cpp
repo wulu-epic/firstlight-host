@@ -1,4 +1,5 @@
 #include "hle/guest_sync.h"
+#include <process.h>
 
 #include <atomic>
 #include <cstring>
@@ -163,28 +164,63 @@ void HostCond::Wait(HostMutex* m) {
 void HostCond::Broadcast() { cv_.notify_all(); }
 
 HostThread::~HostThread() {
-    if (t_.joinable()) t_.detach();  // never std::terminate
+    if (t_ != nullptr && !joined_ && !detached_) {
+        // never block the owner: close the handle without joining
+        CloseHandle(static_cast<HANDLE>(t_));
+        t_ = nullptr;
+    }
 }
 
-void HostThread::Start(GuestEntry fn, void* arg, bool detached) {
+namespace {
+struct ThreadShell {
+    HostThread* self;
+    GuestEntry fn;
+    void* arg;
+};
+unsigned __stdcall ThreadShellTrampoline(void* p) {
+    auto* sh = static_cast<ThreadShell*>(p);
+    auto* self = sh->self;
+    GuestEntry fn = sh->fn;
+    void* arg = sh->arg;
+    delete sh;
+    void* r = fn(arg);
+    self->SetResult(r);
+    return 0;
+}
+}  // namespace
+
+void HostThread::Start(GuestEntry fn, void* arg, bool detached,
+                       uint64_t stackSize) {
     detached_ = detached;
-    t_ = std::thread([this, fn, arg] { result_ = fn(arg); });
+    auto* sh = new ThreadShell{this, fn, arg};
+    unsigned stack = stackSize > 0xffffffffull ? 0xffffffffu
+                                              : static_cast<unsigned>(stackSize);
+    uintptr_t h = _beginthreadex(nullptr, stack, &ThreadShellTrampoline, sh,
+                                 0, nullptr);
+    if (h == 0) {
+        delete sh;
+        return;
+    }
+    t_ = reinterpret_cast<void*>(h);
     // Detached threads keep their shell registered (Join/Detach stay safe);
     // the live table is bounded by thread count and freed at teardown.
 }
 
 void HostThread::Join(void** result) {
-    if (t_.joinable() && !joined_) {
-        t_.join();
+    if (t_ != nullptr && !joined_) {
+        WaitForSingleObject(static_cast<HANDLE>(t_), INFINITE);
+        CloseHandle(static_cast<HANDLE>(t_));
         joined_ = true;
+        t_ = nullptr;
     }
     if (result != nullptr) *result = result_;
 }
 
 void HostThread::Detach() {
-    if (t_.joinable()) {
-        t_.detach();
+    if (t_ != nullptr) {
+        CloseHandle(static_cast<HANDLE>(t_));
         detached_ = true;
+        t_ = nullptr;
     }
 }
 

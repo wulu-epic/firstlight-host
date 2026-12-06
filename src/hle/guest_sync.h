@@ -78,8 +78,12 @@ class HostThread {
     HostThread(const HostThread&) = delete;
     HostThread& operator=(const HostThread&) = delete;
 
-    // Starts std::thread running fn(arg). Detached threads keep their shell.
-    void Start(GuestEntry fn, void* arg, bool detached);
+    // Starts fn(arg) on a host thread. stackSize (bytes, 0 = host
+    // default) is honored via _beginthreadex - L119: the movie worker's
+    // host stack overflowed when the game's requested size was ignored.
+    // Detached threads keep their shell.
+    void Start(GuestEntry fn, void* arg, bool detached, uint64_t stackSize = 0);
+    void SetResult(void* r) { result_ = r; }
     void Join(void** result);
     void Detach();
 
@@ -88,7 +92,8 @@ class HostThread {
     std::string name;
 
   private:
-    std::thread t_;
+    void* t_ = nullptr;      // native HANDLE (win32) instead of std::thread
+                             // so the requested stack size can be honored.
     void* result_ = nullptr;
     bool joined_ = false;
     bool detached_ = false;

@@ -140,6 +140,51 @@ static void* FL_SYSV_ABI TryWorker(void* p) {
     return nullptr;
 }
 
+// L119: the movie worker's host stack overflowed (g152: the crash at
+// the thread's stack limit 0x939FE00000) because ThreadCreate ignored
+// the attr's stackSize (std::thread = the 1MB host default). The game
+// sizes its worker stacks; we must honor them. The worker reads its
+// own TIB stack base/limit (gs:[0x08]/gs:[0x10]) and reports the
+// reserve so the assertion is exact, not a hopeful recursion.
+static volatile uint64_t g_stackReserve = 0;
+static void* FL_SYSV_ABI StackProbeWorker(void* arg) {
+    (void)arg;
+    const uint64_t base = __readgsqword(0x08);
+    const uint64_t limit = __readgsqword(0x10);
+    g_stackReserve = base - limit;
+    return nullptr;
+}
+
+TEST(libkernel_pthread_stack_size_honored) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const fl::hle::GuestAttrLayout**,
+                                            void*(FL_SYSV_ABI*)(void*), void*,
+                                            const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using AttrInitFn = uint32_t(FL_SYSV_ABI*)(fl::hle::GuestAttrLayout**);
+    using AttrStackFn = uint32_t(FL_SYSV_ABI*)(fl::hle::GuestAttrLayout**, uint64_t);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    auto attrInit = As<AttrInitFn>(f.Libk("scePthreadAttrInit"));
+    auto setstack = As<AttrStackFn>(f.Libk("scePthreadAttrSetstacksize"));
+    CHECK(create != nullptr);
+    CHECK(join != nullptr);
+    CHECK(attrInit != nullptr);
+    CHECK(setstack != nullptr);
+
+    fl::hle::GuestAttrLayout* attr = nullptr;
+    CHECK_EQ(attrInit(&attr), 0u);
+    CHECK_EQ(setstack(&attr, 4u * 1024u * 1024u), 0u);  // 4 MB
+    g_stackReserve = 0;
+    uint64_t th = 0;
+    CHECK_EQ(create(&th, const_cast<const fl::hle::GuestAttrLayout**>(&attr),
+                    &StackProbeWorker, nullptr, "stackprobe"), 0u);
+    CHECK_EQ(join(th, nullptr), 0u);
+    // The thread's actual reserve must be ~4MB (>= 2MB is a strong pass:
+    // the std::thread default reserve is 1MB).
+    CHECK(g_stackReserve >= 2u * 1024u * 1024u);
+}
+
 TEST(libkernel_pthread_gated_unlock_releases_fully) {
     ThreadFixture f;
     using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
