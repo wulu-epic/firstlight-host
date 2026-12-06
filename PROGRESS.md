@@ -1512,6 +1512,38 @@ The visibility gap is EXACTLY Phase 3 Workstream A (PM4 decode)
 between here and rendered content. | FACT (g200 audit + g201
 struct dump + g202 fixed run; RED->GREEN test cycle verified,
 409 green) | `g200.log`-`g202.log` |
+| L148 | **G4-E1: THE SHADER BINARIES ARE RAW GCN3 ISA AT THE
+PROGRAM ADDRESS (anchored).** New instrument:
+`DumpShaderProgram(stage, addr, rsrc1, rsrc2)` in
+libgnm_shblob (the module that owns shader blobs), called from
+the VS/PS emitter path (libgnm_state TryPostVs/Ps), gated on
+VideodecEmitCount()>=1 (the movie-quad gate; without it the
+cap is consumed by pre-splash scene shaders), deduped per
+stage, cap 3+3, dumps 320 bytes. LIVE (g278): the movie-quad
+pair captured - VS @16da9d200 (rsrc1=0x2c0001 rsrc2=0x08) and
+PS @16da92000 (rsrc1=0x2c0041 rsrc2=0x18), matching the pinned
+addresses. STRUCTURE VERDICT: (1) the program address points
+at the FIRST INSTRUCTION - no PS4 shader-header prefix; (2)
+the movie VS is TINY: 17 dwords ending in s_endpgm (bf810000)
+at d16 - the anchors that establish the stream as GCN3 ISA:
+bf8c0f71/bf8c0f70 = s_waitcnt (twice), ebf32000/ebf12000 =
+SMRD-family s_load_dword*, eac4ed47 = SMRD s_buffer_load*,
+f80008cf = EXP (the position export with 4 data dwords
+04030201 = 4 components from v[1..4]?) hmm - the export's
+field decode belongs to the decoder tests; (3) the PS4
+binary-info magic "OrbShdr" (5362724f 07726468) trails
+the code (VS: ~d24) = the BinaryInfo tail shadPS4's recompiler
+scans for - it carries name/offset/size/resource metadata and
+REPLACES guessing the shader length; (4) four OTHER shader
+programs captured too (pre-splash scene: VS 16da9e300/16da9dc00,
+PS 16da9f100/16da94400 - each with distinct rsrc1/2). The
+movie PS runs longer than 80 dwords (no s_endpgm within the
+window) - E2 = extend the dump to the OrbShdr tail + capture
+the header fields (name, size, offsets). Fixture policy: the
+raw dumps are game data (logs only, never committed); the
+decoder tests use SYNTHETIC opcode streams that exercise the
+same encodings. | FACT (g278 anchored decode: 5 independent
+opcode-family anchors in one 17-dword stream) | `g278.log` |
 | L147 | **G3 CHAPTER: THE DISPLAY PATH IS THE FLIP - and the
 tiling verdict is pinned.** The engine registers TWO 1920x1080
 display buffers (0xEC568000/0xECD60000, 0x7F8000 apart = EXACTLY
