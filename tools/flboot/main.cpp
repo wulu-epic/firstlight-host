@@ -1,15 +1,17 @@
-// flboot — DEV-ONLY real-eboot smoke (never ships game data; reads the
+// flboot -- DEV-ONLY real-eboot smoke (never ships game data; reads the
 // user's own extracted eboot.bin at runtime, ADR-004).
 //
 // Maps the real eboot into the host process, resolves its SCE imports
 // against the HLE registry, routes UNRESOLVED imports to trap stubs that
 // log the called import and its register arguments (ADR-006 call-site
-// evidence — this pins the Fios2 ABI and every unverified shape), sets up
+// evidence -- this pins the Fios2 ABI and every unverified shape), sets up
 // TLS + the TCB, and transfers control to the guest entry per the
 // kernel-style contract. The game runs natively until it calls trapped
 // imports (or exits).
 //
 // Usage: flboot <path-to-eboot.bin> [--game-root LAYERS] [--no-splash]
+//   [--present-gdi] force the GDI presenter (ADR-017 fallback contract)
+//   [--present-test] drive synthetic frames through the presenter, no guest
 #include <csetjmp>
 #include <cstdint>
 
@@ -132,7 +134,7 @@ void InstallAll(fl::nids::Registry* reg) {
 int main(int argc, char** argv) {
     // Unbuffered stderr: trap logs and breadcrumbs must survive a hard
     // guest crash (redirected stderr is fully buffered by default and
-    // the tail is lost on process death — cost an instrumented round).
+    // the tail is lost on process death -- cost an instrumented round).
     setvbuf(stderr, nullptr, _IONBF, 0);
     if (argc < 2) {
         std::fprintf(stderr,

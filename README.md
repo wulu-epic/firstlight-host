@@ -23,7 +23,7 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
 | GNM -> Vulkan renderer | ✅ G2 done: Vulkan backend ALIVE behind the ADR-017 seam (runtime-loaded, RTX 4060, the engine splash presents through Vulkan, L146); G1 (PM4 stream decode + draws named, L145) also done. Next: G3 - the decoded surfaces as sampled Vulkan images |
-| Video / splash | ✅ Milestone 2 host bridge (fl::media) + Track 2 DONE: the engine's OWN movie chain decodes real H.264 end-to-end (L139-L144); on-screen visibility via the engine's draws = Phase 3 (G5) |
+| Video / splash | ✅ Milestone 2 host bridge (fl::media) + Track 2 DONE: the engine's OWN movie chain decodes real H.264 end-to-end (L139-L144) and the decoded frames now DISPLAY through the G2 Vulkan backend (L146); visibility via the engine's OWN draws = Phase 3 (G5) |
 | GCN -> SPIR-V shaders | 📋 Phase 3 |
 | Audio / input / engine / polish | 📋 Planned |
 

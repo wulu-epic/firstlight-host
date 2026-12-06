@@ -85,14 +85,19 @@ are frozen zeros. G1 (the PM4 command stream decoded + recorded) is
 DONE the same day (L145): the `src/gpu` decoder/recorder behind
 ICommandSink, the measured alignment law (type-3 payload = count+1),
 the count-preserving consumed-NOP, and the draws NAMED
-(sceGnmDrawIndexAuto exports, vertex counts 4/3). The remaining gap =
-the Vulkan backend (G2) + the texture pipeline (G3) + shader
+(sceGnmDrawIndexAuto exports, vertex counts 4/3). G2 (the Vulkan
+backend) is DONE too (L146): the runtime-loaded three-tier Vulkan
+stack behind the ADR-017 seam presents the engine's own splash
+through Vulkan (RTX 4060; the device-lost copy-clip law and the
+swapchain-scoped semaphore law are contracts in ADR-021); GDI stays
+the fallback. The remaining gap = the texture pipeline (G3) + shader
 translation (G4); G5 = the engine's own splash rendering through its
 own draws.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
-Phase 3 swaps the Vulkan swapchain behind the same seam.
+Phase 3 swaps the Vulkan swapchain behind the same seam - DONE in G2
+(the Vulkan backend is the default; --present-gdi forces GDI).
 
 PM4 command processor (DCB/CCB/ACB + doorbell submit), render targets,
 descriptors, image metadata (HTILE/CMASK), flip/present. Shader translation
