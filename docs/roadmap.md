@@ -45,6 +45,19 @@ flag-0 (wait-while-zero) variant, already satisfied by the
 per-frame release's 0x3022c.  The residual #2040 quiescence is
 therefore ENGINE-INTERNAL (the queue obj 0x7faa3a0 wait, not the
 PM4 WAIT) - the named target for the next phase-3 entry.
+Chapter 34 (2026-12-05, PROGRESS L96-L125) WOKE THE REQUEST SIDE:
+the engine's own movie-request chain now runs natively - the
+registry resolve resolves, the request reaches state 2, the engine
+creates the decoder itself (sceVideodecQueryResourceInfo /
+CreateDecoder / Reset all fire; a real MovieDecoder thread runs),
+and the read phase delivers real .bsf bytes (2.6MB of the 8MB
+stream the engine read from the file's own header).  Two host bugs
+fixed along the way: the gated-unlock deadlock (HostMutex::Unlock
+now fully releases) and the guest-thread stack sizes (honored +
+64MB floor; the movie workers overflowed the 1MB host default).
+The remaining gate: the chunk-node FSM's +0xf0 approval flag never
+opens, freezing reads at 2.6MB and silencing the frame loop - see
+PROGRESS L125 for the exact plan.
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
