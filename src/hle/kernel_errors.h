@@ -12,5 +12,7 @@ constexpr int32_t kErrorEnomem = static_cast<int32_t>(0x8002000C);     // ENOMEM
 // EAGAIN=35: same BSD errno family as the two anchors above
 // (EINVAL=22, ETIMEDOUT=60), used for "no event pending" poll answers.
 constexpr int32_t kErrorEagain = static_cast<int32_t>(0x80020023);  // EAGAIN
+// EBUSY=16: the trylock "already held" answer (POSIX errno 16, same family).
+constexpr int32_t kErrorEbusy = static_cast<int32_t>(0x80020010);    // EBUSY
 
 }  // namespace fl::hle

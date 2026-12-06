@@ -5,6 +5,7 @@
 // API families resolve through the same live-handle table.
 #include <condition_variable>
 #include <cstdint>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,6 +31,14 @@ struct GuestAttrLayout {
 };
 static_assert(sizeof(GuestAttrLayout) == 32, "attr overlay layout");
 
+// L109: watched mutex hook (set when the guest pop-mutex is first seen).
+extern std::atomic<void*> g_watchMx;
+
+// L110: set when a COND-WAIT returns on the watched registry condvars
+// (guest 0x1f70d70/0x1f70d88) so the boot probe can snapshot the just-
+// woke worker's stack. Cleared by the probe after its dump.
+extern std::atomic<uint32_t> g_popWakeFlag;
+
 class HostMutex {
   public:
     explicit HostMutex(int type) : recursive_(type == kMutexRecursive) {}
@@ -41,6 +50,9 @@ class HostMutex {
     // Cond-wait bookkeeping (release while waiting, restore on wake).
     void SuspendOwner();
     void RestoreOwner();
+    // L109: debug trace for the watched pop mutex (no-op unless watched).
+    void WatchTrace(const char* what);
+    void WatchDecide(const char* what, bool ok);
 
   private:
     const bool recursive_;

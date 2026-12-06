@@ -3,8 +3,16 @@
 #include <atomic>
 #include <cstring>
 #include <set>
+#include <intrin.h>
+#include <sstream>
+#include <cstdio>
 
 #include "hle/kernel_errors.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <cstdio>
 
 namespace fl::hle {
 namespace {
@@ -37,6 +45,34 @@ void HostMutex::Lock() {
     std::lock_guard<std::mutex> lk(stateM_);
     owner_ = me;
     depth_ = 1;
+    WatchTrace("PMX-LOCK");
+}
+
+void HostMutex::WatchDecide(const char* what, bool ok) {
+    if (g_watchMx.load() != static_cast<void*>(this)) return;
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 300) {
+        std::ostringstream o;
+        o << what << (ok ? "+ " : "- ")
+          << " tid=" << std::this_thread::get_id()
+          << " owner=" << owner_ << " depth=" << depth_
+          << " ret=" << (const void*)_ReturnAddress();
+        std::fprintf(stderr, "fl: [pmx] %s\n", o.str().c_str());
+    }
+}
+
+void HostMutex::WatchTrace(const char* what) {
+    if (g_watchMx.load() != static_cast<void*>(this)) return;
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 300) {
+        std::ostringstream o;
+        o << what << " rec=" << recursive_
+          << " tid=" << std::this_thread::get_id()
+          << " owner=" << owner_ << " depth=" << depth_
+          << " gD=" << *reinterpret_cast<volatile uint32_t*>(0x1f70d48)
+          << " ret=" << (const void*)_ReturnAddress();
+        std::fprintf(stderr, "fl: [pmx] %s\n", o.str().c_str());
+    }
 }
 
 bool HostMutex::TryLock() {
@@ -60,23 +96,33 @@ void HostMutex::Unlock() {
     bool release = false;
     {
         std::lock_guard<std::mutex> lk(stateM_);
+        WatchDecide("UNLOCK-DECIDE", owner_ == me && depth_ > 0);
         if (owner_ != me || depth_ <= 0) return;  // non-owner unlock: POSIX-undefined
-        if (--depth_ == 0) {
-            owner_ = std::thread::id{};
-            release = true;
-        }
+        // L111: the engine gates its unlocks with a shared guest-side
+        // depth counter (reg+0x38): it only CALLS Unlock when its counter
+        // says the outermost region exits, but our per-mutex depth_ can
+        // diverge from that counter, leaving the raw mutex locked forever
+        // (the movie-registry pop deadlock). Treat each Unlock call that
+        // passes the owner check as authoritative: fully release.
+        (void)depth_;
+        depth_ = 0;
+        owner_ = std::thread::id{};
+        release = true;
     }
     if (release) m_.unlock();
+    WatchTrace(release ? "PMX-UNLOCK(rel)" : "PMX-UNLOCK(noop)");
 }
 
 void HostMutex::SuspendOwner() {
     std::lock_guard<std::mutex> lk(stateM_);
+    WatchDecide("SUSPEND", true);
     owner_ = std::thread::id{};
     depth_ = 0;
 }
 
 void HostMutex::RestoreOwner() {
     std::lock_guard<std::mutex> lk(stateM_);
+    WatchDecide("RESTORE", true);
     owner_ = std::this_thread::get_id();
     depth_ = 1;
 }
@@ -87,7 +133,29 @@ void HostCond::Wait(HostMutex* m) {
     // the caller across the wait; owner bookkeeping is suspended.
     std::unique_lock<std::mutex> lk(m->raw(), std::adopt_lock);
     m->SuspendOwner();
+    // L107: log the wait WINDOW (entry + wake) for the movie registry's
+    // condvars (guest 0x1f70d70/0x1f70d88) - a missing wake shows up as
+    // an entry without a matching wake line.
+    const bool trace = true;
+    if (trace) {
+        static std::atomic<uint32_t> nEntry{0};
+        if (nEntry.fetch_add(1) < 40) {
+            std::fprintf(stderr,
+                         "fl: [sync-trace] CV-WAIT-ENTER tid=%lu cv=%p\n",
+                         static_cast<unsigned long>(GetCurrentThreadId()),
+                         static_cast<void*>(this));
+        }
+    }
     cv_.wait(lk);
+    if (trace) {
+        static std::atomic<uint32_t> nWake{0};
+        if (nWake.fetch_add(1) < 40) {
+            std::fprintf(stderr,
+                         "fl: [sync-trace] CV-WAIT-WOKE tid=%lu cv=%p\n",
+                         static_cast<unsigned long>(GetCurrentThreadId()),
+                         static_cast<void*>(this));
+        }
+    }
     lk.release();
     m->RestoreOwner();
 }
@@ -203,5 +271,9 @@ uint64_t CurrentThreadHandle() {
     }
     return reinterpret_cast<uint64_t>(t_current);
 }
+
+// L109: watched pop mutex + L110 wake flag (see libkernel_pthread.cpp).
+std::atomic<void*> g_watchMx{nullptr};
+std::atomic<uint32_t> g_popWakeFlag{0};
 
 }  // namespace fl::hle

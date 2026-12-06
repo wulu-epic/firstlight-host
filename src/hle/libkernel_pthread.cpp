@@ -5,6 +5,10 @@
 #include "base/sysv.h"
 #include "base/log.h"
 #include "hle/guest_sync.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "hle/kernel_errors.h"
 #include "loader/tls_template.h"
 #include "nids/nid_derive.h"
@@ -176,6 +180,11 @@ uint32_t FL_SYSV_ABI MutexDestroy(void* mutex) {
 }
 
 uint32_t FL_SYSV_ABI MutexLock(void* mutex) {
+    // L109: watch the movie-registry pop mutex (guest 0x1f70d40).
+    if (reinterpret_cast<uintptr_t>(mutex) == 0x1f70d40) {
+        const uint64_t h = LoadHandle(mutex);
+        if (h != 0) fl::hle::g_watchMx.store(reinterpret_cast<void*>(h));
+    }
     HostMutex* m = ResolveMutex(mutex, 0);
     if (m == nullptr) return kErrorEinval;
     m->Lock();
@@ -188,6 +197,13 @@ uint32_t FL_SYSV_ABI MutexUnlock(void* mutex) {
     if (mutex == nullptr || h == 0 || !IsLiveMutex(m)) return kErrorEinval;
     m->Unlock();
     return 0;
+}
+
+uint32_t FL_SYSV_ABI MutexTrylock(void* mutex) {
+    const uint64_t h = LoadHandle(mutex);
+    auto* m = reinterpret_cast<HostMutex*>(h);
+    if (mutex == nullptr || h == 0 || !IsLiveMutex(m)) return kErrorEinval;
+    return m->TryLock() ? 0u : kErrorEbusy;
 }
 
 // --- mutex attrs (type at the guest object's start) ---
@@ -227,14 +243,64 @@ uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
     const uint64_t h = LoadHandle(cond);
     auto* c = reinterpret_cast<HostCond*>(h);
     HostMutex* m = ResolveMutex(mutex, 0);
+    // L107: trace the movie-pipeline condvar family - who waits on which
+    // HostCond handle, and whether broadcasts reach the same instance.
+    {
+        static std::atomic<uint32_t> nWait{0};
+        const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
+        const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
+        if (reg || nWait.fetch_add(1) < 80) {
+            std::fprintf(stderr,
+                         "fl: [sync-trace] COND-WAIT #%u tid=%lu guestCond=%p cond=0x%llx "
+                         "hostCond=%p live=%d mutexHost=%p\n",
+                         nWait.load() - 1,
+                         static_cast<unsigned long>(GetCurrentThreadId()),
+                         cond,
+                         static_cast<unsigned long long>(h),
+                         static_cast<void*>(c),
+                         c != nullptr && IsLiveCond(c) ? 1 : 0,
+                         static_cast<void*>(m));
+        }
+    }
     if (c == nullptr || h == 0 || !IsLiveCond(c) || m == nullptr) return kErrorEinval;
     c->Wait(m);
+    {
+        static std::atomic<uint32_t> nWoke{0};
+        const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
+        const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
+        if (reg) fl::hle::g_popWakeFlag.store(1);
+        if (reg || nWoke.fetch_add(1) < 80) {
+            std::fprintf(stderr,
+                         "fl: [sync-trace] COND-WOKE #%u tid=%lu "
+                         "guestCond=%p\n",
+                         nWoke.load() - 1,
+                         static_cast<unsigned long>(GetCurrentThreadId()),
+                         cond);
+        }
+    }
     return 0;
 }
 
 uint32_t FL_SYSV_ABI CondBroadcast(void* cond) {
     const uint64_t h = LoadHandle(cond);
     auto* c = reinterpret_cast<HostCond*>(h);
+    // L107: see COND-WAIT above - same trace, signal side.
+    {
+        static std::atomic<uint32_t> nB{0};
+        const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
+        const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
+        if (reg || nB.fetch_add(1) < 80) {
+            std::fprintf(stderr,
+                         "fl: [sync-trace] COND-BCAST #%u tid=%lu guestCond=%p cond=0x%llx "
+                         "hostCond=%p live=%d\n",
+                         nB.load() - 1,
+                         static_cast<unsigned long>(GetCurrentThreadId()),
+                         cond,
+                         static_cast<unsigned long long>(h),
+                         static_cast<void*>(c),
+                         c != nullptr && IsLiveCond(c) ? 1 : 0);
+        }
+    }
     if (cond == nullptr || h == 0 || !IsLiveCond(c)) return kErrorEinval;
     c->Broadcast();
     return 0;
@@ -277,6 +343,7 @@ void InstallLibkernelPthread(fl::nids::Registry* reg) {
     r("scePthreadMutexDestroy", &MutexDestroy);
     r("scePthreadMutexLock", &MutexLock);
     r("scePthreadMutexUnlock", &MutexUnlock);
+    r("scePthreadMutexTrylock", &MutexTrylock);
     r("scePthreadMutexattrInit", &MutexattrInit);
     r("scePthreadMutexattrDestroy", &MutexattrDestroy);
     r("scePthreadMutexattrSettype", &MutexattrSettype);

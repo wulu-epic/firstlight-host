@@ -126,6 +126,57 @@ TEST(libkernel_pthread_mutex_excludes_racing_threads) {
     CHECK_EQ(race.counter, kThreads * 5000);
 }
 
+// L111: the engine gates its unlocks with a shared guest-side depth
+// counter - it calls Unlock ONCE for a nested lock pair (two lock sites,
+// one unlock at the outermost exit). The host must treat every Unlock
+// call that passes the owner check as authoritative and fully release;
+// a per-mutex depth counter that counts both lock sites leaves the raw
+// mutex held forever (the movie-registry pop deadlock, session g137+).
+static MutexLockFn g_trylock = nullptr;
+static int g_tryResult = -1;
+static void* FL_SYSV_ABI TryWorker(void* p) {
+    auto* mutex = static_cast<void*>(p);
+    g_tryResult = g_trylock != nullptr ? static_cast<int>(g_trylock(mutex)) : -2;
+    return nullptr;
+}
+
+TEST(libkernel_pthread_gated_unlock_releases_fully) {
+    ThreadFixture f;
+    using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
+                                            void*, const char*);
+    using JoinFn = uint32_t(FL_SYSV_ABI*)(uint64_t, void**);
+    using MutexInitFn = uint32_t(FL_SYSV_ABI*)(void*, const int32_t*, const char*);
+    using AttrInitFn = uint32_t(FL_SYSV_ABI*)(int32_t*);
+    using AttrSettypeFn = uint32_t(FL_SYSV_ABI*)(int32_t*, int);
+    auto create = As<CreateFn>(f.Libk("scePthreadCreate"));
+    auto join = As<JoinFn>(f.Libk("scePthreadJoin"));
+    auto mutexInit = As<MutexInitFn>(f.Libk("scePthreadMutexInit"));
+    auto lock = As<MutexLockFn>(f.Libk("scePthreadMutexLock"));
+    auto unlock = As<MutexLockFn>(f.Libk("scePthreadMutexUnlock"));
+    auto attrInit = As<AttrInitFn>(f.Libk("scePthreadMutexattrInit"));
+    auto settype = As<AttrSettypeFn>(f.Libk("scePthreadMutexattrSettype"));
+    g_trylock = As<MutexLockFn>(f.Libk("scePthreadMutexTrylock"));
+    CHECK(g_trylock != nullptr);
+
+    // Recursive mutex (type 2): the engine's nested lock sites succeed.
+    uint8_t attr[64] = {0};
+    CHECK_EQ(attrInit(reinterpret_cast<int32_t*>(attr)), 0u);
+    CHECK_EQ(settype(reinterpret_cast<int32_t*>(attr), 2), 0u);
+    uint8_t mutexObj[64] = {0};
+    CHECK_EQ(mutexInit(mutexObj, reinterpret_cast<const int32_t*>(attr), "g"), 0u);
+
+    // Two nested lock sites on one thread, then ONE gated unlock.
+    CHECK_EQ(lock(mutexObj), 0u);
+    CHECK_EQ(lock(mutexObj), 0u);
+    CHECK_EQ(unlock(mutexObj), 0u);
+
+    // The mutex must now be FREE: a second thread's trylock succeeds.
+    uint64_t th = 0;
+    CHECK_EQ(create(&th, nullptr, &TryWorker, mutexObj, "tryer"), 0u);
+    CHECK_EQ(join(th, nullptr), 0u);
+    CHECK_EQ(g_tryResult, 0);  // 0 = acquired; EBUSY would mean still held
+}
+
 TEST(libkernel_pthread_cond_wakes_waiter) {
     ThreadFixture f;
     using CreateFn = uint32_t(FL_SYSV_ABI*)(uint64_t*, const void*, void*(FL_SYSV_ABI*)(void*),
