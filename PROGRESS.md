@@ -2,7 +2,17 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-03 03:19 (session 33 close - **CHAPTER
+- **Last updated:** 2026-12-06 (session 36 close - **G2 DONE: the
+  Vulkan backend is ALIVE behind the ADR-017 seam** - runtime-loaded
+  three-tier loader, device/swapchain/staging/present on the RTX 4060;
+  the host-driven clear color AND THE ENGINE'S OWN SPLASH present
+  through Vulkan (screenshot-verified); GDI fallback intact
+  (--present-gdi). Two measured laws are contracts (ADR-021): the
+  device-lost copy-clip law (VkBufferImageCopy does NOT clip; the
+  fault surfaces at the NEXT submit) and the swapchain-scoped
+  semaphore law. Also G1 done (L145: PM4 stream decoded/recorded,
+  draws named) and G0 (L144). Tests **417 clang**).
+- **Prior (2026-12-03, session 33 close - **CHAPTER
  33 "THE 9 AMBUSH"** wrapped: PM4 unknown-family gap CONFIRMED and
  fixed (WAIT_REG_MEM + RELEASE_MEM handlers + the register-file
  miniature `libgnm_regs`, TDD); the boot's residual #2040 quiescence
@@ -53,7 +63,7 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
 | 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ✅ Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
 | 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ✅ Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
 | 11 | Orbis HLE: libkernel, FS/PFS, saves | ✅ Done (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
-| 12 | GNM -> Vulkan renderer | 📋 Phase 3 | shadPS4-derived (GPL), see ADR-001; queue-setup stubs live; next after the boot wake path |
+| 12 | GNM -> Vulkan renderer | 🚧 Phase 3 (goal ladder) | shadPS4-derived (GPL), see ADR-001; G1 (PM4 stream decoded/recorded, draws named) + G2 (Vulkan backend alive; the engine splash presents through Vulkan) DONE (L145/L146, ADR-021); next G3 = the decoded surfaces as sampled images |
 | 13 | GCN -> SPIR-V shader translation | 📋 Phase 3 | Per-game shader set first |
 | 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | 📋 Phase 4 | |
 | 15 | Engine correctness (Sucker Punch quirks) | 📋 Phase 5 | The real work - Second Son engine only "boots" in shadPS4 |
@@ -1025,7 +1035,14 @@ taking vs exception-resume clobber).
 
 ## INVESTIGATION 6 (session 32 overnight->33) - the engine-driven splash never arms
 
-**STATE: OPEN (chapter 33's primary target).** Observed (rounds 6-11
+**RESOLVED (sessions 34-35, L139-L142): the request pipeline was never
+dead - OUR L122 fabrication poisoned it (node+0x38 wired as a 0x80-byte
+record object where the engine stores the RAW CONTENT BASE), and our
+own libvideodec HLE misread the engine's input struct (AuInfo layout
+{u32 auSize@+0, u64 auPtr@+8}, pinned at L142). After the guest-layout
+trilogy fixes (L141) the chain decodes real H.264 END-TO-END and
+ADR-020's asterisk retired. Original observation preserved below:**
+Observed (rounds 6-11
 of session 32, all transient-probe evidence, probes reverted):
 the movie REQUEST pipeline is dormant end-to-end while the movie
 WORKER stands ready.  The boot reaches the SAME quiescent point every
@@ -1242,14 +1259,11 @@ condition bits).  Neither gets a fabricated answer.
 
 ## INVESTIGATION 7 (session 34) - arm the request side (the dormant submit thunk)
 
-**STATE: OPEN (session 34's primary target).** Explicit hand-off from
-session 33's close: "one forced driver call at the dormant site
-0x5d9a56 will show the worker consume and the splash play through the
-landed libvideodec HLE" (retiring the ADR-020 flboot-host-trigger
-asterisk - Track 2's engine-driven playback goal). This block opens
-MANDATORY-STYLE (hard rule 7, skill write-loop) BEFORE any new
-experiment runs, because session 32's rounds recorded once in narrative
-only and were flagged as a process violation at wake-up.
+**RESOLVED (sessions 34-35, L139-L142): the engine-driven playback
+ goal is ACHIEVED - the engine's own movie chain decodes real H.264
+ end-to-end (AuInfo layout pinned at L142) and, since G2/L146, the
+ decoded frames present through the Vulkan backend. Fresh-disasm
+ block preserved below (its F1-F5 corrections stand):**
 
 ### Fresh disasm this session (fact-checked, not re-quoted from memory)
 
