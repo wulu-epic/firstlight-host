@@ -632,13 +632,15 @@ compiles/tests green first.
    behind the ADR-017 seam (replace the PM4 NOP placeholder in
    libgnm_draw), GCN -> SPIR-V per the game's shader set.  This is
    what turns the clear/black engine frames into rendered content.
-2. Track 2 (engine-driven splash): the libSceVideodec HLE family (6
-   NIDs from import records: QueryResourceInfo 0x567ca9c8b180e095,
-   Flush 0x92a79d522ea0e88d, Reset 0xc05ff5ff0e20c07f, Decode
-   0xcbbc289318b945ab, DeleteDecoder 0xdd975c5d18294953, CreateDecoder
-   0xe585f2018b1148aa) over fl::media + the gate hunt for the movie
-   player state (ne/movie.cpp path built from 'movies/%s/%s.bsf'; the
-   splash-name builder at guest 0x5c9670 is gated on obj+0x6c != 2).
+2. Track 2 (engine-driven splash): THE PIPELINE IS ALIVE (2026-12-05,
+   L106-L125) - the engine creates the decoder natively
+   (QueryResourceInfo/CreateDecoder/Reset fire, a MovieDecoder thread
+   runs), the .bsf content chain is wired (SIZE-STITCH-EARLY + the
+   L122 mapping objects), and the read phase delivered real bytes
+   (2.6MB of the 8MB stream). REMAINING: the chunk-node FSM's +0xf0
+   gate never opens (the reads freeze at 2.6MB) and the frame/tick
+   loop goes silent (a new wait-deadlock) - decode the chunk flag
+   writer + the read-completion executor chain (PROGRESS.md L125).
 3. The Update* shader trap family (sceGnmUpdateVsShader V31V01UiScY
    etc.): deterministic dword-count returns per ADR-018 rule 2 - the
    remaining per-frame trap surface (cadence + correctness).

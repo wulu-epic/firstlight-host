@@ -314,7 +314,12 @@ signals behind the same seam.
 
 ## ADR-020: splash display bridge through the ADR-017 seam (2026-12-02, session 32)
 
-**Status:** Accepted, implemented (Milestone 2).
+**Status:** Accepted, implemented (Milestone 2); **Track-2 retirement IN
+PROGRESS (2026-12-05)**: the engine now drives its own libSceVideodec
+chain natively (QueryResourceInfo/CreateDecoder/Reset all fire, a real
+MovieDecoder thread runs, the read phase delivers real .bsf bytes -
+PROGRESS.md L109-L125); the host-side boot trigger (`--no-splash`
+bypass) remains until the decode/display chain completes.
 
 **Context:** the game's own movie player (`ne/movie.cpp`) drives its
 videos through libSceVideodec and displays the decoded frames through
