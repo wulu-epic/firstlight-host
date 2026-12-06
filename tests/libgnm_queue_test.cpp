@@ -130,6 +130,43 @@ TEST(gnm_dingdong_satisfies_fence_wait_contract) {
     CHECK_EQ(table[0], 9u);
 }
 
+// Ring-consumption contract (FUN_0018da50 decode, L137): the frame
+// loop spins while the GPU read pointer (**(int**)(obj+0x1ba0)) lags
+// the write cursor (+0x1bc0 from ring base +0x1bb0) by more than the
+// ring window.  A kicked queue's ring is fully consumed.
+TEST(gnm_dingdong_advances_gpu_ring_read_pointer) {
+    static uint8_t obj[0x1dd00];
+    std::memset(obj, 0, sizeof obj);
+    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
+    fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
+
+    static uint32_t ring[8];
+    std::memset(ring, 0, sizeof ring);
+    uint64_t writer[3] = {reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring)};
+    std::memcpy(obj + 0x10, writer, sizeof writer);
+
+    // GPU read pointer: *(u32*)rpHolder.
+    static uint32_t gpuRead = 0;
+    const uint64_t rpHolder = reinterpret_cast<uint64_t>(&gpuRead);
+    std::memcpy(obj + 0x1ba0, &rpHolder, sizeof rpHolder);
+    // Ring base + write cursor: 64 dwords written since base.
+    const uint64_t ringBase = 0x14be84000ull;
+    const uint64_t writeCur = ringBase + 64 * 4;
+    std::memcpy(obj + 0x1bb0, &ringBase, sizeof ringBase);
+    std::memcpy(obj + 0x1bc0, &writeCur, sizeof writeCur);
+
+    fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(gpuRead, 64u);
+
+    // Idempotent: a second kick with no new writes does not regress.
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(gpuRead, 64u);
+}
+
 // The final instant-GPU guarantee: even when the frame writer carries
 // no packets (cursor == begin), a kicked queue's completion counter
 // reaches the value the object wrote (L133 semantics).

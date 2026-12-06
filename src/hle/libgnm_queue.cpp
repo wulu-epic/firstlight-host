@@ -286,6 +286,35 @@ void SatisfyFenceWaitContract() {
     if (!ReadableRange(objAddr + kQoTarget, 8)) return;
     auto* obj = reinterpret_cast<const uint8_t*>(objAddr);
     ExecuteFrameWriter(obj);
+
+    // Ring-consumption contract (FUN_0018da50 decode, L137): the frame
+    // submitter spins until the GPU ring read pointer
+    // (**(int**)(obj+0x1ba0)) has consumed the written dwords (minus a
+    // 7-dword window).  A kicked queue's ring is fully consumed.
+    uint64_t rpHolder = 0;
+    std::memcpy(&rpHolder, obj + 0x1ba0, sizeof rpHolder);
+    if (rpHolder != 0 && ReadableRange(rpHolder, 4)) {
+        uint64_t ringBase = 0;
+        uint64_t writeCur = 0;
+        std::memcpy(&ringBase, obj + 0x1bb0, sizeof ringBase);
+        std::memcpy(&writeCur, obj + 0x1bc0, sizeof writeCur);
+        if (ringBase != 0 && writeCur >= ringBase &&
+            writeCur - ringBase < 0x100000) {
+            const uint32_t dwords =
+                static_cast<uint32_t>((writeCur - ringBase) >> 2);
+            uint32_t cur = 0;
+            std::memcpy(&cur, reinterpret_cast<const void*>(rpHolder),
+                        sizeof cur);
+            if (cur < dwords) {
+                std::memcpy(reinterpret_cast<void*>(rpHolder), &dwords,
+                            sizeof dwords);
+                FL_LOG("fl: gnm ring read ptr %u -> %u dwords (instant GPU "
+                       "consumed, L137)",
+                       cur, dwords);
+            }
+        }
+    }
+
     if (!ReadableRange(g_tableCellRuntime, 8)) {
         return;
     }
