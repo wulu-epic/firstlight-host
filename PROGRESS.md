@@ -645,6 +645,13 @@ compiles/tests green first.
    rec's buffer-pointer field uninitialized. Decode the delivery fn's
    buffer source (@0x2ffecf: mov rsi,[rbx+8]), populate the field, and
    the scan/sub-queue/decode cascade should fire (PROGRESS L126-L130).
+   (SUPERSEDED again by L131-L133: the NAL chain is HEALTHY - the real
+   wall = the GPU fence. The E70 spin (FUN_002388c0) waits on the
+   completion-counter table *(void**)(kLoadBias+0xF2E0B0) + slot*8
+   (slot@obj+0x124=0, target@obj+0x130) that our instant-GPU never
+   advances; the fix = DingDong bumps the counter (L133 has the full
+   contract). After that: NAL pump at frame rate -> sub-queue fills ->
+   FUN_002f6020 decode kick -> sceVideodecDecode.)
 3. The Update* shader trap family (sceGnmUpdateVsShader V31V01UiScY
    etc.): deterministic dword-count returns per ADR-018 rule 2 - the
    remaining per-frame trap surface (cadence + correctness).
