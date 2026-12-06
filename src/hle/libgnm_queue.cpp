@@ -287,40 +287,49 @@ void SatisfyFenceWaitContract() {
     auto* obj = reinterpret_cast<const uint8_t*>(objAddr);
     ExecuteFrameWriter(obj);
 
-    // Ring-consumption contract (FUN_0018da50 decode, L137): the frame
-    // submitter spins until the GPU ring read pointer
-    // (**(int**)(obj+0x1ba0)) has consumed the written dwords (minus a
-    // 7-dword window).  A kicked queue's ring is fully consumed.
+    // Ring-consumption contract (FUN_0018da50 decode, L137-L138): the
+    // frame submitter's management ring lives at +0x1bb0 (base),
+    // +0x1bb8 (end), +0x1bc0 (write cursor), capacity dwords at
+    // +0x1be8 (g178 live: base=0x14bf84000, cap=0x2000 dwords,
+    // cursor=base+0x3fe0).  Two duties:
+    //   1. execute ring B's counter packets - its fences write the
+    //      completion table the E66/E70 waits poll (live g178: table
+    //      stayed 0 because ring B was never executed);
+    //   2. advance the GPU fetch pointer **(int**)(obj+0x1ba0) to keep
+    //      free = (fetch - written) mod cap in the proceed range
+    //      [8, cap).  Max headroom: fetch = (written + cap - 8) mod
+    //      cap.  Mod arithmetic, NOT absolute: the engine resets its
+    //      cursors on wrap and a stale absolute pointer spins forever
+    //      (g177 live-verified).
+    uint64_t ringBBase = 0;
+    uint64_t ringBCur = 0;
+    std::memcpy(&ringBBase, obj + 0x1bb0, sizeof ringBBase);
+    std::memcpy(&ringBCur, obj + 0x1bc0, sizeof ringBCur);
+    uint32_t capDwords = 0x2000;
+    std::memcpy(&capDwords, obj + 0x1be8, sizeof capDwords);
+    if (ringBBase != 0 && ringBCur > ringBBase &&
+        ringBCur - ringBBase < 0x100000 &&
+        ReadableRange(ringBBase, ringBCur - ringBBase)) {
+        ExecuteCounterPackets(reinterpret_cast<uint32_t*>(ringBBase),
+                              reinterpret_cast<uint32_t*>(ringBCur));
+    }
     uint64_t rpHolder = 0;
     std::memcpy(&rpHolder, obj + 0x1ba0, sizeof rpHolder);
-    if (rpHolder != 0 && ReadableRange(rpHolder, 4)) {
-        uint64_t ringBase = 0;
-        uint64_t writeCur = 0;
-        std::memcpy(&ringBase, obj + 0x1bb0, sizeof ringBase);
-        std::memcpy(&writeCur, obj + 0x1bc0, sizeof writeCur);
-        if (ringBase != 0 && writeCur >= ringBase &&
-            writeCur - ringBase < 0x100000) {
-            // Keep a healthy consumer lag: the engine's wrap-safe check
-            // (uVar5 = fetchPtr - written; spin while (uVar5-1)+
-            // ((uVar5>>18)&0x2000) < 7) proceeds when the GPU fetch
-            // pointer lags the write cursor by 1..0x1FF8 dwords and
-            // spins at lag 0 or lag >= 0x1FF9 (g174/g176 live-verified
-            // both sides).  Park the pointer half a window behind.
-            const uint32_t written =
-                static_cast<uint32_t>((writeCur - ringBase) >> 2);
-            if (written > 0x1000) {
-                const uint32_t target = written - 0x1000;
-                uint32_t cur = 0;
-                std::memcpy(&cur, reinterpret_cast<const void*>(rpHolder),
-                            sizeof cur);
-                if (cur < target) {
-                    std::memcpy(reinterpret_cast<void*>(rpHolder), &target,
-                                sizeof target);
-                    FL_LOG("fl: gnm ring read ptr %u -> %u dwords (written "
-                           "%u; instant GPU consumed, L137)",
-                           cur, target, written);
-                }
-            }
+    if (ringBBase != 0 && ringBCur >= ringBBase &&
+        ringBCur - ringBBase < 0x100000 && rpHolder != 0 &&
+        ReadableRange(rpHolder, 4) && capDwords > 8) {
+        const uint32_t written =
+            static_cast<uint32_t>((ringBCur - ringBBase) >> 2);
+        const uint32_t fetch = (written + capDwords - 8) % capDwords;
+        uint32_t cur = 0;
+        std::memcpy(&cur, reinterpret_cast<const void*>(rpHolder),
+                    sizeof cur);
+        if (cur != fetch) {
+            std::memcpy(reinterpret_cast<void*>(rpHolder), &fetch,
+                        sizeof fetch);
+            FL_LOG("fl: gnm ring fetch ptr %u -> %u (written %u/%u; "
+                   "instant GPU consumed, L138)",
+                   cur, fetch, written, capDwords);
         }
     }
 

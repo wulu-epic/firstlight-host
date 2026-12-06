@@ -130,11 +130,12 @@ TEST(gnm_dingdong_satisfies_fence_wait_contract) {
     CHECK_EQ(table[0], 9u);
 }
 
-// Ring-consumption contract (FUN_0018da50 decode, L137): the frame
-// loop spins while the GPU read pointer (**(int**)(obj+0x1ba0)) lags
-// the write cursor (+0x1bc0 from ring base +0x1bb0) by more than the
-// ring window.  A kicked queue's ring is fully consumed.
-TEST(gnm_dingdong_advances_gpu_ring_read_pointer) {
+// Ring-consumption contract (FUN_0018da50 decode, L137-L138): the
+// frame submitter's management ring (+0x1bb0 base, +0x1bc0 cursor,
+// capacity +0x1be8) has its counter packets executed, and the GPU
+// fetch pointer (**(int**)(obj+0x1ba0)) is advanced mod capacity to
+// (written + cap - 8) mod cap - max free headroom, wrap-safe.
+TEST(gnm_dingdong_executes_management_ring_and_advances_fetch_ptr) {
     static uint8_t obj[0x1dd00];
     std::memset(obj, 0, sizeof obj);
     uint64_t table[4] = {0, 0, 0, 0};
@@ -148,26 +149,36 @@ TEST(gnm_dingdong_advances_gpu_ring_read_pointer) {
                           reinterpret_cast<uint64_t>(ring)};
     std::memcpy(obj + 0x10, writer, sizeof writer);
 
-    // GPU read pointer: *(u32*)rpHolder.  The instant-GPU parks it
-    // half a window (0x1000 dwords) behind the write cursor - the
-    // engine's wrap-safe check proceeds only for lag 1..0x1FF8
-    // (lag 0 spins too, g176 live-verified).
+    // Management ring (ring B) holding the wait's emitted fence:
+    // table[0] = 9.
+    static uint32_t ringB[32];
+    std::memset(ringB, 0, sizeof ringB);
+    WriteFence(ringB, reinterpret_cast<uint64_t>(&table[0]), 9, 0x600);
+    const uint64_t ringBBase = reinterpret_cast<uint64_t>(ringB);
+    const uint64_t ringBCur = ringBBase + 7 * 4;
+    std::memcpy(obj + 0x1bb0, &ringBBase, sizeof ringBBase);
+    std::memcpy(obj + 0x1bc0, &ringBCur, sizeof ringBCur);
+    const uint32_t cap = 0x2000;
+    std::memcpy(obj + 0x1be8, &cap, sizeof cap);
+
+    // GPU fetch pointer: *(u32*)rpHolder.
     static uint32_t gpuRead = 0;
     const uint64_t rpHolder = reinterpret_cast<uint64_t>(&gpuRead);
     std::memcpy(obj + 0x1ba0, &rpHolder, sizeof rpHolder);
-    // Ring base + write cursor: 0x2000 dwords written since base.
-    const uint64_t ringBase = 0x14be84000ull;
-    const uint64_t writeCur = ringBase + 0x2000 * 4;
-    std::memcpy(obj + 0x1bb0, &ringBase, sizeof ringBase);
-    std::memcpy(obj + 0x1bc0, &writeCur, sizeof writeCur);
 
     fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
     fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
-    CHECK_EQ(gpuRead, 0x1000u);
+    CHECK_EQ(table[0], 9u);  // ring B's fence executed
+    // written = 7 dwords -> fetch = (7 + 0x2000 - 8) % 0x2000 = 0x1FF8.
+    CHECK_EQ(gpuRead, 0x1FFFu);  // (7 + cap - 8) % cap.
+    CHECK_EQ(table[0], 9u);
 
-    // Idempotent-monotone: a second kick with no new writes keeps it.
+    // Wrap-safe: after the engine resets its cursor (written back to
+    // 3), the fetch pointer follows mod cap - it must NOT stay stale.
+    const uint64_t cur3 = ringBBase + 3 * 4;
+    std::memcpy(obj + 0x1bc0, &cur3, sizeof cur3);
     fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
-    CHECK_EQ(gpuRead, 0x1000u);
+    CHECK_EQ(gpuRead, (3u + 0x2000u - 8u) % 0x2000u);  // 0x1FFB.
 }
 
 // The final instant-GPU guarantee: even when the frame writer carries
