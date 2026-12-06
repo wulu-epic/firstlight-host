@@ -36,7 +36,18 @@ translate to SPIR-V; textures upload through the TC path with PS4
 tiling handled. The instant-GPU keeps its role for queue/fence
 semantics (L133/L137/L138) but draws stop being no-ops.
 
-## Gate 0 - splash visibility audit (do this FIRST, it shapes everything)
+## Gate 0 - splash visibility audit (DO THIS FIRST) - **DONE 2026-12-06, verdict: NOT VISIBLE (L144)**
+
+Executed per the steps below; the verdict and its mechanism are recorded
+in PROGRESS L144. Summary: the flip buffers are frozen zeros through 665
+presents while the engine decodes real 1080p frames into four decoder
+surfaces (0xd1000000+4MiB stride) and submits 665 real-shader frame
+pipelines (vs=0x16da9d200, ps=0x16da92000). The writes that would fill
+the flip buffers are GPU commands the instant-GPU (ADR-019) executes as
+counter-bumps only. The gap = Workstreams A+B+D exactly. Bonus catch: the
+audit exposed the L142 AuInfo misread (the +0 field is a 0x30 tag, not
+the size; the size lives at +0x10) - fixed in L144 with a RED->GREEN
+test, after which the decoder emits real frames.
 
 1. **Instrument the flip.** In `libgnm_submit`'s
    `sceGnmSubmitAndFlipCommandBuffers`, log which guest address the flip
