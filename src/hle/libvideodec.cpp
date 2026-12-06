@@ -1,8 +1,11 @@
 #include "libvideodec.h"
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 
 #include "../base/log.h"
+#include "../host/tp.h"
 #include "hle/kernel_errors.h"
 #include "nids/nid_derive.h"
 
@@ -66,7 +69,18 @@ void SetVideodecDecoderFactory(VideodecDecoderFactory factory) {
     g_factory = factory;
 }
 
+namespace {
+// L141: bounded decode-path tracer (the first calls only - the live
+// diagnostic that pinned the AuInfo layout).
+void TraceDecode(const char* step, unsigned long long a, unsigned long long b) {
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) >= 24) return;
+    std::fprintf(stderr, "fl: [videodec] %s a=%llx b=%llx\n", step, a, b);
+}
+}  // namespace
+
 int32_t FL_SYSV_ABI VideodecQueryResourceInfo(int64_t in, int64_t resOut) {
+    fl::host::HostFsScope flHostFsScope;
     if (in == 0 || resOut == 0) return kErrorEinval;
     // +8/+0x18 stay 0: no scratch allocations (see the header note).
     FL_LOG("fl: sceVideodecQueryResourceInfo -> 0 (zero scratch sizes)");
@@ -75,6 +89,7 @@ int32_t FL_SYSV_ABI VideodecQueryResourceInfo(int64_t in, int64_t resOut) {
 
 int32_t FL_SYSV_ABI VideodecCreateDecoder(int64_t in, int64_t resInfo,
                                           int64_t decoder) {
+    fl::host::HostFsScope flHostFsScope;
     if (in == 0 || decoder == 0) return kErrorEinval;
     (void)resInfo;
     media::VideoDecoder* dec = MakeDecoder();
@@ -90,6 +105,7 @@ int32_t FL_SYSV_ABI VideodecCreateDecoder(int64_t in, int64_t resInfo,
 }
 
 int32_t FL_SYSV_ABI VideodecReset(int64_t decoder) {
+    fl::host::HostFsScope flHostFsScope;
     if (decoder == 0) return kErrorEinval;
     // Backend-agnostic answer: the pump only branches on success
     // (0x2f80ae test eax) and the stream restarts by re-feeding.
@@ -99,21 +115,53 @@ int32_t FL_SYSV_ABI VideodecReset(int64_t decoder) {
 
 int32_t FL_SYSV_ABI VideodecDecode(int64_t decoder, int64_t input,
                                    int64_t output, int64_t info) {
+    // L141: FIRST statement, no local static, no deref - the entry tracer
+    // must print even if every later step faults. fsNow = the live FS base
+    // (the guest TCB when the shim swap failed, the real TEB when it held).
+    TraceDecode("ENTER", static_cast<unsigned long long>(decoder),
+                static_cast<unsigned long long>(input));
+    fl::host::HostFsScope flHostFsScope;
     if (decoder == 0 || input == 0 || output == 0 || info == 0) {
         return kErrorEinval;
     }
     media::VideoDecoder* dec = Slot(decoder);
+    TraceDecode("S1-slot", reinterpret_cast<unsigned long long>(dec), 0);
     if (dec == nullptr) return kErrorEinval;
+    // L141 (live-measured, g197): the engine's AuInfo = {u32 auSize @ +0,
+    // u64 auPtr @ +8} - the pointer is a 32-bit store (valid: guest buffers
+    // live below 4 GiB since the L140 direct-map move). The previous
+    // read order (ptr@+0, size@+8) fed the decoder (0x30, 0xAB0ED901) -
+    // the g183 NULL-deref and the parser-assert cascade.
+    const uint32_t auSize =
+        *reinterpret_cast<const uint32_t*>(input);
     const auto* au = reinterpret_cast<const uint8_t*>(
-        *reinterpret_cast<uint64_t*>(input));
-    const uint32_t auSize = *reinterpret_cast<uint32_t*>(input + 8);
-    if (auSize > 0 && au != nullptr) dec->Feed(au, auSize);
+        *reinterpret_cast<const uint64_t*>(input + 8));
+    TraceDecode("S2-au", reinterpret_cast<unsigned long long>(au), auSize);
+    // L141: the parser assert (libavcodec/parser.c:177) killed the run
+    // mid-decode - log the exact AU stream the engine feeds (bounded).
+    static std::atomic<uint32_t> nDecodeLogs{0};
+    if (nDecodeLogs.fetch_add(1) < 16 && auSize > 0 && au != nullptr) {
+        std::fprintf(stderr,
+                     "fl: [videodec] decode au=%p size=%u head="
+                     "%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                     static_cast<const void*>(au), auSize,
+                     auSize > 0 ? au[0] : 0, auSize > 1 ? au[1] : 0,
+                     auSize > 2 ? au[2] : 0, auSize > 3 ? au[3] : 0,
+                     auSize > 4 ? au[4] : 0, auSize > 5 ? au[5] : 0,
+                     auSize > 6 ? au[6] : 0, auSize > 7 ? au[7] : 0);
+    }
+    if (auSize > 0 && au != nullptr) {
+        dec->Feed(au, auSize);
+        TraceDecode("S3-fed", auSize, 0);
+    }
     EmitFrame(dec, output, info);
+    TraceDecode("S4-emit", auSize, 0);
     return 0;
 }
 
 int32_t FL_SYSV_ABI VideodecFlush(int64_t decoder, int64_t output,
                                   int64_t info) {
+    fl::host::HostFsScope flHostFsScope;
     if (decoder == 0 || output == 0 || info == 0) return kErrorEinval;
     media::VideoDecoder* dec = Slot(decoder);
     if (dec == nullptr) return kErrorEinval;
@@ -123,6 +171,7 @@ int32_t FL_SYSV_ABI VideodecFlush(int64_t decoder, int64_t output,
 }
 
 int32_t FL_SYSV_ABI VideodecDeleteDecoder(int64_t decoder) {
+    fl::host::HostFsScope flHostFsScope;
     if (decoder == 0) return kErrorEinval;
     delete Slot(decoder);
     Slot(decoder) = nullptr;

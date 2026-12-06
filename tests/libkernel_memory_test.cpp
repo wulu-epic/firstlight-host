@@ -1,4 +1,5 @@
 // P2.5 tests: direct-memory allocation/mapping and protection queries.
+#include <cstdio>
 #include <cstring>
 
 #include "hle/libkernel_memory.h"
@@ -57,6 +58,38 @@ TEST(direct_memory_release_requires_exact_block) {
     CHECK_EQ(dm.Release(0, 0x1000), 0x80020016u);  // double release
 }
 
+// The DIRECT budget = base-console total (5248 MiB) minus the 64 MiB
+// flexible base (see libkernel_memory_surface_works for the ground truth).
+constexpr uint64_t kExpectedDms = (5248ull - 64ull) << 20;
+
+// L140: the engine stores buffer addresses in 32-bit fields (the movie
+// AU descriptor g183 crash: rdi=0x2b0ed281 = the scan buffer 0x12b0ed281
+// with bit 32 lost). Valid on PS4, where direct-mapped buffers live
+// below 4 GiB - so the port's direct maps must too.
+TEST(direct_memory_maps_below_4gib) {
+    MemFixture f;
+    using AllocFn = uint32_t(FL_SYSV_ABI*)(uint64_t, uint64_t, uint64_t, uint64_t, int32_t,
+                                           uint64_t*);
+    using MapFn = uint32_t(FL_SYSV_ABI*)(void**, uint64_t, int32_t, int32_t, uint64_t,
+                                         uint64_t);
+    using ReleaseFn = uint32_t(FL_SYSV_ABI*)(uint64_t, uint64_t);
+    auto alloc = As<AllocFn>(f.Fn("sceKernelAllocateDirectMemory"));
+    auto map = As<MapFn>(f.Fn("sceKernelMapDirectMemory"));
+    auto release = As<ReleaseFn>(f.Fn("sceKernelReleaseDirectMemory"));
+    // Reserve a 0x4000 block but map only its SECOND page-pair: the
+    // AddressSpace has no unmap, so the surface test below must still be
+    // able to first-fit offset 0 without overlapping this test's leftover
+    // mapping.
+    uint64_t off = 0;
+    CHECK_EQ(alloc(0, kExpectedDms, 0x4000, 0x4000, 0, &off), 0u);
+    CHECK_EQ(off, 0u);
+    void* addr = nullptr;
+    CHECK_EQ(map(&addr, 0x2000, 3, 0, off + 0x2000, 0x1000), 0u);
+    CHECK(addr != nullptr);
+    CHECK(reinterpret_cast<uint64_t>(addr) < 0x100000000ull);
+    CHECK_EQ(release(off, 0x4000), 0u);
+}
+
 TEST(libkernel_memory_surface_works) {
     MemFixture f;
     using AllocFn = uint32_t(FL_SYSV_ABI*)(uint64_t, uint64_t, uint64_t, uint64_t, int32_t,
@@ -89,7 +122,6 @@ TEST(libkernel_memory_surface_works) {
     // Session 29 (E47): the old 4 GiB budget was carved to exhaustion by
     // the engine's video pool; its 16-64 MiB surface requests failed and
     // every surface base stayed 0.
-    constexpr uint64_t kExpectedDms = (5248ull - 64ull) << 20;
     CHECK_EQ(size(), kExpectedDms);
     uint64_t off = 0;
     CHECK_EQ(alloc(0, kExpectedDms, 0x2000, 0x1000, 0, &off), 0u);

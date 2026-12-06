@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "hle/kernel_errors.h"
+#include "base/log.h"
 #include "mem/address_space.h"
 
 namespace fl::mem {
@@ -65,7 +66,13 @@ uint32_t DirectMemory::Map(AddressSpace& as, uint64_t mapBase, void** addr, uint
     if (!IsAllocated(offset, len)) return hle::kErrorEinval;
     const uint64_t vaddr = mapBase + offset;
     if (vaddr < mapBase) return hle::kErrorEinval;  // overflow
-    if (!as.Commit(vaddr, len, Prot::ReadWrite)) return hle::kErrorEinval;
+    std::string err;
+    if (!as.Commit(vaddr, len, Prot::ReadWrite, &err)) {
+        FL_LOG("fl: DirectMemory::Map FAIL vaddr=0x%llx len=0x%llx %s",
+               static_cast<unsigned long long>(vaddr),
+               static_cast<unsigned long long>(len), err.c_str());
+        return hle::kErrorEinval;
+    }
     *addr = reinterpret_cast<void*>(vaddr);
     return 0;
 }

@@ -1,8 +1,11 @@
 #include "hle/libfios2.h"
 
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 
 #include "base/log.h"
+#include "host/tp.h"
 #include "base/sysv.h"
 #include "hle/fios2_core.h"
 #include "hle/fios2_completion.h"
@@ -15,80 +18,129 @@ namespace fl::hle {
 namespace {
 
 int32_t FL_SYSV_ABI SceFiosInitialize(const void* params) {
+    fl::host::HostFsScope flHostFsScope;
     FL_LOG("fios2: initialize (params=%p)", params);
     return Fios2Init(params);
 }
 
-void FL_SYSV_ABI SceFiosTerminate() { Fios2Terminate(); }
+void FL_SYSV_ABI SceFiosTerminate() {
+    fl::host::HostFsScope flHostFsScope; Fios2Terminate(); }
 
 uint64_t FL_SYSV_ABI SceFiosTimeGetCurrent() {
+    fl::host::HostFsScope flHostFsScope;
     return Fios2TimeGetCurrent();
 }
 
 uint64_t FL_SYSV_ABI SceFiosTimeIntervalFromNanoseconds(uint64_t ns) {
+    fl::host::HostFsScope flHostFsScope;
     return Fios2TimeIntervalFromNs(ns);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHOpen(const void* attr, Fios2Fh* outFh, const char* path,
                                   const void* params) {
+    fl::host::HostFsScope flHostFsScope;
     FL_LOG("fios2: open '%s'", path != nullptr ? path : "(null)");
     return Fios2SubmitOpen(attr, outFh, path, params);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
                                       const void* params) {
+    fl::host::HostFsScope flHostFsScope;
     FL_LOG("fios2: openSync '%s'", path != nullptr ? path : "(null)");
     return Fios2FHOpenSync(attr, outFh, path, params);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
+    fl::host::HostFsScope flHostFsScope;
     FL_LOG("fios2: readSync fh=%u size=%d", (unsigned)fh, (int)size);
     return Fios2FHReadSync(attr, fh, buf, size);
 }
 
+
+// L141: bounded entry tracer - the decoder thread's fios2 call sequence
+// right before the 0x631a1-class crash must be visible (every silent
+// export logs its first calls; the cap keeps the log readable).
+namespace {
+void TraceEnter(const char* fn, unsigned long long a, unsigned long long b) {
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 48) {
+        std::fprintf(stderr, "fl: [fios2-enter] %s a=%llx b=%llx\n", fn, a, b);
+    }
+}
+}  // namespace
+
 int32_t FL_SYSV_ABI SceFiosFHWriteSync(const void* attr, Fios2Fh fh, const void* buf,
                                        int32_t size) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHWriteSync", fh, (unsigned long long)buf);
     return Fios2FHWriteSync(attr, fh, buf, size);
 }
 
 int64_t FL_SYSV_ABI SceFiosFHSeek(Fios2Fh fh, int64_t offset,
                                   int32_t whence) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHSeek", fh, (unsigned long long)offset);
     return Fios2FHSeek(fh, offset, whence);
 }
 
-int64_t FL_SYSV_ABI SceFiosFHTell(Fios2Fh fh) { return Fios2FHTell(fh); }
+int64_t FL_SYSV_ABI SceFiosFHTell(Fios2Fh fh) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHTell", fh, 0);
+    return Fios2FHTell(fh);
+}
 
 int64_t FL_SYSV_ABI SceFiosFHGetSize(Fios2Fh fh) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHGetSize", fh, 0);
     return Fios2FHGetSize(fh);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHClose(const void* attr, Fios2Fh fh) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHClose", fh, (unsigned long long)attr);
     return Fios2SubmitClose(attr, fh);
 }
 
 Fios2Op FL_SYSV_ABI SceFiosFHPread(const void* attr, Fios2Fh fh, void* buf,
                                    int32_t size, int64_t offset) {
+    fl::host::HostFsScope flHostFsScope;
     FL_LOG("fios2: pread fh=%u size=%d off=%lld", (unsigned)fh, (int)size,
            (long long)offset);
     return Fios2SubmitPread(attr, fh, buf, size, offset);
 }
 
 int32_t FL_SYSV_ABI SceFiosFHCloseSync(const void* attr, Fios2Fh fh) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("FHCloseSync", fh, (unsigned long long)attr);
     return Fios2FHCloseSync(attr, fh);
 }
 
 int32_t FL_SYSV_ABI SceFiosOpWait(Fios2Op op) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("OpWait", (unsigned long long)op, 0);
     // Delivery is NOT a side effect of waiting: completions run on the
     // completion worker thread only (PROGRESS session 28 - a callback
     // delivered inside a stub wedges the engine's lock dance).
     return Fios2OpWait(op);
 }
 
-int32_t FL_SYSV_ABI SceFiosOpDelete(Fios2Op op) { return Fios2OpDelete(op); }
+int32_t FL_SYSV_ABI SceFiosOpDelete(Fios2Op op) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("OpDelete", (unsigned long long)op, 0);
+    return Fios2OpDelete(op);
+}
 
-int64_t FL_SYSV_ABI SceFiosOpGetActualCount(Fios2Op op) { return Fios2OpGetActualCount(op); }
+int64_t FL_SYSV_ABI SceFiosOpGetActualCount(Fios2Op op) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("OpGetActualCount", (unsigned long long)op, 0);
+    return Fios2OpGetActualCount(op);
+}
 
-int32_t FL_SYSV_ABI SceFiosOpCancel(Fios2Op op) { return Fios2OpCancel(op); }
+int32_t FL_SYSV_ABI SceFiosOpCancel(Fios2Op op) {
+    fl::host::HostFsScope flHostFsScope;
+    TraceEnter("OpCancel", (unsigned long long)op, 0);
+    return Fios2OpCancel(op);
+}
 
 // IO filters: the boot installs the psarc dearchiver filter. Our host FS
 // resolves plain paths only; the filter layer is recorded as ids and the
@@ -98,6 +150,7 @@ int32_t g_nextFilter = 1;
 
 int32_t FL_SYSV_ABI SceFiosIOFilterAdd(void* outFilter, void* callback, void* context,
                                        int32_t priority) {
+    fl::host::HostFsScope flHostFsScope;
     (void)callback;
     (void)context;
     (void)priority;
@@ -108,6 +161,7 @@ int32_t FL_SYSV_ABI SceFiosIOFilterAdd(void* outFilter, void* callback, void* co
 }
 
 int32_t FL_SYSV_ABI SceFiosIOFilterRemove(int32_t filter) {
+    fl::host::HostFsScope flHostFsScope;
     (void)filter;
     return 0;
 }
@@ -119,6 +173,7 @@ int32_t FL_SYSV_ABI SceFiosIOFilterRemove(int32_t filter) {
 // answered "exists" for every path, so the engine opened candidates that
 // do not exist. fh is always 0 at the observed sites.
 int32_t FL_SYSV_ABI SceFiosFileExistsSync(Fios2Fh fh, const char* path) {
+    fl::host::HostFsScope flHostFsScope;
     (void)fh;
     if (path == nullptr) return 0;
     const bool e = Fios2GetMount().Exists(path);
@@ -137,6 +192,7 @@ constexpr int64_t kArchiveMountBufferSize = 0x1000;
 }  // namespace
 
 int64_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(void* params) {
+    fl::host::HostFsScope flHostFsScope;
     (void)params;
     FL_LOG("fios2: archiveGetMountBufferSize -> 0x%llx (deterministic)",
            static_cast<unsigned long long>(kArchiveMountBufferSize));
@@ -146,6 +202,7 @@ int64_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(void* params) {
 int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
                                         const char* archivePath, void* buffer,
                                         int64_t p8, int64_t p9, void* params) {
+    fl::host::HostFsScope flHostFsScope;
     (void)buffer;
     (void)p8;
     (void)p9;
@@ -158,6 +215,7 @@ int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
 }
 
 int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b) {
+    fl::host::HostFsScope flHostFsScope;
     (void)a;
     (void)b;
     FL_LOG("fios2: archiveUnmount -> 0");

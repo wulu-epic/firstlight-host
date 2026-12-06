@@ -82,6 +82,36 @@ TEST(host_tp_preservation) {
     std::printf("[ note ] Sleep clobbers FS.base as expected (tp_shim hazard pinned)\n");
 }
 
+// L141: the HLE-TLS contract. Guest threads run with FS = the emulated
+// TCB, so HOST code invoked from those threads (CRT, locale magic
+// statics, the vendored ffmpeg) reads MSVC TLS through the wrong base -
+// the locale::id::_Get_index crash class (g187-g190). HostFsScope swaps
+// FS to the real TEB for the host-code section of an HLE call and
+// restores the guest TCB on exit.
+TEST(host_tls_scope_swaps_to_real_teb_and_back) {
+    if (!fl::host::SupportsThreadPointer()) return;  // ADR-003 capability
+    fl::loader::ThreadTls tls;
+    std::string err;
+    std::vector<uint8_t> tmpl(16, 0);
+    CHECK(fl::loader::BuildThreadTls(tmpl, 32, 16, &tls, &err));
+    CHECK(fl::host::SetThreadPointer(tls.tcb));
+    {
+        fl::host::HostFsScope scope;
+        CHECK(scope.active());
+        CHECK(fl::host::GetThreadPointer() != tls.tcb);  // the real TEB
+        const void* teb = fl::host::GetThreadPointer();
+        // Nested scopes are no-ops: FS is already the real TEB.
+        {
+            fl::host::HostFsScope inner;
+            CHECK(!inner.active());
+            CHECK(fl::host::GetThreadPointer() == teb);
+        }
+        CHECK(fl::host::GetThreadPointer() == teb);
+    }
+    CHECK(fl::host::GetThreadPointer() == tls.tcb);  // restored
+    fl::loader::FreeThreadTls(&tls);
+}
+
 TEST(host_tp_ensure_recovers_the_recorded_tcb) {
     // EnsureThreadPointer re-applies the remembered guest TCB after a
     // clobber — the guard that lets host->guest callback paths (Fios2

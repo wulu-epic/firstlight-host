@@ -19,8 +19,18 @@ namespace {
 
 constexpr size_t kShimSize = 48;  // padded slot size
 
-// One shim: push rax; rdfsbase rax; xchg [rsp],rax; movabs r11,target;
-// call r11; xchg rax,[rsp]; wrfsbase rax; pop rax; ret.
+// One shim: push rax; rdfsbase rax; xchg [rsp],rax; mov rax,gs:[0x30]
+// (the REAL TEB - GS-relative is valid whatever FS holds);
+// wrfsbase rax; movabs r11,target; call r11; xchg rax,[rsp];
+// wrfsbase rax; pop rax; ret.
+//
+// L141 (the HLE-TLS contract): the host callee runs with FS = the REAL
+// TEB, not the guest TCB. Guest-emulated threads keep FS = the emulated
+// TCB for guest code; host CRT/TLS code invoked in that state (locale
+// magic statics, the vendored ffmpeg) read MSVC thread-local storage
+// through the wrong base - the locale::id::_Get_index crash class
+// (g187-g192). Guest-code callbacks made inside a host callee must
+// re-enter via EnsureThreadPointer (the existing contract).
 void EmitShim(unsigned char* p, StubFn target) {
     size_t i = 0;
     p[i++] = 0x50;                                // push rax
@@ -28,6 +38,13 @@ void EmitShim(unsigned char* p, StubFn target) {
     i += 5;
     std::memcpy(p + i, "\x48\x87\x04\x24", 4);    // xchg rax, [rsp]
     i += 4;
+    // mov rax, gs:[0x30] = NtTib.Self (the real TEB; the SIB form is
+    // required - ModRM rm=101 without SIB = RIP-relative, g193);
+    // wrfsbase rax: the host callee gets valid MSVC TLS (L141).
+    std::memcpy(p + i, "\x65\x48\x8b\x04\x25\x30\x00\x00\x00", 9);
+    i += 9;
+    std::memcpy(p + i, "\xf3\x48\x0f\xae\xd0", 5);  // wrfsbase rax
+    i += 5;
     p[i++] = 0x49;                                // movabs r11, imm64
     p[i++] = 0xbb;
     const uint64_t addr = reinterpret_cast<uint64_t>(target);

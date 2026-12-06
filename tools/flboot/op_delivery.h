@@ -23,4 +23,13 @@ bool ReadU32(uint64_t host, uint32_t* out);
 // runtime - loadBias). Called once per engine frame from the scene probe.
 void DeliverPendingOps(uint64_t loadBias);
 
+// L141: pre-load the splash .bsf into a host-side cache at BOOT (on the
+// Windows main stack). The tick-path chain builder used to run a deep
+// std::ifstream + locale-init chain ON THE GUEST STACK (the guest stack
+// doubles as the host stack for guest threads); with host TLS now live
+// at the HLE boundary (the tp_shim TEB swap) that depth overflows the
+// guest stack (g194). The tick path now only shallow-copies from this
+// cache into the guest's allocation.
+void PreloadBsfCache();
+
 }  // namespace fl::opdeliver

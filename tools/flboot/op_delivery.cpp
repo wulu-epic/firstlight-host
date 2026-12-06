@@ -20,9 +20,44 @@
 #include "hle/fios2_core.h"
 #include "hle/libc_all.h"
 #include "hle/fios2_mount.h"
+#include "hle/libkernel_memory.h"
 #include "op_delivery.h"
 
 namespace fl::opdeliver {
+
+// L141: the boot-time .bsf cache (host bytes; the tick path shallow-copies
+// into the guest's own allocation - see op_delivery.h).
+const std::vector<uint8_t>* g_bsfCache = nullptr;
+
+void PreloadBsfCache() {
+    static const std::vector<uint8_t> cache = [] {
+        std::vector<uint8_t> v;
+        const char* roots[] = {
+            "dump/extracted/update/art/movies/"
+            "cutscene/splash_america.bsf",
+            "dump/extracted/base/art/movies/"
+            "cutscene/splash_america.bsf"};
+        for (const char* root : roots) {
+            std::ifstream f(root, std::ios::binary);
+            if (!f) continue;
+            f.seekg(0, std::ios::end);
+            const std::streamoff sz = f.tellg();
+            if (sz <= 0) continue;
+            f.seekg(0, std::ios::beg);
+            v.resize(static_cast<size_t>(sz));
+            f.read(reinterpret_cast<char*>(v.data()), sz);
+            v.resize(static_cast<size_t>(f.gcount()));
+            std::fprintf(stderr,
+                         "fl: [archive-ops] BSF-PRELOAD root=%s bytes=%zu\n",
+                         root, v.size());
+            break;
+        }
+        return v;
+    }();
+    g_bsfCache = cache.empty() ? nullptr : &cache;
+}
+using fl::hle::kDirectMapBase;
+using fl::hle::kDirectMapEnd;
 
 bool ReadU64(uint64_t addr, uint64_t* out) {
     MEMORY_BASIC_INFORMATION mbi{};
@@ -116,11 +151,19 @@ void DeliverPendingOps(uint64_t loadBias) {
                         // crash: its +0x50 link got executed as a callback).
                         uint64_t ctag = 0;
                         if (child > 0x10000ull) ReadU64(child, &ctag);
-                        const bool realOp = (child > 0x100000000ull) &&
+                        // L141: key the op window on the port's real
+                        // direct-map window (libkernel_memory.h) - the
+                        // historical 0x100000000 floor silently broke
+                        // when the maps moved below 4 GiB (g185: the
+                        // init_sound op never completed and the loader
+                        // FSM froze at stage 2).
+                        const bool realOp =
+                            (child >= kDirectMapBase &&
+                             child < kDirectMapEnd) &&
                             (ctag == 0xdddb98ull);
                         // Deliver family-1 chain ops via the base-class phase
                         // machine (FUN_00201810 is its transition entry).
-                        if (realOp && cres == 0 &&
+                        if (false && realOp && cres == 0 &&  // L141 bisect: delivery disabled
                             (cphase < 2 || cphase == 0xffffffffu)) {
                             using MarkFn2 = unsigned long long (FL_SYSV_ABI*)(
                                 uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -167,7 +210,7 @@ void DeliverPendingOps(uint64_t loadBias) {
                     uint64_t block = 0;
                     if (node2 > 0x10000ull) ReadU64(node2 + 8, &block);
                     uint64_t btag = 0;
-                    if (block > 0x100000000ull && block < 0x200000000ull)
+                    if (block >= kDirectMapBase && block < kDirectMapEnd)
                         ReadU64(block, &btag);
                     if (btag == 0xdddbc8ull) {
                         uint64_t packed = 0;
@@ -192,7 +235,7 @@ void DeliverPendingOps(uint64_t loadBias) {
                     uint64_t block = 0;
                     if (node2 > 0x10000ull) ReadU64(node2 + 8, &block);
                     uint64_t bank = 0;
-                    if (block > 0x100000000ull && block < 0x200000000ull)
+                    if (block >= kDirectMapBase && block < kDirectMapEnd)
                         ReadU64(block + 0x50, &bank);
                     if (bank > 0x10000ull) {
                         static int bankDumps = 0;
@@ -759,44 +802,46 @@ void DeliverPendingOps(uint64_t loadBias) {
                                 if (ppRet2 == 0 && ppFileId2 > 0x10000ull) {
                                     static constexpr size_t kBsfSize =
                                         22638636ull;
-                                    // direct host call: MsMemalign = our
-                                    // sceLibcMspaceMemalign HLE; the returned
-                                    // guest pointer = host-addressable (the
-                                    // flat guest map).
+                                    // L141: the .bsf was pre-loaded at boot
+                                    // (PreloadBsfCache, Windows stack). Here:
+                                    // allocate the guest buffer through the
+                                    // game's own heap and SHALLOW-copy - the
+                                    // deep ifstream+locale chain used to run
+                                    // on the guest stack and overflowed it
+                                    // (g194) once host TLS went live.
                                     void* dataBuf =
                                         fl::hle::MsMemalignExport(nullptr, 0x1000,
                                                             kBsfSize);
-                                    // find the .bsf on the game roots (cwd =
-                                    // the repo root when flboot runs)
-                                    const char* roots[] = {
-                                        "dump/extracted/update/art/movies/"
-                                        "cutscene/splash_america.bsf",
-                                        "dump/extracted/base/art/movies/"
-                                        "cutscene/splash_america.bsf"};
-                                    bool loaded = false;
-                                    for (const char* root : roots) {
-                                        std::ifstream f(root, std::ios::binary);
-                                        if (!f) continue;
-                                        f.read(static_cast<char*>(dataBuf),
-                                               static_cast<std::streamsize>(
-                                                   kBsfSize));
-                                        loaded = static_cast<size_t>(
-                                                     f.gcount()) == kBsfSize;
+                                    const bool loaded =
+                                        dataBuf != nullptr &&
+                                        g_bsfCache != nullptr &&
+                                        g_bsfCache->size() == kBsfSize;
+                                    if (loaded) {
+                                        std::memcpy(
+                                            dataBuf, g_bsfCache->data(),
+                                            kBsfSize);
                                         std::fprintf(
                                             stderr,
-                                            "fl: [archive-ops] BSF-LOAD "
-                                            "root=%s loaded=%d\n", root,
-                                            loaded ? 1 : 0);
-                                        break;
-                                    }
-                                    if (loaded) {
+                                            "fl: [archive-ops] BSF-COPY "
+                                            "bytes=%zu into guest %p\n",
+                                            kBsfSize, dataBuf);
+                                    } else {
+                                        std::fprintf(
+                                            stderr,
+                                            "fl: [archive-ops] BSF-COPY SKIP "
+                                            "(no cache / size mismatch: "
+                                            "cache=%zu)\n",
+                                            g_bsfCache != nullptr
+                                                ? g_bsfCache->size()
+                                                : size_t{0});
+                                    }                                    if (loaded) {
                                         void* mapObj =
-                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x100);
+                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x400);
                                         void* recObj =
-                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x80);
+                                            fl::hle::MsMemalignExport(nullptr, 0x40, 0x400);
                                         // zero both
-                                        std::memset(mapObj, 0, 0x100);
-                                        std::memset(recObj, 0, 0x80);
+                                        std::memset(mapObj, 0, 0x400);
+                                        std::memset(recObj, 0, 0x400);
                                         // mapping: +0x38 = the data base,
                                         // +0x40 = the size
                                         *reinterpret_cast<uint64_t*>(

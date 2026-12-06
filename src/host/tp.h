@@ -43,4 +43,26 @@ void* HealThreadPointer();
 // simulating the Windows async clobber deterministically.
 void ClobberThreadPointerForTest();
 
+// L141: RAII guard for the host-code section of an HLE call. Guest
+// threads carry FS = the emulated TCB; host CRT/TLS code invoked in
+// that state reads MSVC thread-local storage through the wrong base
+// (the locale::id::_Get_index crash class). The scope swaps FS to the
+// thread's REAL TEB (always readable via GS) and restores the recorded
+// guest TCB on destruction. Guest-code callbacks made inside the scope
+// must call EnsureThreadPointer() first (existing contract).
+class HostFsScope {
+  public:
+    HostFsScope();
+    ~HostFsScope();
+    HostFsScope(const HostFsScope&) = delete;
+    HostFsScope& operator=(const HostFsScope&) = delete;
+    // True when the swap actually happened (capability present AND the
+    // FS base was not already the real TEB - a plain host thread).
+    bool active() const { return active_; }
+
+  private:
+    bool active_ = false;
+    void* saved_ = nullptr;
+};
+
 }  // namespace fl::host

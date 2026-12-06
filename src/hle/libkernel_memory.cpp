@@ -12,10 +12,11 @@ namespace {
 
 // The HLE owns the guest layout: direct memory maps at kDirectMapBase +
 // offset (fixed addresses; the guest is non-PIE), and the PRT apertures
-// are real reserved windows in that layout.
-constexpr uint64_t kDirectMapBase = 0x100000000ull;   // 4 GiB
-constexpr uint64_t kPrtAperture0 = 0x600000000ull;
-constexpr uint64_t kPrtAperture1 = 0x700000000ull;
+// are real reserved windows above the direct span (see the window
+// constants in the header for the L140 base/span rationale).
+using fl::hle::kDirectMapBase;
+constexpr uint64_t kPrtAperture0 = 0x200000000ull;
+constexpr uint64_t kPrtAperture1 = 0x300000000ull;
 constexpr uint64_t kPrtApertureSize = 1ull << 30;
 
 mem::DirectMemory& Pool() {

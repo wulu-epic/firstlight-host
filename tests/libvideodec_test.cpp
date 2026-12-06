@@ -57,7 +57,12 @@ fl::media::VideoDecoder* MakeFake() {
 }
 
 // Guest-struct fixture: decoder 0x18 (slot at +8), in 0x28, res 0x38,
-// input {u64 ptr; u32 size}, out 0x18 (buffer at +8), info 0x70.
+// input {u32 size @ +0; u64 ptr @ +8}, out 0x18 (buffer at +8), info 0x70.
+// L141 (live-measured, g197): the engine's AuInfo = {u32 auSize@+0,
+// u64 auPtr@+8} - the pointer is a 32-bit store (guest buffers live
+// below 4 GiB since the L140 direct-map move). The old read order
+// (ptr@+0, size@+8) fed the decoder (0x30, 0xAB0ED901) - the g183
+// NULL-deref and the parser-assert cascade.
 struct GuestBox {
     uint8_t decoder[0x18] = {};
     uint8_t in[0x28] = {};
@@ -74,9 +79,10 @@ struct GuestBox {
     }
     int32_t Decode() {
         uint8_t input[16] = {};
-        *reinterpret_cast<uint64_t*>(input) = reinterpret_cast<uint64_t>(au.data());
-        *reinterpret_cast<uint32_t*>(input + 8) =
+        *reinterpret_cast<uint32_t*>(input) =
             static_cast<uint32_t>(au.size());
+        *reinterpret_cast<uint64_t*>(input + 8) =
+            reinterpret_cast<uint64_t>(au.data());
         return fl::hle::VideodecDecode(
             reinterpret_cast<int64_t>(decoder), reinterpret_cast<int64_t>(input),
             reinterpret_cast<int64_t>(output), reinterpret_cast<int64_t>(info));

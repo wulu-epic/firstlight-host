@@ -49,6 +49,7 @@
 #include "hle/service_error_stubs.h"
 #include "crash_diag.h"
 #include "scene_probe.h"
+#include "op_delivery.h"
 #include "thread_dump.h"
 #include "boot_splash.h"
 #include "host/tp.h"
@@ -262,6 +263,10 @@ int main(int argc, char** argv) {
     // running engine-native (PROGRESS.md L68). Revert THIS line for a
     // probe-free run; the game code itself never depends on it.
     fl::sceneprobe::PlantSceneProbes(kLoadBias);
+    // L141: the .bsf pre-load happens on the Windows main stack BEFORE the
+    // guest starts - the tick path only shallow-copies from the cache (the
+    // deep ifstream/locale chain overflowed the guest stack in g194).
+    fl::opdeliver::PreloadBsfCache();
     // The GNM queue-kick fence executor reads the engine's queue writer
     // from its static object (probe-pinned, libgnm_queue.h E66).
     fl::hle::SetGnmQueueWriterRuntime(

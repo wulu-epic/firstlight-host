@@ -127,4 +127,35 @@ void* HealThreadPointer() {
 
 void ClobberThreadPointerForTest() { SetThreadPointerImpl(nullptr); }
 
+#if defined(_WIN32) && defined(__x86_64__)
+namespace {
+// The real TEB: GS-relative NtTib.Self is valid regardless of what FS
+// currently holds, so the scope can always recover the true host base.
+void* RealTeb() {
+    return reinterpret_cast<void*>(__readgsqword(0x30));
+}
+}  // namespace
+
+HostFsScope::HostFsScope() {
+    if (!SupportsThreadPointer()) return;
+    void* cur = GetThreadPointerImpl();
+    void* teb = RealTeb();
+    if (cur == teb || teb == nullptr) return;  // plain host thread: no-op
+    saved_ = cur;
+    SetThreadPointerImpl(teb);
+    active_ = true;
+}
+
+HostFsScope::~HostFsScope() {
+    if (!active_) return;
+    SetThreadPointerImpl(saved_);
+    active_ = false;
+}
+#else
+
+HostFsScope::HostFsScope() {}
+HostFsScope::~HostFsScope() {}
+
+#endif
+
 }  // namespace fl::host

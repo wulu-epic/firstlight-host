@@ -266,6 +266,18 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     }
     std::fprintf(stderr, "flboot: stack slots:");
     const auto* slot = reinterpret_cast<const uint64_t*>(c->Rsp);
+    // L141: raw window below/around rsp - the symbolized walk mis-attributes
+    // folded code, so the first frames' raw return chain is the ground truth.
+    std::fprintf(stderr, "\nflboot: rsp-window:");
+    {
+        const auto* w = reinterpret_cast<const uint64_t*>(
+            (c->Rsp - 0x20) & ~7ull);
+        for (int i = 0; i < 40; ++i) {
+            std::fprintf(stderr, " %016llx",
+                         static_cast<unsigned long long>(w[i]));
+        }
+    }
+    std::fprintf(stderr, "\nflboot: stack slots:");
     for (int i = 0; i < 24; ++i) {
         std::fprintf(stderr, " %016llx[%s]",
                      static_cast<unsigned long long>(slot[i]),
