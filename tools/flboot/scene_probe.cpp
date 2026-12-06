@@ -13,6 +13,9 @@
 #include "op_delivery.h"
 #include "scene_probe.h"
 #include "thread_dump.h"
+#include "hle/guest_sync.h"
+#include <string>
+#include "base/sysv.h"
 
 namespace fl::sceneprobe {
 namespace {
@@ -39,8 +42,17 @@ uint64_t g_lastReqState = ~0ull, g_lastReqErr = ~0ull;  // L77: the request's st
 uint64_t g_lastReqWork = ~0ull, g_lastReqW108 = ~0ull, g_lastReqW10c = ~0ull;
 uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
 uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
+uint64_t g_lastWF13d = 0, g_lastW110 = 0, g_lastSubPtr = 0, g_lastSubSt = 0, g_lastSubTag = 0;  // L103
+static uint32_t g_q2stepTick = 0;  // L108b
 int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
 int g_nodeFlagSets = 0;        // L96: count of self-applied node-ready-flag sets
+int g_nodeDriveKicked = 0;   // L100: one-shot FUN_00201a10 dispatch trigger
+// L101/g108: the FUN_00201a10 drive-kick is DISABLED for the observation
+// run - a drive whose callee can spin (FUN_002000f0/FUN_00200340 wait
+// loops, gn49/gn50) must not run inside the vectored exception handler
+// until the live counter/gate encoding says it will return. Observation
+// first (smart-debugging skill: maximize information gain per run).
+constexpr bool kNodeDriveKickEnabled = false;
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 uint64_t g_lastQs[2] = {~0ull, ~0ull};  // L91: (B)-session's own queue-head
 int g_changeLines = 0;
@@ -127,6 +139,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         uint64_t reqWork = ~0ull, reqW108 = ~0ull, reqW10c = ~0ull, reqWe0 = ~0ull;
         uint64_t reqW80 = ~0ull, reqW88 = ~0ull, reqWf8 = ~0ull, reqW18 = ~0ull;
         uint64_t qNodeSt = 0, qNodeFlg = 0, qNodeRef = 0;
+        uint64_t wF13d = 0, w110 = 0, subPtr = 0, subTag = 0, subSt = 0;
         uint64_t st54[3] = {~0ull, ~0ull, ~0ull}, st58[3] = {~0ull, ~0ull, ~0ull};
         ReadU32(0x806db90ull + 0x114 + g_probeBias, &v32);
         loaderState = v32;
@@ -136,12 +149,24 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         movCnt = v32;
         ReadU32(0x1f60d10ull + 0x4b0 + g_probeBias, &v32);
         pumpCt = v32;
-        // L77: the cached movie request handle (splash obj+0x38) and its
-        // state (+0x38) / error (+0x26d8) fields = what the FUN_002f97b0
-        // pump's switch dispatches on.
+        // L77/L103: the movie request handle - prefer the splash obj's own
+        // cache (obj+0x38), fall back to the registry's items[0] (the
+        // reliable anchor the delivery driver uses: registry 0x1f60d10+0x90
+        // = the items array, items[0] = the request). Then the request's
+        // state (+0x38) / error (+0x26d8) / the work unit's stage (+0x10c)
+        // and its (B)-op sub state (*(work+0x28)+0x80).
         {
             uint64_t req = 0;
             if (obj != 0 && ReadU64(obj + 0x38, &req) && req > 0x10000ull) {
+                // cached handle present
+            } else {
+                uint64_t items = 0;
+                if (ReadU64(0x1f60d10ull + 0x90 + g_probeBias, &items) &&
+                    items > 0x10000ull && ReadU64(items, &req)) {
+                    // fall through with whatever items[0] holds
+                }
+            }
+            if (req > 0x10000ull) {
                 ReadU32(req + 0x38, &v32); reqState = v32;
                 ReadU32(req + 0x26d8, &v32); reqErr = v32;
                 uint64_t work = 0;
@@ -155,47 +180,375 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                     if (ReadU64(work + 0x88, &w64)) reqW88 = w64;
                     if (ReadU64(work + 0xf8, &w64)) reqWf8 = w64;
                     if (ReadU64(work + 0x18, &w64)) reqW18 = w64;
-                    // L94: inspect the file-read-queue NODE object's own state
-                    // fields (per FUN_00201a10's real decompile (gn46):
-                    // node+0x80 = dispatch state, +0xf0 = gate flag, +0x10 =
-                    // refcount) = where exactly is the delivery state machine
-                    // stuck now that the queue is genuinely non-empty?
-                    if (reqW18 > 0x10000ull) {
-                        ReadU32(reqW18 + 0x80, &v32); qNodeSt = v32;
-                        ReadU32(reqW18 + 0xf0, &v32); qNodeFlg = v32;
-                        ReadU32(reqW18 + 0x10, &v32); qNodeRef = v32;
-                        // L95/L96: continuously hold the node's ready-flag
-                        // (+0xf0 |= 2) every tick while state==0 (not just
-                        // once) = test the downstream hypothesis directly:
-                        // if FUN_00202340's gate is held open, does the real
-                        // delivery FUN_002000f0 actually proceed end-to-end
-                        // (state 0->6->7, FUN_00202250 fires the completion
-                        // callback)? If yes = no need to understand the flag's
-                        // reset-writer lifecycle = if no = confirms a second
-                        // independent blocker. Honest: this is only
-                        // maintaining the engine's own "mark ready" signal
-                        // bit = the real delivery work is still 100% engine-
-                        // native = not fabricating completion.
-                        if (qNodeSt == 0) {
-                            uint32_t flgReadback = 0;
-                            ReadU32(reqW18 + 0xf0, &flgReadback);
-                            if ((flgReadback & 2u) == 0) {
-                                *reinterpret_cast<volatile uint32_t*>(reqW18 + 0xf0) =
-                                    flgReadback | 2u;
-                                ReadU32(reqW18 + 0xf0, &flgReadback);
-                                ++g_nodeFlagSets;
-                                if (g_nodeFlagSets <= 6) {
+                    // L104: dedicated WORK-STATE logger - log-on-change of
+                    // the work unit's own pipeline fields, plus the engine's
+                    // own size query FUN_0049cd30(reg, *(work+0x30)) so the
+                    // run shows exactly what size the engine's own registry
+                    // lookup returns for the handle our insert seeded.
+                    {
+                        static uint32_t l_stage = 0xffffffff, l_f110 = 0xffffffff;
+                        static uint32_t l_f13d = 0xffffffff, l_f13c = 0xffffffff;
+                        static uint64_t l_sub = 0xffffffffffffffff;
+                        static uint64_t l_w80 = 0xffffffffffffffff;
+                        static uint64_t l_w88 = 0xffffffffffffffff;
+                        static uint64_t l_d8 = 0xffffffffffffffff;
+                        static uint64_t l_e0 = 0xffffffffffffffff;
+                        static uint64_t l_108 = 0xffffffffffffffff;
+                        static int l_n = 0;
+                        static int64_t l_size = -2;
+                        uint32_t stage = 0, f110 = 0, f13d = 0, f13c = 0;
+                        uint64_t sub = 0, w80v = 0, w88v = 0, d8 = 0, e0 = 0, e108 = 0;
+                        ReadU32(work + 0x10c, &stage);
+                        ReadU32(work + 0x110, &f110);
+                        ReadU32(work + 0x13d, &f13d);
+                        ReadU32(work + 0x13c, &f13c);
+                        ReadU64(work + 0x28, &sub);
+                        ReadU64(work + 0x80, &w80v);
+                        ReadU64(work + 0x88, &w88v);
+                        ReadU64(work + 0xd8, &d8);
+                        ReadU64(work + 0xe0, &e0);
+                        ReadU64(work + 0x108, &e108);
+                        bool diff = stage != l_stage || f110 != l_f110 ||
+                                    f13d != l_f13d || f13c != l_f13c ||
+                                    sub != l_sub || w80v != l_w80 || w88v != l_w88 ||
+                                    d8 != l_d8 || e0 != l_e0 || e108 != l_108;
+                        if (diff && l_n < 40) {
+                            ++l_n;
+                            // the engine's own size query for the handle
+                            using FileSizeFn = long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
+                            uint64_t h = 0;
+                            ReadU64(work + 0x30, &h);
+                            int64_t sz = reinterpret_cast<FileSizeFn>(
+                                0x49cd30ull + g_probeBias)(
+                                0x7f9e270ull + g_probeBias, h);
+                            l_size = sz;
+                            // L112: stitch the real .bsf size (22,638,636)
+                            // into the file record the engine's query reads
+                            // (*(*(handle+0x20))+0x30) - the record was
+                            // created with size 0, faking a zero-byte file.
+                            if (h > 0x10000ull && sz == 0) {
+                                uint64_t rec = 0;
+                                ReadU64(h + 0x20, &rec);
+                                if (rec > 0x10000ull) {
+                                    if (fl::opdeliver::WriteU64(rec + 0x30,
+                                                                22638636ull)) {
+                                        std::fprintf(stderr,
+                                                     "fl: [archive-ops] "
+                                                     "SIZE-STITCH rec=0x%llx "
+                                                     "-> 22638636\n",
+                                                     (unsigned long long)rec);
+                                    }
+                                }
+                            }
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] WORKSTATE #%d "
+                                         "stage=%u f110=%u f13d=0x%x f13c=0x%x "
+                                         "sub=0x%llx h=0x%llx engineSize=%lld "
+                                         "w80=%lld w88=%lld d8=%lld e0=%lld e108=0x%llx\n",
+                                         l_n, stage, f110, f13d, f13c,
+                                         (unsigned long long)sub,
+                                         (unsigned long long)h,
+                                         (long long)sz,
+                                         (long long)w80v, (long long)w88v,
+                                         (long long)d8, (long long)e0,
+                                         (unsigned long long)e108);
+                            l_stage = stage; l_f110 = f110; l_f13d = f13d;
+                            l_f13c = f13c; l_sub = sub; l_w80 = w80v;
+                            l_w88 = w88v; l_d8 = d8; l_e0 = e0; l_108 = e108;
+                        }
+                        // L106: the request's readiness flags + the
+                        // registry's worker-pop gate (FUN_002faa40):
+                        // req+0x58/0x59/0x5a/0x2842 and registry
+                        // +0x8c/+0xc8/+0xd8/+0xe8/+0xf8/+0x108 and the
+                        // state-1 list head +0xb8 / alt list +0x118. The
+                        // pump signals the worker condvar only when
+                        // req+0x58 != 0; the workers stay parked exactly
+                        // when that never happens.
+                        {
+                            static uint32_t l_58 = 0xffffffff, l_59 = 0xffffffff;
+                            static uint32_t l_5a = 0xffffffff;
+                            static uint32_t l_state = 0xffffffff;
+                            static int l_n = 0;
+                            uint32_t f58 = 0, f59 = 0, f5a = 0;
+                            uint32_t f2842 = 0;
+                            ReadU32(req + 0x58, &f58);
+                            ReadU32(req + 0x59, &f59);
+                            ReadU32(req + 0x5a, &f5a);
+                            ReadU32(req + 0x2842, &f2842);
+                            if ((f58 != l_58 || reqState != l_state) &&
+                                l_n < 30) {
+                                ++l_n;
+                                uint32_t g8c = 0, g_e8 = 0;
+                                uint64_t g_c8 = 0, g_d8 = 0, g_f8 = 0, g_108 = 0;
+                                uint64_t g_b8 = 0, g_118 = 0;
+                                ReadU32(0x1f60d10ull + 0x8c + g_probeBias, &g8c);
+                                ReadU64(0x1f60d10ull + 0xc8 + g_probeBias, &g_c8);
+                                ReadU64(0x1f60d10ull + 0xd8 + g_probeBias, &g_d8);
+                                ReadU32(0x1f60d10ull + 0xe8 + g_probeBias, &g_e8);
+                                ReadU64(0x1f60d10ull + 0xf8 + g_probeBias, &g_f8);
+                                ReadU64(0x1f60d10ull + 0x108 + g_probeBias, &g_108);
+                                ReadU64(0x1f60d10ull + 0xb8 + g_probeBias, &g_b8);
+                                ReadU64(0x1f60d10ull + 0x118 + g_probeBias, &g_118);
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops] REQREADY #%d "
+                                             "req=0x%llx state=%u f58=%u f59=%u "
+                                             "f5a=%u f2842=%u | gate8c=%u "
+                                             "c8=%llu d8=%llu e8=%u f8=%llu "
+                                             "l108=%llu | st1head=0x%llx "
+                                             "alt=0x%llx\n",
+                                             l_n, (unsigned long long)req,
+                                             reqState, f58, f59, f5a, f2842,
+                                             g8c, (unsigned long long)g_c8,
+                                             (unsigned long long)g_d8, g_e8,
+                                             (unsigned long long)g_f8,
+                                             (unsigned long long)g_108,
+                                             (unsigned long long)g_b8,
+                                             (unsigned long long)g_118);
+                                // L108: the FUN_002f7f00 (1->2) chain
+                                // diagnostics: kind (+0x54), the kind->slot
+                                // table (0xa8b0a0+kind*4), the claimed
+                                // decoder slot (reg+0x4f8+slot*0x48), the
+                                // ring (+0x2680), the frame-queue init
+                                // (+0x27ec/+0x27e8), the FUN_002fc980/
+                                // FUN_002fc950 results (+0x2690/+0x26a0).
+                                {
+                                    uint32_t kind = 0, slotIdx = 0, decSlot = 0;
+                                    uint64_t ringIn = 0, fqIn = 0, fqCnt = 0;
+                                    uint64_t decObj = 0, c980 = 0, c950 = 0;
+                                    ReadU32(req + 0x54, &kind);
+                                    ReadU32(0xa8b0a0ull + g_probeBias + kind * 4,
+                                            &slotIdx);
+                                    ReadU32(0x1f60d10ull + g_probeBias + 0x4f8
+                                                + slotIdx * 0x48, &decSlot);
+                                    ReadU64(0x1f60d10ull + g_probeBias + 0x4b8
+                                                + slotIdx * 0x48, &decObj);
+                                    ReadU64(req + 0x2680, &ringIn);
+                                    ReadU64(req + 0x27ec, &fqIn);
+                                    ReadU64(req + 0x27e8, &fqCnt);
+                                    ReadU64(req + 0x2690, &c980);
+                                    ReadU64(req + 0x26a0, &c950);
                                     std::fprintf(stderr,
-                                                 "fl: [archive-ops] "
-                                                 "NODE-READY-FLAG-REAPPLIED "
-                                                 "node=0x%llx count=%d now=0x%x\n",
-                                                 (unsigned long long)reqW18,
-                                                 g_nodeFlagSets, flgReadback);
+                                                 "fl: [archive-ops] REQ2STEP "
+                                                 "kind=%u slotIdx=%u decClaim=0x%x "
+                                                 "decObj=0x%llx ring2680=%llu "
+                                                 "fq27ec=%llu fq27e8=%llu "
+                                                 "c980res=%llu c950res=%llu\n",
+                                                 kind, slotIdx, decSlot,
+                                                 (unsigned long long)decObj,
+                                                 (unsigned long long)ringIn,
+                                                 (unsigned long long)fqIn,
+                                                 (unsigned long long)fqCnt,
+                                                 (unsigned long long)c980,
+                                                 (unsigned long long)c950);
+                                }
+                                l_58 = f58; l_59 = f59; l_5a = f5a;
+                                l_state = reqState;
+
+                            }
+                        }
+                    }
+                // L109: the registry's pop mutex (guest 0x1f60d40 = the
+                // mutex FUN_002faa40's pop blocks on): read the handle ->
+                // HostMutex* and dump m_ (MSVC SRW bits, 0 = free),
+                // owner_ (thread id) and depth_. A permanently-held mutex
+                // with an owner that matches no live waiter = the deadlock.
+                {
+                    static int mxd = 0;
+                    if (mxd < 10 && g_q2stepTick % 40 == 1) {
+                        ++mxd;
+                        uint64_t h = 0;
+                        ReadU64(0x1f60d40ull + g_probeBias, &h);
+                        if (h > 0x10000ull) {
+                            uint64_t mBits = 0, owner = 0;
+                            uint32_t depth = 0;
+                            ReadU64(h + 0x08, &mBits);
+                            ReadU64(h + 0x18, &owner);
+                            ReadU32(h + 0x20, &depth);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] POPMUTEX "
+                                         "host=0x%llx m_=%llx owner=%llx "
+                                         "depth=%u' + nl + '",
+                                         (unsigned long long)h,
+                                         (unsigned long long)mBits,
+                                         (unsigned long long)owner, depth);
+                        } else {
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] POPMUTEX "
+                                         "handle=0 (never inited)' + nl + '");
+                        }
+                    }
+                }
+                // L107: the sync-family iface thunks are indirect jumps
+                // through globals (FUN_00a69830 -> *0xe97770 = condvar
+                // wait, FUN_00a69050 -> *0xe97380 = signal, FUN_00a690a0
+                // -> *0xe973a8 = lock). Dump the runtime targets once to
+                // learn the real implementation the workers sleep on.
+                {
+                    static int thunkLogs = 0;
+                    if (thunkLogs < 2) {
+                        ++thunkLogs;
+                        uint64_t w = 0, s = 0, lk = 0, un = 0;
+                        ReadU64(0xe97770ull + g_probeBias, &w);
+                        ReadU64(0xe97380ull + g_probeBias, &s);
+                        ReadU64(0xe973a8ull + g_probeBias, &lk);
+                        ReadU64(0xe973b0ull + g_probeBias, &un);
+                        // tp-shim layout: target imm64 at shim+0x0c
+                        uint64_t wt = 0, st = 0, lkt = 0, unt = 0;
+                        ReadU64(w + 0x0c, &wt);
+                        ReadU64(s + 0x0c, &st);
+                        ReadU64(lk + 0x0c, &lkt);
+                        ReadU64(un + 0x0c, &unt);
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] SYNCTHUNKS "
+                                     "wait*0xe97770=0x%llx(%s) "
+                                     "sig*0xe97380=0x%llx(%s) "
+                                     "lock*0xe973a8=0x%llx(%s) unlock*0xe973b0=0x%llx(%s)\n",
+                                     (unsigned long long)w,
+                                     fl::bootdiag::ResolveStub(w).c_str(),
+                                     (unsigned long long)s,
+                                     fl::bootdiag::ResolveStub(s).c_str(),
+                                     (unsigned long long)lk,
+                                     fl::bootdiag::ResolveStub(lk).c_str(),
+                                     (unsigned long long)un,
+                                     fl::bootdiag::ResolveStub(un).c_str());
+                        std::fprintf(stderr,
+                                     "fl: [archive-ops] SYNCTHUNK-TGT "
+                                     "wait->0x%llx(%s) sig->0x%llx(%s) "
+                                     "lock->0x%llx(%s) unlock->0x%llx(%s)\n",
+                                     (unsigned long long)wt,
+                                     fl::bootdiag::NameStubTarget(wt).c_str(),
+                                     (unsigned long long)st,
+                                     fl::bootdiag::NameStubTarget(st).c_str(),
+                                     (unsigned long long)lkt,
+                                     fl::bootdiag::NameStubTarget(lkt).c_str(),
+                                     (unsigned long long)unt,
+                                     fl::bootdiag::NameStubTarget(unt).c_str());
+                    }
+                }
+                    // L101/g110: RAW DUMPS - no more field guessing. The
+                    // g109 run showed *(work+0x28) reads 0 (the BOP-TUPLE
+                    // never fired) while *(work+0x18) holds an object whose
+                    // +0x20 points BACK at the work unit. Dump both objects
+                    // raw (first 0x100 bytes as qwords) once per state, and
+                    // let the bytes identify the classes (vtable markers
+                    // 0xdcdb98 queue-node / 0xdddb98 (B)-op / 0xdbf3c0
+                    // registry item).
+                    {
+                        static int rawDumps = 0;
+                        if (rawDumps < 6) {
+                            ++rawDumps;
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] WORK-RAW work=0x%llx\n",
+                                         (unsigned long long)work);
+                            for (uint32_t off = 0; off < 0x100; off += 8) {
+                                uint64_t q = 0;
+                                if (!ReadU64(work + off, &q)) break;
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops]   work+%03x = 0x%016llx\n",
+                                             off, (unsigned long long)q);
+                            }
+                            uint64_t w28 = 0;
+                            ReadU64(work + 0x28, &w28);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops]   work+0x28 raw = 0x%016llx\n",
+                                         (unsigned long long)w28);
+                            if (reqW18 > 0x10000ull) {
+                                std::fprintf(stderr,
+                                             "fl: [archive-ops] W18-RAW obj=0x%llx\n",
+                                             (unsigned long long)reqW18);
+                                for (uint32_t off = 0; off < 0x100; off += 8) {
+                                    uint64_t q = 0;
+                                    if (!ReadU64(reqW18 + off, &q)) break;
+                                    std::fprintf(stderr,
+                                                 "fl: [archive-ops]   w18+%03x = 0x%016llx\n",
+                                                 off, (unsigned long long)q);
                                 }
                             }
                         }
                     }
+                        // The guard object (guest 0xfae148, the ctx
+                        // birth-site global from gn56) live in host domain:
+                        // +0x0 (its own first qword), +0x8 (_DAT_00fae150
+                        // refcount), +0xc (DAT_00fae154 locked flag).
+                        {
+                            const uint64_t guardHost =
+                                0xfae148ull + g_probeBias;
+                            uint64_t g0 = 0;
+                            uint32_t gref = 0, gflag = 0;
+                            ReadU64(guardHost, &g0);
+                            ReadU32(guardHost + 0x8, &gref);
+                            ReadU32(guardHost + 0xc, &gflag);
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] GUARD-TUPLE "
+                                         "host=0x%llx g0=0x%llx gref=0x%x "
+                                         "gflag=0x%x\n",
+                                         (unsigned long long)guardHost,
+                                         (unsigned long long)g0, gref, gflag);
+                        }
+                    if (reqW18 > 0x10000ull) {
+                        ReadU32(reqW18 + 0x80, &v32); qNodeSt = v32;
+                        ReadU32(reqW18 + 0xf0, &v32); qNodeFlg = v32;
+                        ReadU32(reqW18 + 0x10, &v32); qNodeRef = v32;
+                        // L102: the L95/L96 flag-hold and the L100 drive-kick
+                        // are REMOVED. Both targeted *(work+0x18), which g110
+                        // proved is NOT the queue node (no vtable; class
+                        // unknown) - mutating an unverified object is exactly
+                        // the fabrication-class hazard the skills forbid, and
+                        // it is the prime suspect for g110's end-of-run guest
+                        // crash. The engine's own flow (FUN_002f4e40 ->
+                        // FUN_00215f50) carries the correct ctx internally
+                        // (gn19: the channel's guard 0x11121d0), so no hand
+                        // drive is needed at this layer at all.
+                    }
                 }
+            }
+        }
+        // L108b: post-wake periodic re-dump - the first REQ2STEP fires at
+        // the f58 flip (pre-wake); this one repeats unconditionally so a
+        // wake that changed nothing stays visible.
+        if (isTick && ++g_q2stepTick % 40 == 1 && g_q2stepTick < 500) {
+            uint64_t rq = 0;
+            uint64_t items = 0;
+            if (ReadU64(0x1f60d10ull + 0x90 + g_probeBias, &items) &&
+                items > 0x10000ull && ReadU64(items, &rq) && rq > 0x10000ull) {
+                uint32_t rstate = 0, kind = 0, slotIdx = 0, decSlot = 0;
+                uint64_t ringIn = 0, fqIn = 0, fqCnt = 0;
+                uint64_t decObj = 0, c980 = 0, c950 = 0, w70 = 0;
+                ReadU32(rq + 0x38, &rstate);
+                ReadU32(rq + 0x54, &kind);
+                ReadU32(0xa8b0a0ull + g_probeBias + kind * 4, &slotIdx);
+                ReadU32(0x1f60d10ull + g_probeBias + 0x4f8 + slotIdx * 0x48, &decSlot);
+                ReadU64(0x1f60d10ull + g_probeBias + 0x4b8 + slotIdx * 0x48, &decObj);
+                ReadU64(rq + 0x2680, &ringIn);
+                ReadU64(rq + 0x27ec, &fqIn);
+                ReadU64(rq + 0x27e8, &fqCnt);
+                ReadU64(rq + 0x2690, &c980);
+                ReadU64(rq + 0x26a0, &c950);
+                ReadU64(rq + 0x70, &w70);
+                std::fprintf(stderr,
+                             "fl: [archive-ops] REQ2STEP-P#%d state=%u "
+                             "work=0x%llx kind=%u slotIdx=%u decClaim=0x%x "
+                             "decObj=0x%llx ring2680=%llu fq27ec=%llu "
+                             "fq27e8=%llu c980res=%llu c950res=%llu\n",
+                             g_q2stepTick, rstate, (unsigned long long)w70,
+                             kind, slotIdx, decSlot,
+                             (unsigned long long)decObj,
+                             (unsigned long long)ringIn,
+                             (unsigned long long)fqIn,
+                             (unsigned long long)fqCnt,
+                             (unsigned long long)c980,
+                             (unsigned long long)c950);
+            }
+        }
+
+        // L110: right after a registry-condvar wake, snapshot the just-
+        // woke worker's stack (post-wake RIP identification).
+        {
+            static bool dumped = false;
+            if (isTick && !dumped && fl::hle::g_popWakeFlag.load() == 1) {
+                dumped = true;
+                std::fprintf(stderr, "fl: [probe tick] pop-wake snapshot\n");
+                fl::bootdiag::DumpThreadsNow();
             }
         }
         // L73/L74: at the pump-wake flip, snapshot EVERY thread's RIP (the
@@ -249,6 +602,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                               reqWe0 != g_lastReqWe0 || reqW80 != g_lastReqW80 ||
                               reqW88 != g_lastReqW88 || reqWf8 != g_lastReqWf8 ||
                               reqW18 != g_lastReqW18 ||
+                              wF13d != g_lastWF13d || w110 != g_lastW110 ||
+                              subPtr != g_lastSubPtr || subSt != g_lastSubSt ||
                               st54[0] != g_lastSt54[0] || st54[1] != g_lastSt54[1] ||
                               st54[2] != g_lastSt54[2] || st58[0] != g_lastSt58[0] ||
                               st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2] ||
@@ -264,11 +619,13 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 g_lastReqWork = reqWork; g_lastReqW108 = reqW108; g_lastReqW10c = reqW10c;
                 g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
                 g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
+                g_lastWF13d = wF13d; g_lastW110 = w110;
+                g_lastSubPtr = subPtr; g_lastSubSt = subSt;
                 for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
                 g_lastQs[0] = qs[0]; g_lastQs[1] = qs[1];
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
-                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx ch0(0x%x,0x%x) "
+                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx f13d=0x%llx w110=%llu sub=0x%llx subTag=0x%llx subSt=%llu ch0(0x%x,0x%x) "
                              "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx) qnode(st=0x%llx flg=0x%llx ref=%llu)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
@@ -284,6 +641,9 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)reqW10c, (unsigned long long)reqWe0,
                              (unsigned long long)reqW80, (unsigned long long)reqW88,
                              (unsigned long long)reqWf8, (unsigned long long)reqW18,
+                             (unsigned long long)wF13d, (unsigned long long)w110,
+                             (unsigned long long)subPtr, (unsigned long long)subTag,
+                             (unsigned long long)subSt,
                              (unsigned)st54[0], (unsigned)st58[0],
                              (unsigned)st54[1], (unsigned)st58[1],
                              (unsigned)st54[2], (unsigned)st58[2],

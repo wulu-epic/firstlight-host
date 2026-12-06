@@ -31,6 +31,16 @@ bool ReadU64(uint64_t addr, uint64_t* out) {
     *out = *reinterpret_cast<const uint64_t*>(addr);
     return true;
 }
+bool WriteU64(uint64_t addr, uint64_t value) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) == 0)
+        return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_READONLY)) return false;
+    *reinterpret_cast<uint64_t*>(addr) = value;
+    return true;
+}
+
 bool ReadU32(uint64_t host, uint32_t* out) {
     uint64_t v = 0;
     if (!ReadU64(host & ~7ull, &v)) return false;
@@ -786,6 +796,32 @@ void DeliverPendingOps(uint64_t loadBias) {
                              static_cast<unsigned long long>(registryHost), movCnt);
             }
             reinterpret_cast<PumpFn>(pumpHost)(registryHost);
+
+            // L106: bounded WORKER-WAKE experiment. The movie worker
+            // threads (FUN_002f7a80, three live in the port per g113's
+            // thread snapshots) are parked in the condvar wait on
+            // registry+0x70/0x78 even though the request is in the state-1
+            // ready list with req+0x58 set and every pop-gate field clear
+            // (g114 REQREADY #2). The pump's own signal branch is
+            // FUN_00a690a0(reg+0x70); FUN_00a69050(reg+0x78);
+            // FUN_00a690b0(reg+0x70) - replicate it verbatim, bounded.
+            using LockFn = void (FL_SYSV_ABI*)(uint64_t);
+            using WakeFn = void (FL_SYSV_ABI*)(uint64_t);
+            static int wakeLogs = 0;
+            static int wakeTicks = 0;
+            if (++wakeTicks % 10 == 1 && wakeLogs < 30) {
+                ++wakeLogs;
+                std::fprintf(stderr,
+                             "fl: [archive-ops] WORKER-WAKE reg=0x%llx "
+                             "signal FUN_00a69050(reg+0x78)\n",
+                             static_cast<unsigned long long>(registryHost));
+                reinterpret_cast<LockFn>(0xa690a0ull + loadBias)(
+                    registryHost + 0x70);
+                reinterpret_cast<WakeFn>(0xa69050ull + loadBias)(
+                    registryHost + 0x78);
+                reinterpret_cast<LockFn>(0xa690b0ull + loadBias)(
+                    registryHost + 0x70);
+            }
         }
     }
     std::fflush(stderr);

@@ -15,6 +15,7 @@ namespace fl::opdeliver {
 
 // Raw read helpers for live guest memory (committed pages only).
 bool ReadU64(uint64_t addr, uint64_t* out);
+bool WriteU64(uint64_t addr, uint64_t value);
 bool ReadU32(uint64_t host, uint32_t* out);
 
 // Deliver every pending engine op whose real backing data is confirmed

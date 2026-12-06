@@ -180,16 +180,16 @@ void DumpThread(HANDLE th, DWORD tid) {
     // Stack-slot scan for stub / guest return addresses (guarded reads).
     // L74: raw slot block first (identifies HLE-internal waits that carry no
     // stub symbol - the registry-consumer hunt needed this).
-    uint64_t slots[64];
-    if (SafeReadSlots(rsp, slots, 64)) {
-        for (int i = 0; i < 24; i += 8) {
+    uint64_t slots[96];
+    if (SafeReadSlots(rsp, slots, 96)) {
+        for (int i = 0; i < 96; i += 8) {
             std::fprintf(stderr, "watchdog:     raw[%02d]:", i);
-            for (int j = 0; j < 8 && i + j < 24; ++j)
+            for (int j = 0; j < 8 && i + j < 96; ++j)
                 std::fprintf(stderr, " %016llx",
                              static_cast<unsigned long long>(slots[i + j]));
             std::fprintf(stderr, "\n");
         }
-        for (int i = 0; i < 64; ++i) {
+        for (int i = 0; i < 96; ++i) {
             const std::string at = StubAt(g_reg, slots[i]);
             if (!at.empty()) {
                 std::fprintf(stderr, "watchdog:   stack[%d]=0x%llx -> %s\n", i,
@@ -208,6 +208,15 @@ void DumpThread(HANDLE th, DWORD tid) {
 
 void DumpAllThreads() {
     const DWORD pid = GetCurrentProcessId();
+    // L108: print the host module base once per dump so offline map-based
+    // symbolization of raw stack slots is possible (ASLR).
+    static bool basePrinted = false;
+    if (!basePrinted) {
+        basePrinted = true;
+        std::fprintf(stderr, "watchdog: hostBase=0x%llx\n",
+                     reinterpret_cast<unsigned long long>(
+                         GetModuleHandleW(nullptr)));
+    }
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     THREADENTRY32 te{};
@@ -240,6 +249,21 @@ DWORD WINAPI WatchdogMain(LPVOID param) {
 }  // namespace
 
 void DumpThreadsNow() { DumpAllThreads(); }
+
+std::string ResolveStub(uint64_t addr) { return StubAt(g_reg, addr); }
+
+// Names the HLE stub whose function pointer is `realFn` - i.e. the target
+// a tp-shim thunk embeds at +0x0c. Empty when no registered stub matches.
+std::string NameStubTarget(uint64_t realFn) {
+    if (g_reg == nullptr) return {};
+    for (const auto& key : g_reg->Registered()) {
+        if (reinterpret_cast<uint64_t>(g_reg->Resolve(key)) == realFn) {
+            return key.module + "#" + key.library + "#" +
+                   fl::nids::NidString11(key.nid);
+        }
+    }
+    return {};
+}
 
 void StartWatchdog(const fl::nids::Registry* reg, unsigned seconds) {
     if (seconds == 0) return;

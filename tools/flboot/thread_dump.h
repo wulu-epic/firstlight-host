@@ -8,6 +8,9 @@ namespace fl::nids {
 class Registry;
 }
 
+#include <cstdint>
+#include <string>
+
 namespace fl::bootdiag {
 
 // Spawns a detached watchdog that dumps every `seconds` until process
@@ -18,5 +21,14 @@ void StartWatchdog(const fl::nids::Registry* reg, unsigned seconds);
 // (the call-driven-stall counterpart of the watchdog's periodic sample).
 // The calling thread is noted but not suspended.
 void DumpThreadsNow();
+
+// Resolves a host address against the registered HLE stubs (empty string
+// when the address is not inside any stub). Used by probes to name the
+// runtime targets of the guest's iface-thunk tables.
+std::string ResolveStub(uint64_t addr);
+
+// Names the HLE stub whose function pointer equals `realFn` (the target a
+// tp-shim embeds at +0x0c). Empty when no registered stub matches.
+std::string NameStubTarget(uint64_t realFn);
 
 }  // namespace fl::bootdiag
