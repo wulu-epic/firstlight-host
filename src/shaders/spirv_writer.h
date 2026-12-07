@@ -21,6 +21,9 @@ public:
     void OpCapability(uint32_t cap);
     void OpMemoryModel(uint32_t addressing, uint32_t model);
     void OpEntryPoint(uint32_t model, uint32_t fn, const char* name);
+    // With an interface list (forward references are legal in SPIR-V).
+    void OpEntryPointIf(uint32_t model, uint32_t fn, const char* name,
+                        const uint32_t* iface, uint32_t count);
     void OpExecutionMode(uint32_t fn, uint32_t mode);
     void OpName(uint32_t target, const char* name);
     void OpDecorate(uint32_t target, uint32_t deco);
@@ -32,6 +35,7 @@ public:
     uint32_t TypeFloat(uint32_t width);
     uint32_t TypeInt(uint32_t width, uint32_t signedness);
     uint32_t TypeBool();
+    uint32_t TypeSampler();
     uint32_t TypeVector(uint32_t compType, uint32_t count);
     uint32_t TypeImage(uint32_t sampledType, uint32_t dim, uint32_t depth,
                        uint32_t arrayed, uint32_t ms, uint32_t sampled,
@@ -50,6 +54,12 @@ public:
                     const uint32_t* operands, uint32_t count);
     // Result-id-only instructions (OpLabel).
     uint32_t EmitLabel();
+    // Emit with a PREALLOCATED result id (the SPIR-V layout wants
+    // the entry point before the globals, so their ids are allocated
+    // first and the variables are emitted later).
+    void EmitVoidOpAt(uint32_t id, uint16_t opcode, const uint32_t* operands,
+                      uint32_t count);
+    void OpStore(uint32_t ptr, uint32_t value);
     // No-result instructions (OpReturn, OpFunctionEnd).
     void EmitVoidOp(uint16_t opcode, const uint32_t* operands,
                     uint32_t count);
@@ -98,6 +108,7 @@ private:
     uint32_t i32Id_ = 0;
     uint32_t u32Id_ = 0;
     uint32_t boolId_ = 0;
+    uint32_t samplerId_ = 0;
     std::vector<VecKey> vecMemo_;
     std::vector<ImgKey> imgMemo_;
     std::vector<PairKey> sampImgMemo_;

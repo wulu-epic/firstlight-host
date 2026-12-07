@@ -4,6 +4,7 @@
 #include "libgnm_queue.h"
 #include "shaders/gcn_inst.h"
 #include "shaders/gcn_names.h"
+#include "shaders/gcn_spirv.h"
 
 #include <atomic>
 
@@ -80,7 +81,9 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     // at s_endpgm or the code boundary; literal dwords are consumed).
     const uint32_t endpgmAt = fl::shaders::WalkInstructionsToEndpgm(
         w, tailAt);
-    for (uint32_t d = 0; d < endpgmAt;) {
+    fl::shaders::GcnInst isa[64];
+    uint32_t isaCount = 0;
+    for (uint32_t d = 0; d < endpgmAt && isaCount < 64;) {
         const fl::shaders::GcnInst inst =
             fl::shaders::DecodeInstruction(w + d, tailAt - d);
         if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
@@ -91,7 +94,28 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
                static_cast<uint32_t>(inst.hex & 0xFFFFFFFFu),
                inst.lengthDwords,
                fl::shaders::OpcodeName(inst.encoding, inst.opcode));
+        isa[isaCount++] = inst;
         d += inst.lengthDwords;
+    }
+    // The SPIR-V translation (the PS subset first; the VS follows).
+    if (isPs && isaCount > 0 && isaCount < 64) {
+        std::vector<uint32_t> module;
+        if (fl::shaders::TranslatePsToSpirv(isa, isaCount,
+                                            fl::shaders::GcnSpirvIntr{},
+                                            &module)) {
+            // Structural self-check: every op's word count covers it.
+            size_t i = 5;
+            while (i < module.size()) {
+                const uint32_t wc = module[i] >> 16;
+                if (wc == 0 || i + wc > module.size()) break;
+                i += wc;
+            }
+            FL_LOG("[g4-spirv] PS @%x words=%zu walkOk=%d", addr,
+                   module.size(), i == module.size() ? 1 : 0);
+        } else {
+            FL_LOG("[g4-spirv] PS @%x TRANSLATE FAILED (unsupported "
+                   "opcode)", addr);
+        }
     }
 }
 

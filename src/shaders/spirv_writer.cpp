@@ -55,6 +55,19 @@ void SpirvWriter::OpEntryPoint(uint32_t model, uint32_t fn,
     words_[before] = (count << 16) | 15u;
 }
 
+void SpirvWriter::OpEntryPointIf(uint32_t model, uint32_t fn,
+                                 const char* name, const uint32_t* iface,
+                                 uint32_t count) {
+    const size_t before = words_.size();
+    words_.push_back(0);  // count-word placeholder
+    words_.push_back(model);
+    words_.push_back(fn);
+    PushString(name);
+    words_.insert(words_.end(), iface, iface + count);
+    const uint32_t cnt = static_cast<uint32_t>(words_.size() - before);
+    words_[before] = (cnt << 16) | 15u;
+}
+
 void SpirvWriter::OpExecutionMode(uint32_t fn, uint32_t mode) {
     const uint32_t ops[2] = {fn, mode};
     Op(16, ops, 2);
@@ -124,6 +137,14 @@ uint32_t SpirvWriter::TypeInt(uint32_t width, uint32_t signedness) {
         }
     }
     return id;
+}
+
+uint32_t SpirvWriter::TypeSampler() {
+    if (samplerId_ == 0) {
+        samplerId_ = Id();
+        Op(26, &samplerId_, 1);
+    }
+    return samplerId_;
 }
 
 uint32_t SpirvWriter::TypeBool() {
@@ -277,6 +298,22 @@ void SpirvWriter::PushString(const char* s) {
     if ((len + 1) % 4 != 0) {
         words_.push_back(word);
     }
+}
+
+
+void SpirvWriter::EmitVoidOpAt(uint32_t id, uint16_t opcode,
+                               const uint32_t* operands, uint32_t count) {
+    // count-word + result id + operands.
+    const uint32_t ops[1] = {id};
+    Op(opcode, ops, 1);
+    words_.insert(words_.end(), operands, operands + count);
+    words_[words_.size() - count - 2] =
+        (static_cast<uint32_t>(count + 2) << 16) | opcode;
+}
+
+void SpirvWriter::OpStore(uint32_t ptr, uint32_t value) {
+    const uint32_t ops[2] = {ptr, value};
+    EmitVoidOp(62, ops, 2);
 }
 
 }  // namespace fl::shaders
