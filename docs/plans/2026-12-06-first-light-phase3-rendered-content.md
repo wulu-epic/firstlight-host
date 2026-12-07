@@ -155,3 +155,11 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   as a real shader (interp -> sample -> per-channel gamma
   log/exp -> mad bias -> pack f16 -> EXP MRT0). The movie pair's
   opcode surface is fully named; the SPIR-V translation is next.
+- **2026-12-06 (G4 slice 4):** the SPIR-V word-stream writer landed
+  (src/shaders/spirv_writer.{h,cpp}, TDD, 6 tests, suite 439 clang):
+  module header with the backpatched id bound, (wordcount<<16)|opcode
+  packing, memoized types/constants, string-word emitters. All
+  SPIR-V numbers pinned against the SPIRV-Headers spirv.py +
+  GLSL.std.450.h grammars (fetched; the memory-based numbers were
+  wrong in several places and the fetch corrected them). The movie
+  pair's gcn-to-SPIR-V translator is next.
