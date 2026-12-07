@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **450 tests (clang)**
+are documented in the header). Current suite: **452 tests (clang)**
 (the delta vs the older MSVC count = the new HLE contract tests,
 including L140's direct-memory window and L141's HostFsScope; MSVC
 is second-class per ADR-003 and its count lags the clang suite).
@@ -67,7 +67,9 @@ against the SPIRV-Headers grammars, not memory (L152);
 gcn_spirv (6) pins the movie-PS translation (the straight-line op
 mapping, the interface declarations, the VOP3 canonicalization, and
 the unsupported-opcode rejection) - live-validated on the real movie
-PS (L154).
+PS (L154); the VS translator (2) pins the movie-VS shape (the texel
+fetches, the sad index bump, the Position/param exports) -
+live-validated on the real movie VS (L155).
 ## Fixtures
 
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates
