@@ -7,7 +7,10 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   BGRA buffers (0xEC568000/0xECD60000, tile-mode attribute, L147); the
   decoder surfaces = linear I420; the display base rides SH reg 0x2F18
   in 256B-page form; the YUV input bind waits on G4's shader decode.
-  Probe scaffolding trimmed to the texture radar. Tests **417 clang**).
+  Probe scaffolding trimmed to the texture radar. G4 operand-level
+  decoder landed (gcn_inst: operand-field code space, per-encoding
+  operand/control extraction, literal-dword rule, literal-aware walk;
+  wired into the [g4-prog] dump). Tests **428 clang**).
 - **Prior (2026-12-06, session 36 close - **G2 DONE: the
   Vulkan backend is ALIVE behind the ADR-017 seam** - runtime-loaded
   three-tier loader, device/swapchain/staging/present on the RTX 4060;
@@ -1549,6 +1552,7 @@ literal 11 (the head token) + s_mov_b64 s[124:125], literal
 - the PSSL prologue convention. NEXT: the operand-level slice
 (OperandField + the literal rule), opcode names from the
 shadPS4 tables, then the SPIR-V translation of the movie pair.| FACT (g279 + shadPS4 tables + end-to-end live validation)| `g279.log` |
+| L150 | **G4 SLICE 2: THE OPERAND-LEVEL DECODER (gcn_inst) LANDED, TDD, AND VALIDATED LIVE ON THE REAL MOVIE SHADERS.** (a) `src/shaders/gcn_inst.{h,cpp}` (TDD, 6 tests, suite 428 clang): the shadPS4 operand-field code space (`OperandField`: sgpr 0-103, vcc/m0/exec, the signed-int/const-float ranges, literal 255, vgpr 256-511), per-encoding operand+control extraction for all 16 families (SOP1/SOPC/SOPK/SOP2/VOP1/VOPC/VOP2/SMRD/VINTRP/VOP3/VOP3P/MUBUF/MTBUF/MIMG/DS/EXP), THE LITERAL RULE (a src operand whose code = 255 consumes the following dword; only 32-bit encodings), and the literal-aware `WalkInstructionsToEndpgm`. Wired into the [g4-prog] dump (`DumpShaderProgram` now walks + logs the decoded ISA stream). (b) LIVE VALIDATION (the g4_isa run, real eboot, the movie-quad gate): the VS @16da9d200 walk = 11 instructions covering d0..d17 CONTIGUOUSLY (len=2 entries consume their literal), s_endpgm landing exactly at d18 = the 76-byte length law; the PS @16da92000 walk = 44 instructions covering d0..d58 contiguously, s_endpgm exactly at d59 = the 240-byte law. ZERO illegal instructions in either stream. The L149 python histogram counted literal dwords as instructions (its pinned caveat); the C++ walk fixes that: the true VS shape = SOP1x2 SOPPx3 MTBUFx2 VOP3x1 VOP1x1 EXPx2 + 6 literal dwords = 19 dwords; PS = VOP2x16 SOP1x6 SOPPx2 VINTRPx4 MIMGx1 VOP1x4 VOPCx3 VOP3x4 SOPKx3 EXPx1 + 16 literals = 60 dwords. The PS MIMG (f0800701 = image sample) + 4x VINTRP (the interpolators) + the MTBUF pair name the YUV fetch path - the input-bind mechanism G3 left open now has its instruction-level answer surface. NEXT: opcode names from the shadPS4 tables + the SPIR-V translation of the pair. | FACT (g4_isa live run: contiguous walks, exact s_endpgm positions both stages) | `/tmp/g4_isa_run.log` (game data, never committed) + this commit's tests |
 | L148 | **G4-E1: THE SHADER BINARIES ARE RAW GCN3 ISA AT THE
 PROGRAM ADDRESS (anchored).** New instrument:
 `DumpShaderProgram(stage, addr, rsrc1, rsrc2)` in

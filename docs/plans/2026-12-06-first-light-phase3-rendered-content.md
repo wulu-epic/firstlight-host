@@ -132,3 +132,14 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   attribute measured), the decoder surfaces are linear I420, and the
   display base reaches the GPU via SH reg 0x2F18 in page form. The
   YUV input bind waits on G4's shader decode.
+- **2026-12-06 (G4 slice 2):** the operand-level GCN decoder landed
+  (src/shaders/gcn_inst.{h,cpp}, TDD, 6 tests; suite 428 clang): the
+  shadPS4 operand-field code space (OperandField), per-encoding
+  operand/control extraction (SOP1/SOPC/SOPK/SOP2/VOP1/VOPC/VOP2/
+  SMRD/VINTRP/VOP3/VOP3P/MUBUF/MTBUF/MIMG/DS/EXP), the literal-dword
+  rule (src code 255 consumes the next dword), and the literal-aware
+  s_endpgm walk (WalkInstructionsToEndpgm). Wired into the [g4-prog]
+  dump (libgnm_shblob DumpShaderProgram now walks + logs the decoded
+  ISA stream). Acceptance item 2 ("synthetic ISA fixtures cover every
+  opcode those two use") advances with the L149 histogram families
+  now decoded at operand level; the SPIR-V translation is next.
