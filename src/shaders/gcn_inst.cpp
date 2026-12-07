@@ -23,12 +23,43 @@ OperandField FieldOf(uint32_t code) {
 Operand Src(uint32_t code) {
     Operand o{};
     o.field = FieldOf(code);
+    // shadPS4 normalizes VGPR codes to the 0-255 register index.
+    o.code = o.field == OperandField::VectorGpr ? code - 256 : code;
+    return o;
+}
+
+// The 8-bit src1 field of VOP2/VOPC: 0-63 = VGPRs, 102+ = the shared
+// space (specials, inlines, literal). No SGPRs (CLRX GcnOperands:
+// VSRC1 = the second VECTOR source operand; the movie shader's src1
+// = 129 confirms the inline reading).
+OperandField FieldOf8(uint32_t code) {
+    if (code < 64) return OperandField::VectorGpr;
+    return FieldOf(code);
+}
+
+// Forced-field operand helpers (shadPS4 assigns vector/scalar fields
+// directly where the encoding has no ambiguity).
+Operand SrcV(uint32_t code) {
+    Operand o{};
+    o.field = OperandField::VectorGpr;
+    o.code = code;
+    return o;
+}
+
+Operand SrcS(uint32_t code) {
+    Operand o{};
+    o.field = OperandField::ScalarGpr;
     o.code = code;
     return o;
 }
 
 void SetDst(GcnInst* inst, uint32_t slot, uint32_t code) {
     inst->dst[slot] = Src(code);
+    inst->dstCount = slot + 1;
+}
+
+void SetDstV(GcnInst* inst, uint32_t slot, uint32_t code) {
+    inst->dst[slot] = SrcV(code);
     inst->dstCount = slot + 1;
 }
 
@@ -70,18 +101,23 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
         case InstEncoding::VOP1:
             inst.src[0] = Src(Extract(w0, 8, 0));
             inst.srcCount = 1;
-            SetDst(&inst, 0, Extract(w0, 24, 17));
+            SetDstV(&inst, 0, Extract(w0, 24, 17));
             break;
         case InstEncoding::VOPC:
             inst.src[0] = Src(Extract(w0, 8, 0));
-            inst.src[1] = Src(Extract(w0, 16, 9));
+            inst.src[1].field = FieldOf8(Extract(w0, 16, 9));
+            inst.src[1].code = Extract(w0, 16, 9);
             inst.srcCount = 2;
+            // VOPC's destination is VCC (shadPS4 dst[1]).
+            inst.dst[1] = Src(106);
+            inst.dstCount = 2;
             break;
         case InstEncoding::VOP2:
             inst.src[0] = Src(Extract(w0, 8, 0));
-            inst.src[1] = Src(Extract(w0, 16, 9));
+            inst.src[1].field = FieldOf8(Extract(w0, 16, 9));
+            inst.src[1].code = Extract(w0, 16, 9);
             inst.srcCount = 2;
-            SetDst(&inst, 0, Extract(w0, 24, 17));
+            SetDstV(&inst, 0, Extract(w0, 24, 17));
             break;
         case InstEncoding::SMRD: {
             const uint64_t hex = inst.hex;
@@ -99,16 +135,16 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
         }
         case InstEncoding::VINTRP: {
             const uint64_t hex = inst.hex;
-            inst.src[0] = Src(Extract(w0, 7, 0));
+            inst.src[0] = SrcV(Extract(w0, 7, 0));
             inst.srcCount = 1;
             inst.vintrpChan = Extract64(hex, 9, 8);
             inst.vintrpAttr = Extract64(hex, 15, 10);
-            SetDst(&inst, 0, Extract64(hex, 25, 18));
+            SetDstV(&inst, 0, Extract64(hex, 25, 18));
             break;
         }
         case InstEncoding::VOP3: {
             const uint64_t hex = inst.hex;
-            SetDst(&inst, 0, Extract64(hex, 7, 0));
+            SetDstV(&inst, 0, Extract64(hex, 7, 0));
             inst.src[0] = Src(Extract64(hex, 40, 32));
             inst.src[1] = Src(Extract64(hex, 49, 41));
             inst.src[2] = Src(Extract64(hex, 58, 50));
@@ -117,7 +153,7 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
         }
         case InstEncoding::VOP3P: {
             const uint64_t hex = inst.hex;
-            SetDst(&inst, 0, Extract64(hex, 7, 0));
+            SetDstV(&inst, 0, Extract64(hex, 7, 0));
             inst.src[0] = Src(Extract64(hex, 40, 32));
             inst.src[1] = Src(Extract64(hex, 49, 41));
             inst.src[2] = Src(Extract64(hex, 58, 50));
@@ -129,10 +165,10 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
             inst.bufOffset = Extract64(hex, 11, 0);
             inst.bufOffen = Extract64(hex, 12, 12) != 0;
             inst.bufIdxen = Extract64(hex, 13, 13) != 0;
-            inst.src[0] = Src(Extract64(hex, 39, 32));  // vaddr
-            inst.src[1] = Src(Extract64(hex, 47, 40));  // vdata
-            inst.src[2] = Src(Extract64(hex, 52, 48));  // srsrc
-            inst.src[3] = Src(Extract64(hex, 63, 56));  // soffset
+            inst.src[0] = SrcV(Extract64(hex, 39, 32));  // vaddr
+            inst.src[1] = SrcV(Extract64(hex, 47, 40));  // vdata
+            inst.src[2] = SrcS(Extract64(hex, 52, 48));  // srsrc
+            inst.src[3] = Src(Extract64(hex, 63, 56));   // soffset
             inst.srcCount = 4;
             break;
         }
@@ -143,29 +179,30 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
             inst.bufIdxen = Extract64(hex, 13, 13) != 0;
             inst.mtbufDfmt = Extract64(hex, 17, 14);
             inst.mtbufNfmt = Extract64(hex, 20, 18);
-            inst.src[0] = Src(Extract64(hex, 39, 32));
-            inst.src[1] = Src(Extract64(hex, 47, 40));
-            inst.src[2] = Src(Extract64(hex, 52, 48));
-            inst.src[3] = Src(Extract64(hex, 63, 56));
+            inst.src[0] = SrcV(Extract64(hex, 39, 32));  // vaddr
+            inst.src[1] = SrcV(Extract64(hex, 47, 40));  // vdata
+            inst.src[2] = SrcS(Extract64(hex, 52, 48));  // srsrc
+            inst.src[3] = Src(Extract64(hex, 63, 56));   // soffset
             inst.srcCount = 4;
             break;
         }
         case InstEncoding::MIMG: {
             const uint64_t hex = inst.hex;
-            inst.src[0] = Src(Extract64(hex, 39, 32));  // vaddr
-            inst.src[1] = Src(Extract64(hex, 47, 40));  // vdata
-            inst.src[2] = Src(Extract64(hex, 52, 48));  // srsrc
-            inst.src[3] = Src(Extract64(hex, 57, 53));  // ssamp
+            inst.src[0] = SrcV(Extract64(hex, 39, 32));  // vaddr
+            inst.src[1] = SrcV(Extract64(hex, 47, 40));  // vdata
+            inst.src[2] = SrcS(Extract64(hex, 52, 48));  // srsrc
+            inst.src[3] = SrcS(Extract64(hex, 57, 53));  // ssamp
             inst.srcCount = 4;
+            SetDstV(&inst, 0, Extract64(hex, 47, 40));   // vdata = dst
             break;
         }
         case InstEncoding::DS: {
             const uint64_t hex = inst.hex;
-            inst.src[0] = Src(Extract64(hex, 39, 32));  // addr
-            inst.src[1] = Src(Extract64(hex, 47, 40));  // data0
-            inst.src[2] = Src(Extract64(hex, 55, 48));  // data1
+            inst.src[0] = SrcV(Extract64(hex, 39, 32));  // addr
+            inst.src[1] = SrcV(Extract64(hex, 47, 40));  // data0
+            inst.src[2] = SrcV(Extract64(hex, 55, 48));  // data1
             inst.srcCount = 3;
-            SetDst(&inst, 0, Extract64(hex, 63, 56));
+            SetDstV(&inst, 0, Extract64(hex, 63, 56));
             break;
         }
         case InstEncoding::EXP: {
@@ -204,7 +241,7 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
         }
     } else {
         for (uint32_t k = 0; k < inst.srcCount; ++k) {
-            if (inst.src[k].code == 255) {
+            if (inst.src[k].field == OperandField::LiteralConst) {
                 if (inst.lengthDwords < maxDwords) {
                     inst.literalDword = code[inst.lengthDwords];
                     inst.hasLiteral = true;

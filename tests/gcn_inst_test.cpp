@@ -28,6 +28,87 @@ TEST(gcn_inst_vop2_madak_additional_literal) {
     CHECK_EQ(WalkInstructionsToEndpgm(code, 3), 2);
 }
 
+TEST(gcn_inst_vop2_src1_field_is_vector_or_inline) {
+    // The VOP2 src1 field is 8 bits: 0-63 = VGPR, 128+ = the inline
+    // space (CLRX GcnOperands: VSRC1 = the second VECTOR source;
+    // no SGPRs). 0x100800FF = v_mul_f32 v4, lit, v0.
+    static const uint32_t code[3] = {0x100800FFu, 0x3ED55555u,
+                                     0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 3);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[1].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.src[1].code, 0u);
+    CHECK_EQ(static_cast<uint32_t>(inst.dst[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.dst[0].code, 4u);
+    // 0x0003022C = v_cndmask_b32 v1, s44, 1 (src1 129 = inline int 1).
+    static const uint32_t code2[2] = {0x0003022Cu, 0xBF810000u};
+    const GcnInst c = DecodeInstruction(code2, 2);
+    CHECK_EQ(static_cast<uint32_t>(c.src[0].field),
+             static_cast<uint32_t>(OperandField::ScalarGpr));
+    CHECK_EQ(c.src[0].code, 44u);
+    CHECK_EQ(static_cast<uint32_t>(c.src[1].field),
+             static_cast<uint32_t>(OperandField::SignedConstIntPos));
+    CHECK_EQ(c.src[1].code, 129u);
+    CHECK_EQ(static_cast<uint32_t>(c.dst[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(c.dst[0].code, 1u);
+}
+
+TEST(gcn_inst_vopc_dst_records_vcc) {
+    // VOPC's destination is VCC (shadPS4 stores it in dst[1]).
+    static const uint32_t code[2] = {0x7C0C0000u, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 2);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::VOPC);
+    CHECK_EQ(inst.dstCount, 2);
+    CHECK_EQ(static_cast<uint32_t>(inst.dst[1].field),
+             static_cast<uint32_t>(OperandField::VccLo));
+}
+
+TEST(gcn_inst_vintrp_dst_and_src_are_vgprs) {
+    // 0xC8080000 = v_interp_p1_f32 v2, a2.c0: both vdst and vsrc are
+    // forced VGPRs (shadPS4 decodeInstructionVINTRP).
+    static const uint32_t code[2] = {0xC8080000u, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 2);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(static_cast<uint32_t>(inst.dst[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.dst[0].code, 2u);
+    CHECK_EQ(inst.vintrpAttr, 0u);
+    CHECK_EQ(inst.vintrpChan, 0u);
+}
+
+TEST(gcn_inst_mimg_vdata_is_dst_and_vgprs_forced) {
+    // MIMG: vaddr/vdata forced VGPRs, srsrc/ssamp forced SGPRs, and
+    // the result register (vdata) lands in dst[0] (shadPS4).
+    static const uint32_t code[3] = {0xF0800701u, 0x00000104u,
+                                     0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 3);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::MIMG);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.src[0].code, 4u);   // vaddr = v4
+    CHECK_EQ(static_cast<uint32_t>(inst.src[2].field),
+             static_cast<uint32_t>(OperandField::ScalarGpr));
+    CHECK_EQ(inst.src[2].code, 0u);   // srsrc = s0
+    CHECK_EQ(static_cast<uint32_t>(inst.dst[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.dst[0].code, 1u);   // vdata = v1
+}
+
+TEST(gcn_inst_vop1_dst_is_vgpr) {
+    // 0x7E004B00 = v_exp_f32 v0, v0: the dst is a forced VGPR.
+    static const uint32_t code[2] = {0x7E004B00u, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 2);
+    CHECK_EQ(static_cast<uint32_t>(inst.dst[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.dst[0].code, 0u);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.src[0].code, 0u);
+}
+
 TEST(gcn_inst_sopk_setreg_imm32_additional_literal) {
     // s_setreg_imm32_b32 (SOPK op 21) is a 64-bit form: the SIMM16's
     // hwRegId rides in SIMM16 and the 32-bit value = the next dword.
@@ -104,12 +185,13 @@ TEST(gcn_inst_operand_field_ranges) {
     CHECK_EQ(movS0.src[0].code, 0);       // code 0 = s0
     CHECK_EQ(static_cast<uint32_t>(movS0.src[0].field),
              static_cast<uint32_t>(OperandField::ScalarGpr));
-    // v_mov_b32 v5, v44: src code 300 = the VectorGpr range.
+    // v_mov_b32 v5, v44: src code 300 = the VectorGpr range
+    // (normalized to the 0-255 register index, shadPS4).
     static const uint32_t v[1] = {(0x3Fu << 25) | (1u << 9) | (5u << 17) | 300u};
     const GcnInst movV = DecodeInstruction(v, 1);
     CHECK_EQ(static_cast<uint32_t>(movV.src[0].field),
              static_cast<uint32_t>(OperandField::VectorGpr));
-    CHECK_EQ(movV.src[0].code, 300);
+    CHECK_EQ(movV.src[0].code, 44);
 }
 
 TEST(gcn_inst_vintrp_interp_fields) {
