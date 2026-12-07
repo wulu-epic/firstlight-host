@@ -2,19 +2,19 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-06 (session 36 latest - **G3's tiling
-  chapter: the display path is the FLIP** of two registered 1920x1080
-  BGRA buffers (0xEC568000/0xECD60000, tile-mode attribute, L147); the
-  decoder surfaces = linear I420; the display base rides SH reg 0x2F18
-  in 256B-page form; the YUV input bind waits on G4's shader decode.
-  Probe scaffolding trimmed to the texture radar. G4 operand-level
-  decoder landed (gcn_inst: operand-field code space, per-encoding
-  operand/control extraction, literal-dword rule, literal-aware walk;
-  wired into the [g4-prog] dump; slice 3 = the HasAdditionalLiteral
-  fix (v_madak/v_madmk/s_setreg_imm32 carry an extra literal dword)
-  + the shadPS4 opcode-name tables (gcn_names) wired into the
-  [g4-prog] isa lines; slice 4 = the SPIR-V word-stream writer
-  (spirv_writer, structural TDD)). Tests **460 clang**).
+- **Last updated:** 2026-12-06 (session 36 latest - **G4 DONE
+  (L151-L157):** the movie shaders (vs=0x16da9d200, ps=0x16da92000)
+  decode to the instruction level (gcn_decode/gcn_inst/gcn_names),
+  translate to SPIR-V (gcn_spirv_ctx/ps/vs: the PS gamma/select/pack
+  chain, the VS texel-fetch/index path), pass a grammar-driven
+  structural validator, and are ACCEPTED by the REAL NVIDIA driver
+  (vkCreateShaderModule = VK_SUCCESS on both; the crash hunt that got
+  there ruled out the FILE guard + the NVIDIA DBG breakpoints and
+  pinned the NULL rt.vkCreateShaderModule). The SPIR-V is CACHED per
+  (shader hash, layout) (shader_cache, TranslateCached in the shblob
+  path) and the pair's 21-opcode surface is pinned by a test. Tests
+  **460 clang**, MSVC build.bat green (the __builtin_memcpy -> memcpy
+  portability fix).
 - **Prior (2026-12-06, session 36 close - **G2 DONE: the
   Vulkan backend is ALIVE behind the ADR-017 seam** - runtime-loaded
   three-tier loader, device/swapchain/staging/present on the RTX 4060;
@@ -130,11 +130,14 @@ HLE-TLS contract; the boot-time .bsf preload), and the measured
 AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 
 **Next: Phase 3's goal ladder (docs/plans/2026-12-06-first-light-
-phase3-rendered-content.md) - G0/G1/G2 are DONE (L144/L145/L146: the
-splash now presents THROUGH VULKAN on the RTX 4060); the next active
-goal = G4: the movie shaders (vs=0x16da9d200, ps=0x16da92000)
-translate to SPIR-V - their ISA decode also settles the YUV input
-bind mechanism G3 left open (L147).** The M2 history below stands as the record of the host-side
+phase3-rendered-content.md) - G0/G1/G2 are DONE (L144/L145/L146),
+G3's tiling chapter is DONE (L147), and G4 is DONE (L151-L157: the
+movie shaders translate to SPIR-V, are driver-accepted, and are
+cached per (shader hash, layout)). The next active goal = G5 (THE
+GATE: the engine's own splash renders through its own draws);
+G5's first item = the SGPR/user-data binding (the PS's s0
+threshold + s44 cndmask reads are still OpUndef), fed from G1's
+state records.** The M2 history below stands as the record of the host-side
 bridge that predates the engine-native chain:
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
@@ -343,6 +346,25 @@ the work area; 1:1 when it fits), HALFTONE stretch mode,
 SetProcessDPIAware.  When a presented image looks wrong, verify the
 PRESENTATION CHAIN (window size -> blit mode -> DPI) before suspecting
 the pixels.
+
+**INVESTIGATION 6 (session 36, opened at the G4 slice-7 FACT loop):
+the vkCreateShaderModule crash.** RESOLVED (L156).
+- H1 (module content poisons the driver): SUPPORTED then ELIMINATED -
+  the grammar-driven validator found real defects (the reversed
+  OpConstant operands, the missing Function storage, the entry-id
+  mismatch, the layout order); fixing them did NOT stop the crash.
+- H2 (the OBS graphics-hook injection): ELIMINATED - OBS was not
+  running (tasklist seen).
+- H3 (a null function pointer in the test's call path): CONFIRMED -
+  the decisive probe: the SECOND createModule call on the device
+  crashed with rip=0 while the (identical-path) first succeeded; the
+  crashing calls all used rt.vkCreateShaderModule (never resolved -
+  InitDeviceLevel is skipped in the test), the passing call used the
+  locally vkGetDeviceProcAddr-resolved pointer. The evidence ledger:
+  the in-memory probe ladder in flt19..flt25 logs + the fixed module
+  dumps in /tmp/spv. LESSON (standing): a test that skips
+  InitDeviceLevel must resolve EVERY device-level entry it calls
+  locally.
 
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
@@ -699,12 +721,19 @@ compiles/tests green first.
    the FLIP of two registered 1920x1080 BGRA buffers (tile-mode
    attribute); the decoder surfaces = linear I420; the display base
    rides SH reg 0x2F18 in page form; the in-VEH thread dumps are
-   disabled (stochastic-fatal). The YUV input bind + the sampled-image
-   pipeline wait on G4. Then G4 (the movie shaders
-   vs=0x16da9d200 / ps=0x16da92000 to SPIR-V), G5 (THE GATE: the
-   engine's own splash renders through its own draws). The L144
-   AuInfo fix (size at +0x10, not the +0 tag) is already in with a
-   RED->GREEN test.
+   disabled (stochastic-fatal). The L144 AuInfo fix (size at +0x10,
+   not the +0 tag) is already in with a RED->GREEN test.
+   G4 is DONE (2026-12-06, L151-L157, slices 1-8): the OrbShdr tail
+   law + the operand-level GCN decoder + the field-forcing fixes +
+   the PS/VS SPIR-V translators + grammar-driven validation + the
+   REAL NVIDIA driver accepting both modules (vkCreateShaderModule =
+   VK_SUCCESS) + the (shader hash, layout)-keyed cache + the pinned
+   21-opcode surface test. NEXT = G5 (THE GATE: the engine's own
+   splash renders through its own draws), first item the
+   SGPR/user-data binding (the PS's s0 threshold + s44 cndmask reads
+   are OpUndef until the user-data values flow from G1's state
+   records), then the pipeline assembly + the render-target bindings
+   from G3.
 2. Track 2: **DONE (2026-12-06, L139-L142 + the L144 AuInfo
    correction)** - the engine's own movie
    chain runs end-to-end on real data: the movie request -> the
