@@ -17,6 +17,12 @@ const char* g_currentTest = "(none)";
 LONG WINAPI TestCrashFilter(EXCEPTION_POINTERS* ex) {
     const DWORD code = ex->ExceptionRecord->ExceptionCode;
     if (code == EXCEPTION_BREAKPOINT) return EXCEPTION_CONTINUE_SEARCH;
+    // Severity filter: only error-class codes (0xC...) are crash
+    // candidates. The NVIDIA shader compiler raises informational
+    // DBG_TERMINATE_THREAD breakpoints (0x40010006) when its worker
+    // threads exit during vkCreateShaderModule; logging those as
+    // crash candidates buried the real signal (g4 slice 6 FACT).
+    if (code < 0xC0000000u) return EXCEPTION_CONTINUE_SEARCH;
     std::fprintf(stderr,
                  "\n[test-crash] in %s: code=0x%08lx addr=%p rip=%p rsp=%p\n",
                  g_currentTest, code,

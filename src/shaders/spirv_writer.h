@@ -50,6 +50,10 @@ public:
     uint32_t ConstF32(uint32_t type, float value);
 
     // Value instructions: result type + fresh id + operands.
+    // EmitOp with a preallocated result id: the word order is
+    // count, result type, result id, then the operands.
+    void EmitOpAt(uint32_t resultType, uint32_t id, uint16_t opcode,
+                  const uint32_t* operands, uint32_t count);
     uint32_t EmitOp(uint32_t resultType, uint16_t opcode,
                     const uint32_t* operands, uint32_t count);
     // Result-id-only instructions (OpLabel).
@@ -60,6 +64,9 @@ public:
     void EmitVoidOpAt(uint32_t id, uint16_t opcode, const uint32_t* operands,
                       uint32_t count);
     void OpStore(uint32_t ptr, uint32_t value);
+    // OpVariable with a preallocated result id: the operand order is
+    // count, result type, result id, storage class.
+    void OpVariableAt(uint32_t id, uint32_t ptrType, uint32_t storage);
     // No-result instructions (OpReturn, OpFunctionEnd).
     void EmitVoidOp(uint16_t opcode, const uint32_t* operands,
                     uint32_t count);

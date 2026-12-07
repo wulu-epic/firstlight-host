@@ -234,7 +234,7 @@ uint32_t SpirvWriter::ConstU32(uint32_t type, uint32_t value) {
         if (k.type == type && k.value[0] == value) return k.id;
     }
     const uint32_t id = Id();
-    const uint32_t ops[3] = {id, type, value};
+    const uint32_t ops[3] = {type, id, value};
     Op(43, ops, 3);
     constMemo_.push_back({type, {value, 0}, id});
     return id;
@@ -247,7 +247,7 @@ uint32_t SpirvWriter::ConstF32(uint32_t type, float value) {
         if (k.type == type && k.value[0] == bits) return k.id;
     }
     const uint32_t id = Id();
-    const uint32_t ops[3] = {id, type, bits};
+    const uint32_t ops[3] = {type, id, bits};
     Op(43, ops, 3);
     constMemo_.push_back({type, {bits, 0}, id});
     return id;
@@ -265,6 +265,16 @@ uint32_t SpirvWriter::EmitOp(uint32_t resultType, uint16_t opcode,
     return id;
 }
 
+void SpirvWriter::EmitOpAt(uint32_t resultType, uint32_t id, uint16_t opcode,
+                           const uint32_t* operands, uint32_t count) {
+    // count-word + result type + result id + operands.
+    const uint32_t ops[2] = {resultType, id};
+    Op(opcode, ops, 2);
+    words_.insert(words_.end(), operands, operands + count);
+    words_[words_.size() - count - 3] =
+        (static_cast<uint32_t>(count + 3) << 16) | opcode;
+}
+
 // Result-id-only instructions (OpLabel).
 uint32_t SpirvWriter::EmitLabel() {
     const uint32_t id = Id();
@@ -280,7 +290,10 @@ void SpirvWriter::EmitVoidOp(uint16_t opcode, const uint32_t* operands,
 }
 
 std::vector<uint32_t> SpirvWriter::Take() {
-    words_[3] = bound_;
+    // The SPIR-V header bound: every id in the module must be LESS
+    // than the bound (the spec's physical-layout rule), so the bound
+    // = the highest issued id + 1.
+    words_[3] = bound_ + 1;
     return std::move(words_);
 }
 
@@ -309,6 +322,14 @@ void SpirvWriter::EmitVoidOpAt(uint32_t id, uint16_t opcode,
     words_.insert(words_.end(), operands, operands + count);
     words_[words_.size() - count - 2] =
         (static_cast<uint32_t>(count + 2) << 16) | opcode;
+}
+
+void SpirvWriter::OpVariableAt(uint32_t id, uint32_t ptrType,
+                               uint32_t storage) {
+    words_.push_back((4u << 16) | 59u);
+    words_.push_back(ptrType);
+    words_.push_back(id);
+    words_.push_back(storage);
 }
 
 void SpirvWriter::OpStore(uint32_t ptr, uint32_t value) {

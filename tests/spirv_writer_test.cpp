@@ -17,7 +17,7 @@ TEST(spirv_writer_header_and_packing) {
     std::vector<uint32_t> m = w.Take();
     // Header: magic, version, generator, bound, schema.
     CHECK_EQ(m[0], 0x07230203u);
-    CHECK_EQ(m[3], 0u);  // bound = the highest id issued (no ids yet)
+    CHECK_EQ(m[3], 1u);  // bound = the last id + 1 (still >= 1, no ids)
     CHECK_EQ(m[4], 0u);  // schema
     // The capability word: (wordcount 2 << 16) | OpCapability(17).
     CHECK_EQ(m[5], (2u << 16) | 17u);
@@ -35,7 +35,7 @@ TEST(spirv_writer_ids_monotonic_and_bound) {
     CHECK_EQ(c, 3u);
     w.OpCapability(1);
     std::vector<uint32_t> m = w.Take();
-    CHECK_EQ(m[3], 3u);  // bound backpatches to the highest id
+    CHECK_EQ(m[3], 4u);  // bound = the highest id + 1 (ids < bound)
 }
 
 TEST(spirv_writer_entry_point_and_name_words) {
@@ -106,7 +106,7 @@ TEST(spirv_writer_minimal_module_shape) {
     w.EmitVoidOp(56, nullptr, 0);                            // OpFunctionEnd
     std::vector<uint32_t> m = w.Take();
     CHECK_EQ(m[0], 0x07230203u);
-    CHECK_EQ(m[3], 5u);   // bound = the label id (the last issued)
+    CHECK_EQ(m[3], 6u);   // bound = the last id + 1 (ids < bound)
     CHECK_EQ(m[4], 0u);   // schema
     CHECK_EQ(fn, 4u);
     // Walk the op stream: each op's word count must cover itself.

@@ -65,6 +65,7 @@ struct GcnSpirvCtx {
     uint32_t glsl = 0;
     uint32_t tF32 = 0, tU32 = 0, tBool = 0, tV2 = 0, tV4 = 0;
     uint32_t tImage2D = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;
     // Registered globals (id + their interface metadata). The kind
     // tag is separate from the location/set/binding parameters.

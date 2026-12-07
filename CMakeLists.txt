@@ -55,6 +55,7 @@ add_library(fl_host STATIC
   src/shaders/gcn_names.cpp
   src/shaders/spirv_writer.cpp
   src/shaders/gcn_spirv_ctx.cpp
+  src/shaders/gcn_spirv_values.cpp
   src/shaders/gcn_spirv_ps.cpp
   src/shaders/gcn_spirv_vs.cpp
   src/hle/libgnm_pm4_census.cpp

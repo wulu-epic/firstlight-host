@@ -75,7 +75,9 @@ namespace fl::gpu {
   X(vkDestroyImageView)           \
   X(vkCmdPipelineBarrier)         \
   X(vkCmdCopyBufferToImage)       \
-  X(vkCmdClearColorImage)
+  X(vkCmdClearColorImage)         \
+  X(vkCreateShaderModule)         \
+  X(vkDestroyShaderModule)
 
 #define FL_VK_SWAPCHAIN_FNS(X)    \
   X(vkCreateSwapchainKHR)         \

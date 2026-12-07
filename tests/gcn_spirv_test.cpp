@@ -5,6 +5,7 @@
 // scanning for the pinned SPIR-V opcodes (L152's grammar numbers).
 
 #include "shaders/gcn_spirv.h"
+#include "shaders/spirv_writer.h"
 
 
 #include "test_harness.h"
@@ -289,4 +290,159 @@ TEST(gcn_spirv_vs_rejects_general_sad) {
     CHECK_EQ(n, 1u);
     std::vector<uint32_t> m;
     CHECK(!TranslateVsToSpirv(insts, 1, VsSpirvIntr{}, &m));
+}
+
+// The driver-level FACT tier: the emitted modules must be ACCEPTED by
+// a real Vulkan implementation (vkCreateShaderModule parses and
+// validates the whole SPIR-V module). Skips cleanly without a
+// runtime (ADR-017 style; the suite stays green on bare hosts).
+#include "gpu/vulkan_loader.h"
+
+
+#include <cstdlib>
+#include <cstring>
+
+TEST(gcn_spirv_driver_accepts_movie_modules) {
+    // The synthetic movie-shaped modules (same fixtures as above).
+    static const uint32_t psCode[] = {
+        0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+        0xF0800701u, 0x00000100u,
+        0xD34E0100u, 0x00000100u,
+        0x7E004B00u,
+        0x42000103u, 0x3ED55555u,
+        0xF8001C0Fu, 0x00000100u,
+        0xBF810000u,
+    };
+    static const uint32_t vsCode[] = {
+        0xBEEB03FFu, 0x0000000Bu, 0xBEFC03FFu, 0xEAC4ED47u,
+        0xBF960000u, 0xEBF32000u, 0x80000100u, 0xD2BA0000u,
+        0x04010084u, 0xEBF12000u, 0x80000500u, 0x7E000280u,
+        0xBF8C0F71u, 0xF80008CFu, 0x04030201u, 0xBF8C0F70u,
+        0xF800020Fu, 0x00000605u, 0xBF810000u,
+    };
+    GcnInst insts[64];
+    const uint32_t psN = DecodeAll(psCode, 14, insts);
+    std::vector<uint32_t> psModule;
+    CHECK(TranslatePsToSpirv(insts, psN, GcnSpirvIntr{}, &psModule));
+    const uint32_t vsN = DecodeAll(vsCode, 19, insts);
+    std::vector<uint32_t> vsModule;
+    CHECK(TranslateVsToSpirv(insts, vsN, VsSpirvIntr{}, &vsModule));
+
+    fl::gpu::VulkanRt rt;
+    if (!rt.Load()) {
+        std::printf("vulkan runtime absent - skipping module check\n");
+        return;
+    }
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_1;
+    // The WSI functions only resolve for instances that enable their
+    // extensions (measured in the loader test); InitInstanceLevel
+    // requires them.
+    uint32_t m = 0;
+    CHECK_EQ(VK_SUCCESS, rt.vkEnumerateInstanceExtensionProperties(
+                             nullptr, &m, nullptr));
+    VkExtensionProperties exts[64] = {};
+    m = m < 64 ? m : 64;
+    CHECK_EQ(VK_SUCCESS, rt.vkEnumerateInstanceExtensionProperties(
+                             nullptr, &m, exts));
+    bool haveSurface = false, haveWin32 = false;
+    for (uint32_t e = 0; e < m; ++e) {
+        if (strcmp(exts[e].extensionName, "VK_KHR_surface") == 0) {
+            haveSurface = true;
+        }
+        if (strcmp(exts[e].extensionName, "VK_KHR_win32_surface") == 0) {
+            haveWin32 = true;
+        }
+    }
+    if (!haveSurface || !haveWin32) {
+        std::printf("wsi extensions absent - skipping module check\n");
+        rt = fl::gpu::VulkanRt{};
+        return;
+    }
+    const char* iexts[] = {"VK_KHR_surface", "VK_KHR_win32_surface"};
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.pApplicationInfo = &app;
+    ici.enabledExtensionCount = 2;
+    ici.ppEnabledExtensionNames = iexts;
+    VkInstance instance = VK_NULL_HANDLE;
+    CHECK_EQ(VK_SUCCESS, rt.vkCreateInstance(&ici, nullptr, &instance));
+    CHECK_EQ(true, rt.InitInstanceLevel(instance));
+    uint32_t n = 0;
+    CHECK_EQ(VK_SUCCESS,
+             rt.vkEnumeratePhysicalDevices(instance, &n, nullptr));
+    CHECK(n >= 1);
+    VkPhysicalDevice phys[8] = {};
+    n = n < 8 ? n : 8;
+    CHECK_EQ(VK_SUCCESS, rt.vkEnumeratePhysicalDevices(instance, &n, phys));
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    q.queueFamilyIndex = 0;
+    q.queueCount = 1;
+    q.pQueuePriorities = &prio;
+    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &q;
+    VkDevice device = VK_NULL_HANDLE;
+    VkResult r = rt.vkCreateDevice(phys[0], &dci, nullptr, &device);
+    if (r != VK_SUCCESS) {
+        std::printf("device creation skipped (vkCreateDevice=%d)\n",
+                    static_cast<int>(r));
+        rt.vkDestroyInstance(instance, nullptr);
+        return;
+    }
+    // The module entry points resolve directly (InitDeviceLevel
+    // requires the swapchain extension, which this window-free device
+    // does not enable).
+    const PFN_vkCreateShaderModule createModule =
+        reinterpret_cast<PFN_vkCreateShaderModule>(
+            rt.vkGetDeviceProcAddr(device, "vkCreateShaderModule"));
+    const PFN_vkDestroyShaderModule destroyModule =
+        reinterpret_cast<PFN_vkDestroyShaderModule>(
+            rt.vkGetDeviceProcAddr(device, "vkDestroyShaderModule"));
+    CHECK(createModule != nullptr);
+    CHECK(destroyModule != nullptr);
+
+    VkShaderModuleCreateInfo sci{
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModule sm = VK_NULL_HANDLE;
+    // A trivially-valid control module first: if the driver rejects
+    // THIS too, the failure is not the movie modules' content.
+    {
+        fl::shaders::SpirvWriter tw;
+        const uint32_t tEntry = tw.Id();
+        tw.OpCapability(1);
+        const uint32_t tVoid = tw.TypeVoid();
+        const uint32_t tFn = tw.TypeFunction(tVoid, nullptr, 0);
+        tw.OpMemoryModel(0, 1);
+        tw.OpEntryPointIf(0, tEntry, "main", nullptr, 0);
+        const uint32_t tBody[2] = {0u, tFn};
+        tw.EmitOp(tVoid, 54, tBody, 2);
+        tw.EmitLabel();
+        tw.EmitVoidOp(253, nullptr, 0);
+        tw.EmitVoidOp(56, nullptr, 0);
+        std::vector<uint32_t> tm = tw.Take();
+        sci.codeSize = tm.size() * sizeof(uint32_t);
+        sci.pCode = tm.data();
+        r = createModule(device, &sci, nullptr, &sm);
+        std::printf("driver module check (trivial): %d\n",
+                    static_cast<int>(r));
+        if (r == VK_SUCCESS) destroyModule(device, sm, nullptr);
+    }
+    sci.codeSize = psModule.size() * sizeof(uint32_t);
+    sci.pCode = psModule.data();
+    r = createModule(device, &sci, nullptr, &sm);
+    std::printf("driver module check (PS): %d\n", static_cast<int>(r));
+    CHECK_EQ(VK_SUCCESS, r);
+    destroyModule(device, sm, nullptr);
+
+    sm = VK_NULL_HANDLE;
+    sci.codeSize = vsModule.size() * sizeof(uint32_t);
+    sci.pCode = vsModule.data();
+    r = createModule(device, &sci, nullptr, &sm);
+    std::printf("driver module check (VS): %d\n", static_cast<int>(r));
+    CHECK_EQ(VK_SUCCESS, r);
+    destroyModule(device, sm, nullptr);
+
+    rt.vkDestroyDevice(device, nullptr);
+    rt.vkDestroyInstance(instance, nullptr);
 }

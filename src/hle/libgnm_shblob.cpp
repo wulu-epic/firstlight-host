@@ -7,6 +7,8 @@
 #include "shaders/gcn_spirv.h"
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 
 namespace fl::hle {
 namespace {
@@ -115,6 +117,20 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
             }
             FL_LOG("[g4-spirv] %s @%x words=%zu walkOk=%d", stage, addr,
                    module.size(), i == module.size() ? 1 : 0);
+            // TEMP (g4 slice 6 FACT loop): env-gated module dump for
+            // the offline driver-acceptance debugging.
+            const char* dumpDir = std::getenv("FL_DUMP_SPIRV");
+            if (dumpDir != nullptr) {
+                char pth[256];
+                std::snprintf(pth, sizeof(pth),
+                              "%s/fl_%s_%x.spv", dumpDir, stage, addr);
+                FILE* f = std::fopen(pth, "wb");
+                if (f != nullptr) {
+                    std::fwrite(module.data(), 4, module.size(), f);
+                    std::fclose(f);
+                    FL_LOG("[g4-spirv] dumped %s", pth);
+                }
+            }
         } else {
             FL_LOG("[g4-spirv] %s @%x TRANSLATE FAILED (outside the "
                    "movie subset)", stage, addr);
