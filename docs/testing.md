@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **453 tests (clang)**
+are documented in the header). Current suite: **460 tests (clang)**
 (the delta vs the older MSVC count = the new HLE contract tests,
 including L140's direct-memory window and L141's HostFsScope; MSVC
 is second-class per ADR-003 and its count lags the clang suite).
@@ -42,6 +42,10 @@ and calls vkCreateShaderModule on the trivial control and both
 synthetic movie modules - the driver must accept the emitted SPIR-V,
 not merely parse it structurally (it skips on hosts without the
 runtime/WSI).
+The shader cache tests (L157) pin the hash stability, the
+layout-hash sensitivity (a dfmt change hashes differently; a
+literal-only change does not), the FIFO eviction, and the
+cache-hit/no-per-frame-recompile counters.
 Media tests (8) cover the I420->BGRA
 converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled

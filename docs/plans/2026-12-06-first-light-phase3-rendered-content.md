@@ -74,7 +74,7 @@ shader ISA decode settles it.
       (L147: decoder = linear I420; display buffers = tile-mode
       BGRA, flip-presented).
 
-### G4 - the movie shaders translate to SPIR-V
+### G4 - the movie shaders translate to SPIR-V - **DONE (2026-12-06, L151-L157)**
 Parse the engine's shader blobs (shblob work), decode the GCN ISA they
 use, translate to SPIR-V (shadPS4-derived, GPL).
 Rename candidate for the worklist (L147): the guest-side WRITER of the
@@ -84,10 +84,23 @@ the display buffer base in 256B-page form) - its output is measured
 pins the guest PC. The G3 runtime objects (the 0xa83544e8 surface
 registry, the 0xEC display buffers) are heap data, not image anchors.
 **Acceptance:**
-- [ ] vs=0x16da9d200 and ps=0x16da92000 translate and validate.
-- [ ] Synthetic ISA fixtures cover every opcode those two use.
-- [ ] Pipeline cache keyed on (shader hash, layout) - no per-frame
-      recompile.
+- [x] vs=0x16da9d200 and ps=0x16da92000 translate and validate.
+      (Slices 2-7: the OrbShdr law, the operand-level decoder, the
+      field-forcing fix, the PS+VS translators, and the REAL NVIDIA
+      driver accepting both modules via vkCreateShaderModule -
+      L156.)
+- [x] Synthetic ISA fixtures cover every opcode those two use.
+      (The pinned opcode-surface test - 21 (encoding, opcode) pairs,
+      each with a real spelling - plus the full movie-shape
+      translate tests per stage.)
+- [x] Pipeline cache keyed on (shader hash, layout) - no per-frame
+      recompile. (shader_cache: FNV-1a over the decoded stream, the
+      layout hash over the resource surface (MTBUF dfmt/nfmt, the
+      EXP targets, the VINTRP attrs), a bounded FIFO with hit/miss
+      counters; wired into the shblob translate path; 6 tests.)
+      The SGPR reads still translate to OpUndef - the user-data
+      binding (which SGPRs map to what) is G5's first item, fed
+      from G1's state records.
 
 ### G5 - THE GATE: the engine's own splash renders through its own draws
 Draws execute for real: pipelines from G4, bindings from G1's state
@@ -196,3 +209,15 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   variables), the vcc variable's storage/placement, and the header
   bound = the highest id + 1. Remaining: the SGPR bindings, the
   pipeline cache.
+- **2026-12-06 (G4 slice 8, FINAL):** the shader cache landed
+  (shader_cache.{h,cpp}, TDD, 6 tests, suite 460 clang):
+  ShaderHash (FNV-1a over the decoded stream), LayoutHash (the
+  resource surface: descriptor operands + formats + export targets
+  + interp attrs - a dfmt change hashes differently, a literal-only
+  change does not), a bounded FIFO cache with hit/miss counters,
+  and TranslateCached wired into the shblob path (a failed translate
+  is never cached). Plus the acceptance-coverage test: the movie
+  pair's full 21-opcode surface pinned against real spellings. G4
+  is DONE: both modules driver-accepted, the surface covered, the
+  cache in. G5's first item: the SGPR/user-data binding (the PS's
+  s0 threshold + s44 reads currently OpUndef).

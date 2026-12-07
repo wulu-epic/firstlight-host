@@ -93,9 +93,15 @@ swapchain-scoped semaphore law are contracts in ADR-021); GDI stays
 the fallback. G3's tiling chapter is DONE (2026-12-06, L147): the display path is
 the video-out FLIP of two registered 1920x1080 BGRA buffers (tile-mode
 attribute measured; the display base rides SH reg 0x2F18 in page form;
-ADR-022). The remaining gap = the YUV->BGRA composite (G3's sampled
-image + G4's shader translation); G5 = the engine's own splash
-rendering through its own draws.
+ADR-022). G4 is DONE (2026-12-06, L151-L157): the movie shaders
+(GCN3) decode to the instruction level, translate to SPIR-V (the
+PS gamma/select/pack chain + the VS texel-fetch/index path), pass a
+grammar-driven structural validation, and are ACCEPTED by the real
+NVIDIA driver (vkCreateShaderModule = VK_SUCCESS); the translated
+SPIR-V is cached per (shader hash, layout). The remaining gap = the
+YUV->BGRA composite (G3's sampled image + the SGPR/user-data
+bindings); G5 = the engine's own splash rendering through its own
+draws.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
