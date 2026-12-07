@@ -31,6 +31,7 @@ constexpr NameEntry kNames[] = {
     {0x10, "CONTEXT_CONTROL"},   // count-0 shape = the platform NOP pad
     {0x20, "unk-0x20"},          // the pred CB-tail packet (g203)
     {0x2A, "INDEX_TYPE"},        // (census: 1 payload dword)
+    {0x2D, "DRAW_INDEX_AUTO"},   // E-G5.3: {index_count, initiator=2}
     {0x3C, "WAIT_REG_MEM"},      // validated live
     {0x3F, "INDIRECT_BUFFER"},   // (census: {lo, hi, size})
     {0x40, "DATA_BLOB"},         // (census: big payload, boot CBs)

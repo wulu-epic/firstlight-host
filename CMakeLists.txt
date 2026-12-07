@@ -124,6 +124,7 @@ add_library(fl_host STATIC
   src/media/splash_player.cpp
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
+  src/gpu/draw_executor.cpp
   src/gpu/vulkan_loader.cpp
   src/gpu/vulkan_swapchain.cpp
   src/gpu/vulkan_swapchain_teardown.cpp
@@ -235,6 +236,7 @@ add_executable(fl_tests
   tests/libgnm_submit_test.cpp
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
+  tests/draw_executor_test.cpp
   tests/gcn_decode_test.cpp
   tests/gcn_inst_test.cpp
   tests/gcn_names_test.cpp
