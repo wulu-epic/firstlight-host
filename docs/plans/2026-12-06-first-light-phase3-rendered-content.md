@@ -186,3 +186,13 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   words / PS 732 words, structural walks clean). Remaining: the
   driver-level module validation, the SGPR bindings, the pipeline
   cache.
+- **2026-12-06 (G4 slice 7):** driver-level FACT validation landed
+  (TDD, suite 453 clang): vkCreateShaderModule accepts the trivial
+  control and both synthetic movie modules on the real NVIDIA driver.
+  The emitter bugs the probe loop exposed and fixed: the reversed
+  OpConstant operand order, the missing Function storage class on
+  the lazy variables, the entry point id != the function id, the
+  logical-layout section order (names -> decorations -> types ->
+  variables), the vcc variable's storage/placement, and the header
+  bound = the highest id + 1. Remaining: the SGPR bindings, the
+  pipeline cache.
