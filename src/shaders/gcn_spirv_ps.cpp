@@ -1,0 +1,136 @@
+// G4: the movie-PS gcn-to-SPIR-V translator (the fragment stage).
+// Straight-line only; see gcn_spirv_ctx.h for the shared machinery
+// and the number provenance. The PS handles the VINTRP/MIMG/EXP
+// (MRT) side and falls through to the shared value ops.
+
+#include "shaders/gcn_spirv.h"
+
+#include "shaders/gcn_spirv_ctx.h"
+
+namespace fl::shaders {
+namespace {
+
+bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
+               const uint32_t* inputVars, uint32_t inputAttrCount,
+               uint32_t imgVar, uint32_t sampVar, uint32_t outVar) {
+    uint32_t enc = static_cast<uint32_t>(inst.encoding);
+    uint32_t op = inst.opcode;
+    bool ok = true;
+    switch (enc) {
+    case static_cast<uint32_t>(InstEncoding::SOP1):
+    case static_cast<uint32_t>(InstEncoding::SOPP):
+    case static_cast<uint32_t>(InstEncoding::SOPK):
+    case static_cast<uint32_t>(InstEncoding::SOP2):
+        return true;  // the scalar stream - no-ops in a straight line
+    case static_cast<uint32_t>(InstEncoding::VOP3):
+    case static_cast<uint32_t>(InstEncoding::VOP3P):
+        // Canonicalize the unified space onto the 32-bit shapes.
+        if (op >= 256 && op < 320) {
+            enc = static_cast<uint32_t>(InstEncoding::VOP2);
+            op -= 256;
+        } else if (op >= 384 && op < 448) {
+            enc = static_cast<uint32_t>(InstEncoding::VOP1);
+            op -= 384;
+        } else {
+            return false;  // the VOP3-only ops are not in the PS subset
+        }
+        return c.EmitValueOp(inst, enc, op);
+    case static_cast<uint32_t>(InstEncoding::VOP2):
+    case static_cast<uint32_t>(InstEncoding::VOP1):
+    case static_cast<uint32_t>(InstEncoding::VOPC):
+        return c.EmitValueOp(inst, enc, op);
+    case static_cast<uint32_t>(InstEncoding::VINTRP): {
+        // p1/p2 = the varying load (a properly declared Vulkan input
+        // interpolates where the GCN param space did).
+        if (inst.vintrpAttr >= inputAttrCount ||
+            inst.vintrpAttr >= 8) {
+            return false;
+        }
+        const uint32_t var = inputVars[inst.vintrpAttr];
+        if (var == 0) return false;
+        const uint32_t loaded = c.Load(var, c.tV4);
+        const uint32_t ops[2] = {loaded, inst.vintrpChan};
+        const uint32_t comp =
+            c.w.EmitOp(c.tF32, kOpCompositeExtract, ops, 2);
+        c.VStore(inst.dst[0].code, comp);
+        return true;
+    }
+    case static_cast<uint32_t>(InstEncoding::MIMG): {
+        if (op != 32) return false;  // image_sample only
+        const uint32_t img = c.Load(imgVar, c.tImage2D);
+        const uint32_t smp = c.Load(sampVar, c.tSamplerT);
+        const uint32_t siOps[2] = {img, smp};
+        const uint32_t si =
+            c.w.EmitOp(c.tSampImg, kOpSampledImage, siOps, 2);
+        const uint32_t addr = inst.src[0].code;
+        const uint32_t u0 = c.VLoad(addr);
+        const uint32_t u1 = c.VLoad(addr + 1 < 32 ? addr + 1 : addr);
+        const uint32_t uvOps[2] = {u0, u1};
+        const uint32_t uv =
+            c.w.EmitOp(c.tV2, kOpCompositeConstruct, uvOps, 2);
+        const uint32_t resOps[2] = {si, uv};
+        const uint32_t res =
+            c.w.EmitOp(c.tV4, kOpImageSampleImplicitLod, resOps, 2);
+        const uint32_t dmask = (inst.hex >> 16) & 0xFu;
+        for (uint32_t comp = 0; comp < 4; ++comp) {
+            if ((dmask & (1u << comp)) == 0) continue;
+            const uint32_t ex[2] = {res, comp};
+            c.VStore(inst.dst[0].code + comp,
+                     c.w.EmitOp(c.tF32, kOpCompositeExtract, ex, 2));
+        }
+        return true;
+    }
+    case static_cast<uint32_t>(InstEncoding::EXP): {
+        if (inst.expTarget > 7) return true;  // POS/params: not the PS
+        uint32_t built[4] = {0, 0, 0, 0};
+        for (uint32_t comp = 0; comp < 4; ++comp) {
+            if ((inst.expEn & (1u << comp)) == 0) {
+                built[comp] = c.w.ConstF32(c.tF32, 0.0f);
+                continue;
+            }
+            built[comp] = c.SrcF32(inst, comp, &ok);
+            if (!ok) return false;
+        }
+        const uint32_t vecOps[4] = {built[0], built[1], built[2], built[3]};
+        const uint32_t vec =
+            c.w.EmitOp(c.tV4, kOpCompositeConstruct, vecOps, 4);
+        c.w.OpStore(outVar, vec);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+}  // namespace
+
+bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
+                        const GcnSpirvIntr& iface,
+                        std::vector<uint32_t>* out) {
+    if (insts == nullptr || out == nullptr) return false;
+    GcnSpirvCtx c;
+    c.model = kModelFragment;
+    const uint32_t outVar = c.RegOutV4(iface.outputLocation);
+    uint32_t inputVars[8] = {};
+    for (uint32_t a = 0; a < iface.inputAttrCount && a < 8; ++a) {
+        inputVars[a] = c.RegInV4(a);
+    }
+    const uint32_t imgVar = c.RegImage(iface.samplerSet,
+                                       iface.samplerBinding);
+    const uint32_t sampVar = c.RegSampler(iface.samplerSet,
+                                          iface.samplerBinding + 1);
+    c.RegVcc();
+    c.BeginPrelude();
+    c.EmitGlobals();
+    c.BeginFunction();
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!EmitPsOne(c, insts[i], inputVars, iface.inputAttrCount,
+                       imgVar, sampVar, outVar)) {
+            return false;
+        }
+    }
+    c.Finish(out);
+    return true;
+}
+
+}  // namespace fl::shaders

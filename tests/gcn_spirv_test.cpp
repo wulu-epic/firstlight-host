@@ -6,6 +6,7 @@
 
 #include "shaders/gcn_spirv.h"
 
+
 #include "test_harness.h"
 #include "shaders/gcn_decode.h"
 #include "shaders/gcn_inst.h"
@@ -216,4 +217,76 @@ TEST(gcn_spirv_rejects_unknown_opcode) {
     CHECK_EQ(n, 1u);
     std::vector<uint32_t> m;
     CHECK(!TranslatePsToSpirv(insts, 1, GcnSpirvIntr{}, &m));
+}
+
+using fl::shaders::VsSpirvIntr;
+using fl::shaders::TranslateVsToSpirv;
+
+TEST(gcn_spirv_vs_full_movie_shape) {
+    // The synthetic movie-VS shape: s_mov pair, the XYZW + XY texel
+    // fetches, the sad index bump (v0 += 4), the mov of const zero,
+    // the Position export and the param-0 varying export.
+    static const uint32_t code[] = {
+        0xBEEB03FFu, 0x0000000Bu,               // s_mov_b32 vcc_hi, 11
+        0xBEFC03FFu, 0xEAC4ED47u,               // s_mov_b32 s124, K
+        0xBF960000u,                            // s_ttracedata
+        0xEBF32000u, 0x80000100u,               // tbuffer_load_xyzw v[1:4]
+        0xD2BA0000u, 0x04010084u,               // v_sad_u32 v0, 4, 0, v0
+        0xEBF12000u, 0x80000500u,               // tbuffer_load_xy v[5:6]
+        0x7E000280u,                            // v_mov_b32 v0, 0
+        0xBF8C0F71u,                            // s_waitcnt
+        0xF80008CFu, 0x04030201u,               // EXP POS0 v1..v4
+        0xBF8C0F70u,                            // s_waitcnt
+        0xF800020Fu, 0x00000605u,               // EXP param0 v5,v6,0,0
+        0xBF810000u,                            // s_endpgm
+    };
+    GcnInst insts[64];
+    const uint32_t n = DecodeAll(code, 19, insts);
+    CHECK_EQ(n, 11u);
+    std::vector<uint32_t> m;
+    CHECK(TranslateVsToSpirv(insts, n, VsSpirvIntr{}, &m));
+    CHECK_EQ(m[0], 0x07230203u);
+    // The vertex entry point + the texel fetches + the index bump.
+    CHECK(HasOpWord(m, 95));   // OpImageFetch x2
+    CHECK_EQ(CountOpWord(m, 95), 2u);
+    CHECK(HasOpWord(m, 128));  // OpIAdd (the sad's const-zero shape)
+    CHECK(HasOpWord(m, 54));   // OpFunction
+    // Structural walk: every op's word count covers itself.
+    size_t i = 5;
+    while (i < m.size()) {
+        const uint32_t wc = m[i] >> 16;
+        CHECK(wc >= 1u && (i + wc) <= m.size());
+        i += wc;
+    }
+    CHECK_EQ(i, m.size());
+    // The SampledBuffer capability (46) is declared for the fetches.
+    bool cap = false;
+    for (size_t j = 5; j < m.size(); ++j) {
+        if ((m[j] & 0xFFFFu) == 17 && m[j + 1] == 46u) cap = true;
+    }
+    CHECK(cap);
+    // Position (BuiltIn 11 / 0) and the vertex index (11 / 42).
+    bool pos = false, vidx = false;
+    for (size_t j = 5; j + 2 < m.size(); ++j) {
+        if ((m[j] & 0xFFFFu) == 71) {
+            if (m[j + 2] == 11 && m[j + 3] == 0) pos = true;
+            if (m[j + 2] == 11 && m[j + 3] == 42) vidx = true;
+        }
+    }
+    CHECK(pos);
+    CHECK(vidx);
+}
+
+TEST(gcn_spirv_vs_rejects_general_sad) {
+    // v_sad_u32 with a nonzero src1 is outside the supported shape.
+    // src1 = the inline int 1 (code 129) instead of const zero.
+    static const uint32_t code[] = {
+        0xD2BA0000u, 0x04020284u,
+        0xBF810000u,
+    };
+    GcnInst insts[64];
+    const uint32_t n = DecodeAll(code, 3, insts);
+    CHECK_EQ(n, 1u);
+    std::vector<uint32_t> m;
+    CHECK(!TranslateVsToSpirv(insts, 1, VsSpirvIntr{}, &m));
 }

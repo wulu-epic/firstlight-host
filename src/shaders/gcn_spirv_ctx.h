@@ -1,0 +1,122 @@
+// G4: the shared SPIR-V emission context for the straight-line GCN
+// stage translators. Holds the writer, the memoized types, the
+// preallocated global-variable handles, and the register/value
+// machinery both stages share. SPIR-V numbers are pinned against the
+// SPIRV-Headers spirv.py + GLSL.std.450.h grammars (L152).
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "shaders/gcn_inst.h"
+#include "shaders/spirv_writer.h"
+
+namespace fl::shaders {
+
+// SPIR-V core opcodes (SPIRV-Headers spirv.py, fetched 2026-12).
+constexpr uint16_t kOpUndef = 1;
+constexpr uint16_t kOpLoad = 61;
+constexpr uint16_t kOpCompositeConstruct = 80;
+constexpr uint16_t kOpCompositeExtract = 81;
+constexpr uint16_t kOpBitcast = 124;
+constexpr uint16_t kOpFMul = 133;
+constexpr uint16_t kOpIAdd = 128;
+constexpr uint16_t kOpSampledImage = 86;
+constexpr uint16_t kOpImageSampleImplicitLod = 87;
+constexpr uint16_t kOpImageFetch = 95;
+constexpr uint16_t kOpSelect = 169;
+constexpr uint16_t kOpFOrdGreaterThanEqual = 190;
+constexpr uint16_t kOpBitwiseAnd = 199;
+constexpr uint16_t kOpVariable = 59;
+constexpr uint16_t kOpFunction = 54;
+constexpr uint16_t kOpLabel = 248;
+constexpr uint16_t kOpReturn = 253;
+constexpr uint16_t kOpFunctionEnd = 56;
+// GLSL.std.450 extended instructions (GLSL.std.450.h).
+constexpr uint32_t kGlslExp2 = 29;
+constexpr uint32_t kGlslLog2 = 30;
+constexpr uint32_t kGlslFma = 50;
+constexpr uint32_t kGlslPackHalf2x16 = 58;
+// Storage classes / decorations / models / modes.
+constexpr uint32_t kStorageInput = 1;
+constexpr uint32_t kStorageOutput = 3;
+constexpr uint32_t kStorageUniformConstant = 0;
+constexpr uint32_t kStorageFunction = 7;
+constexpr uint32_t kDecBuiltIn = 11;
+constexpr uint32_t kDecLocation = 30;
+constexpr uint32_t kDecDescriptorSet = 34;
+constexpr uint32_t kDecBinding = 33;
+constexpr uint32_t kModelVertex = 0;
+constexpr uint32_t kModelFragment = 4;
+constexpr uint32_t kModeOriginUpperLeft = 7;
+constexpr uint32_t kBuiltInPosition = 0;
+constexpr uint32_t kBuiltInVertexIndex = 42;
+
+// The shared translator state. Usage: allocate the globals with the
+// Reg* calls, then BeginPrelude() -> EmitGlobals() -> BeginFunction()
+// -> the per-instruction emission -> Finish().
+struct GcnSpirvCtx {
+    SpirvWriter w;
+    // The execution model the entry point declares.
+    uint32_t model = kModelFragment;
+    bool hasTexBuf = false;
+    // Preallocated ids.
+    uint32_t entry = 0;
+    uint32_t glsl = 0;
+    uint32_t tF32 = 0, tU32 = 0, tBool = 0, tV2 = 0, tV4 = 0;
+    uint32_t tImage2D = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    uint32_t undefF32 = 0;
+    // Registered globals (id + their interface metadata). The kind
+    // tag is separate from the location/set/binding parameters.
+    struct Global {
+        uint32_t id;
+        uint32_t kind;
+        uint32_t a;  // location / set / unused
+        uint32_t b;  // binding / unused
+    };
+    enum Kind : uint32_t {
+        kOutV4 = 0,
+        kInV4,
+        kImage,
+        kSampler,
+        kTexBuf,
+        kVcc,
+        kVertIdx,
+    };
+    std::vector<Global> globals;
+    uint32_t vVars[32] = {};
+    uint32_t vccVar = 0;
+
+    // --- allocation phase ---
+    uint32_t RegOutV4(uint32_t location);
+    uint32_t RegInV4(uint32_t location);
+    uint32_t RegImage(uint32_t set, uint32_t binding);
+    uint32_t RegSampler(uint32_t set, uint32_t binding);
+    uint32_t RegTexBuf(uint32_t set, uint32_t binding);
+    uint32_t RegVcc();
+    uint32_t RegVertexIndex();
+
+    // --- emission phases ---
+    void BeginPrelude();  // capability/ext import/types/memory model/
+                          // entry point/execution mode
+    void EmitGlobals();   // names + decorations + variables
+    void BeginFunction();
+    void Finish(std::vector<uint32_t>* out);
+
+    // --- value machinery ---
+    uint32_t VLoad(uint32_t idx);
+    void VStore(uint32_t idx, uint32_t val);
+    uint32_t UndefF32();
+    uint32_t Load(uint32_t var, uint32_t type);
+    uint32_t SrcF32(const GcnInst& inst, uint32_t k, bool* ok);
+    uint32_t SrcU32(const GcnInst& inst, uint32_t k, bool* ok);
+    uint32_t ExtInst1(uint32_t type, uint32_t instr, uint32_t a);
+    uint32_t ExtInst3(uint32_t type, uint32_t instr, uint32_t a, uint32_t b,
+                      uint32_t c);
+    // The shared value-op emission (VOP1/VOP2/VOPC after any VOP3
+    // canonicalization the stage applies). Returns false when the
+    // (encoding, opcode) is outside the supported subset.
+    bool EmitValueOp(const GcnInst& inst, uint32_t enc, uint32_t op);
+};
+
+}  // namespace fl::shaders

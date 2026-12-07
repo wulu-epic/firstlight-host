@@ -1,5 +1,5 @@
-// G4: the gcn-to-SPIR-V translator for the movie pair's PS surface.
-// See gcn_spirv.cpp for the provenance and scope notes.
+// G4: the gcn-to-SPIR-V translators for the movie pair (the PS and
+// VS stages). See the per-stage files for the scope notes.
 #pragma once
 
 #include <cstdint>
@@ -18,10 +18,20 @@ struct GcnSpirvIntr {
     uint32_t outputLocation = 0;  // MRT0
 };
 
-// Translate a straight-line decoded PS walk into a SPIR-V module.
+// The movie-quad VS translation interface.
+struct VsSpirvIntr {
+    uint32_t texBufSet = 0;       // the tbuffer (uniform texel buffer)
+    uint32_t texBufBinding = 0;
+    uint32_t param0Location = 0;  // the EXP target-32 varying
+};
+
+// Translate a straight-line decoded stage walk into a SPIR-V module.
 // Returns false on an instruction outside the supported subset.
 bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
+                        std::vector<uint32_t>* out);
+bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
+                        const VsSpirvIntr& iface,
                         std::vector<uint32_t>* out);
 
 }  // namespace fl::shaders

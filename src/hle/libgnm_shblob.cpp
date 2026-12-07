@@ -97,12 +97,15 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
         isa[isaCount++] = inst;
         d += inst.lengthDwords;
     }
-    // The SPIR-V translation (the PS subset first; the VS follows).
-    if (isPs && isaCount > 0 && isaCount < 64) {
+    // The SPIR-V translation (both stages; the movie pair's subset).
+    if (isaCount > 0 && isaCount < 64) {
         std::vector<uint32_t> module;
-        if (fl::shaders::TranslatePsToSpirv(isa, isaCount,
-                                            fl::shaders::GcnSpirvIntr{},
-                                            &module)) {
+        const bool translated =
+            isPs ? fl::shaders::TranslatePsToSpirv(
+                       isa, isaCount, fl::shaders::GcnSpirvIntr{}, &module)
+                 : fl::shaders::TranslateVsToSpirv(
+                       isa, isaCount, fl::shaders::VsSpirvIntr{}, &module);
+        if (translated) {
             // Structural self-check: every op's word count covers it.
             size_t i = 5;
             while (i < module.size()) {
@@ -110,11 +113,11 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
                 if (wc == 0 || i + wc > module.size()) break;
                 i += wc;
             }
-            FL_LOG("[g4-spirv] PS @%x words=%zu walkOk=%d", addr,
+            FL_LOG("[g4-spirv] %s @%x words=%zu walkOk=%d", stage, addr,
                    module.size(), i == module.size() ? 1 : 0);
         } else {
-            FL_LOG("[g4-spirv] PS @%x TRANSLATE FAILED (unsupported "
-                   "opcode)", addr);
+            FL_LOG("[g4-spirv] %s @%x TRANSLATE FAILED (outside the "
+                   "movie subset)", stage, addr);
         }
     }
 }
