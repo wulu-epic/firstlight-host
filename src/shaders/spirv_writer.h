@@ -1,0 +1,109 @@
+// G4: a minimal SPIR-V word-stream writer for the movie shader pair's
+// translation. See spirv_writer.cpp for the provenance notes.
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace fl::shaders {
+
+class SpirvWriter {
+public:
+    SpirvWriter();
+
+    // A fresh result id (ids grow from 1; the bound = the last issued).
+    uint32_t Id();
+
+    // Raw instruction append (the word count is derived).
+    void Op(uint16_t opcode, const uint32_t* operands, uint32_t count);
+
+    // Preamble.
+    void OpCapability(uint32_t cap);
+    void OpMemoryModel(uint32_t addressing, uint32_t model);
+    void OpEntryPoint(uint32_t model, uint32_t fn, const char* name);
+    void OpExecutionMode(uint32_t fn, uint32_t mode);
+    void OpName(uint32_t target, const char* name);
+    void OpDecorate(uint32_t target, uint32_t deco);
+    void OpDecorateLit(uint32_t target, uint32_t deco, uint32_t lit);
+    uint32_t ExtInstImport(const char* set);
+
+    // Types (memoized).
+    uint32_t TypeVoid();
+    uint32_t TypeFloat(uint32_t width);
+    uint32_t TypeInt(uint32_t width, uint32_t signedness);
+    uint32_t TypeBool();
+    uint32_t TypeVector(uint32_t compType, uint32_t count);
+    uint32_t TypeImage(uint32_t sampledType, uint32_t dim, uint32_t depth,
+                       uint32_t arrayed, uint32_t ms, uint32_t sampled,
+                       uint32_t format);
+    uint32_t TypeSampledImage(uint32_t imageType);
+    uint32_t TypePointer(uint32_t storage, uint32_t pointee);
+    uint32_t TypeFunction(uint32_t ret, const uint32_t* params,
+                          uint32_t count);
+
+    // Constants (memoized by value bits).
+    uint32_t ConstU32(uint32_t type, uint32_t value);
+    uint32_t ConstF32(uint32_t type, float value);
+
+    // Value instructions: result type + fresh id + operands.
+    uint32_t EmitOp(uint32_t resultType, uint16_t opcode,
+                    const uint32_t* operands, uint32_t count);
+    // Result-id-only instructions (OpLabel).
+    uint32_t EmitLabel();
+    // No-result instructions (OpReturn, OpFunctionEnd).
+    void EmitVoidOp(uint16_t opcode, const uint32_t* operands,
+                    uint32_t count);
+
+    // The module word stream (header + ops; the bound backpatched).
+    std::vector<uint32_t> Take();
+
+private:
+    struct VecKey {
+        uint32_t comp;
+        uint32_t count;
+        uint32_t id;
+    };
+    struct ImgKey {
+        uint32_t sampledType;
+        uint32_t dim;
+        uint32_t depth;
+        uint32_t arrayed;
+        uint32_t ms;
+        uint32_t sampled;
+        uint32_t format;
+        uint32_t id;
+    };
+    struct PairKey {
+        uint32_t a;
+        uint32_t b;
+        uint32_t id;
+    };
+    struct FnKey {
+        uint32_t ret;
+        std::vector<uint32_t> params;
+        uint32_t id;
+    };
+    struct ConstKey {
+        uint32_t type;
+        uint32_t value[2];
+        uint32_t id;
+    };
+
+    void PushString(const char* s);
+
+    std::vector<uint32_t> words_;
+    uint32_t bound_ = 0;
+    uint32_t voidId_ = 0;
+    uint32_t f32Id_ = 0;
+    uint32_t i32Id_ = 0;
+    uint32_t u32Id_ = 0;
+    uint32_t boolId_ = 0;
+    std::vector<VecKey> vecMemo_;
+    std::vector<ImgKey> imgMemo_;
+    std::vector<PairKey> sampImgMemo_;
+    std::vector<PairKey> ptrMemo_;
+    std::vector<FnKey> fnMemo_;
+    std::vector<ConstKey> constMemo_;
+};
+
+}  // namespace fl::shaders

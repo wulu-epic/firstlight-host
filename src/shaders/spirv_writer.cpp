@@ -1,0 +1,282 @@
+// G4: a minimal SPIR-V word-stream writer for the movie shader pair's
+// translation. Emits the module header (magic 0x07230203, version
+// 1.0, the generator id, the id bound backpatched at Take, schema 0)
+// and packs every instruction as (wordcount << 16) | opcode. The
+// opcode/decoration/builtin numbers below are pinned against the
+// SPIRV-Headers spirv.py and GLSL.std.450.h grammars (fetched
+// 2026-12), not from memory. Types and constants are memoized so the
+// translator can call the lookups freely. No game data.
+
+#include "shaders/spirv_writer.h"
+
+#include <cstring>
+
+namespace fl::shaders {
+
+namespace {
+constexpr uint32_t kMagic = 0x07230203u;
+constexpr uint16_t kVersion = 0x0100u;  // SPIR-V 1.0
+constexpr uint32_t kGenerator = 0u;     // firstlight-host
+}  // namespace
+
+SpirvWriter::SpirvWriter() {
+    // Reserve the header words; Take() overwrites them.
+    words_.push_back(kMagic);
+    words_.push_back(kVersion);
+    words_.push_back(kGenerator);
+    words_.push_back(0);  // bound placeholder
+    words_.push_back(0);  // schema
+}
+
+uint32_t SpirvWriter::Id() { return ++bound_; }
+
+void SpirvWriter::Op(uint16_t opcode, const uint32_t* operands,
+                     uint32_t count) {
+    words_.push_back((static_cast<uint32_t>(count + 1) << 16) | opcode);
+    words_.insert(words_.end(), operands, operands + count);
+}
+
+void SpirvWriter::OpCapability(uint32_t cap) { Op(17, &cap, 1); }
+
+void SpirvWriter::OpMemoryModel(uint32_t addressing, uint32_t model) {
+    const uint32_t ops[2] = {addressing, model};
+    Op(14, ops, 2);
+}
+
+void SpirvWriter::OpEntryPoint(uint32_t model, uint32_t fn,
+                               const char* name) {
+    const size_t before = words_.size();
+    words_.push_back(0);  // count-word placeholder
+    words_.push_back(model);
+    words_.push_back(fn);
+    PushString(name);
+    words_.push_back(0);  // the interface id list (empty)
+    const uint32_t count = static_cast<uint32_t>(words_.size() - before);
+    words_[before] = (count << 16) | 15u;
+}
+
+void SpirvWriter::OpExecutionMode(uint32_t fn, uint32_t mode) {
+    const uint32_t ops[2] = {fn, mode};
+    Op(16, ops, 2);
+}
+
+void SpirvWriter::OpName(uint32_t target, const char* name) {
+    const size_t before = words_.size();
+    words_.push_back(0);  // count-word placeholder
+    words_.push_back(target);
+    PushString(name);
+    const uint32_t count = static_cast<uint32_t>(words_.size() - before);
+    words_[before] = (count << 16) | 5u;
+}
+
+void SpirvWriter::OpDecorate(uint32_t target, uint32_t deco) {
+    const uint32_t ops[2] = {target, deco};
+    Op(71, ops, 2);
+}
+
+void SpirvWriter::OpDecorateLit(uint32_t target, uint32_t deco,
+                                uint32_t lit) {
+    const uint32_t ops[3] = {target, deco, lit};
+    Op(71, ops, 3);
+}
+
+uint32_t SpirvWriter::ExtInstImport(const char* set) {
+    const uint32_t id = Id();
+    const size_t before = words_.size();
+    words_.push_back(0);  // count-word placeholder
+    words_.push_back(id);
+    PushString(set);
+    const uint32_t count = static_cast<uint32_t>(words_.size() - before);
+    words_[before] = (count << 16) | 11u;
+    return id;
+}
+
+uint32_t SpirvWriter::TypeVoid() {
+    if (voidId_ == 0) {
+        voidId_ = Id();
+        Op(19, &voidId_, 1);
+    }
+    return voidId_;
+}
+
+uint32_t SpirvWriter::TypeFloat(uint32_t width) {
+    if (width == 32 && f32Id_ != 0) return f32Id_;
+    const uint32_t id = Id();
+    const uint32_t ops[2] = {id, width};
+    Op(22, ops, 2);
+    if (width == 32) f32Id_ = id;
+    return id;
+}
+
+uint32_t SpirvWriter::TypeInt(uint32_t width, uint32_t signedness) {
+    if (width == 32) {
+        if (signedness && i32Id_ != 0) return i32Id_;
+        if (!signedness && u32Id_ != 0) return u32Id_;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, width, signedness};
+    Op(21, ops, 3);
+    if (width == 32) {
+        if (signedness) {
+            i32Id_ = id;
+        } else {
+            u32Id_ = id;
+        }
+    }
+    return id;
+}
+
+uint32_t SpirvWriter::TypeBool() {
+    if (boolId_ == 0) {
+        boolId_ = Id();
+        Op(20, &boolId_, 1);
+    }
+    return boolId_;
+}
+
+uint32_t SpirvWriter::TypeVector(uint32_t compType, uint32_t count) {
+    for (const VecKey& k : vecMemo_) {
+        if (k.comp == compType && k.count == count) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, compType, count};
+    Op(23, ops, 3);
+    vecMemo_.push_back({compType, count, id});
+    return id;
+}
+
+uint32_t SpirvWriter::TypeImage(uint32_t sampledType, uint32_t dim,
+                                uint32_t depth, uint32_t arrayed,
+                                uint32_t ms, uint32_t sampled,
+                                uint32_t format) {
+    for (const ImgKey& k : imgMemo_) {
+        if (k.sampledType == sampledType && k.dim == dim &&
+            k.depth == depth && k.arrayed == arrayed && k.ms == ms &&
+            k.sampled == sampled && k.format == format) {
+            return k.id;
+        }
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[8] = {id,     sampledType, dim, depth,
+                             arrayed, ms,          sampled, format};
+    Op(25, ops, 8);
+    imgMemo_.push_back({sampledType, dim,  depth, arrayed,
+                        ms,          sampled, format, id});
+    return id;
+}
+
+uint32_t SpirvWriter::TypeSampledImage(uint32_t imageType) {
+    for (const PairKey& k : sampImgMemo_) {
+        if (k.a == imageType) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[2] = {id, imageType};
+    Op(27, ops, 2);
+    sampImgMemo_.push_back({imageType, id});
+    return id;
+}
+
+uint32_t SpirvWriter::TypePointer(uint32_t storage, uint32_t pointee) {
+    for (const PairKey& k : ptrMemo_) {
+        if (k.a == storage && k.b == pointee) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, storage, pointee};
+    Op(32, ops, 3);
+    ptrMemo_.push_back({storage, pointee, id});
+    return id;
+}
+
+uint32_t SpirvWriter::TypeFunction(uint32_t ret, const uint32_t* params,
+                                   uint32_t count) {
+    for (const FnKey& k : fnMemo_) {
+        if (k.ret == ret && k.params == std::vector<uint32_t>(
+                                                 params, params + count)) {
+            return k.id;
+        }
+    }
+    const uint32_t id = Id();
+    const size_t before = words_.size();
+    words_.push_back(0);  // count-word placeholder
+    words_.push_back(id);
+    words_.push_back(ret);
+    words_.insert(words_.end(), params, params + count);
+    const uint32_t countW = static_cast<uint32_t>(words_.size() - before);
+    words_[before] = (countW << 16) | 33u;
+    fnMemo_.push_back({ret, std::vector<uint32_t>(params, params + count),
+                       id});
+    return id;
+}
+
+uint32_t SpirvWriter::ConstU32(uint32_t type, uint32_t value) {
+    for (const ConstKey& k : constMemo_) {
+        if (k.type == type && k.value[0] == value) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, type, value};
+    Op(43, ops, 3);
+    constMemo_.push_back({type, {value, 0}, id});
+    return id;
+}
+
+uint32_t SpirvWriter::ConstF32(uint32_t type, float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, 4);
+    for (const ConstKey& k : constMemo_) {
+        if (k.type == type && k.value[0] == bits) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, type, bits};
+    Op(43, ops, 3);
+    constMemo_.push_back({type, {bits, 0}, id});
+    return id;
+}
+
+uint32_t SpirvWriter::EmitOp(uint32_t resultType, uint16_t opcode,
+                             const uint32_t* operands, uint32_t count) {
+    // count-word + result type + result id + operands.
+    const uint32_t id = Id();
+    const uint32_t ops[2] = {resultType, id};
+    Op(opcode, ops, 2);
+    words_.insert(words_.end(), operands, operands + count);
+    words_[words_.size() - count - 3] =
+        (static_cast<uint32_t>(count + 3) << 16) | opcode;
+    return id;
+}
+
+// Result-id-only instructions (OpLabel).
+uint32_t SpirvWriter::EmitLabel() {
+    const uint32_t id = Id();
+    const uint32_t ops[1] = {id};
+    Op(248, ops, 1);
+    return id;
+}
+
+// No-result instructions (OpReturn, OpFunctionEnd, OpMemoryModel).
+void SpirvWriter::EmitVoidOp(uint16_t opcode, const uint32_t* operands,
+                             uint32_t count) {
+    Op(opcode, operands, count);
+}
+
+std::vector<uint32_t> SpirvWriter::Take() {
+    words_[3] = bound_;
+    return std::move(words_);
+}
+
+void SpirvWriter::PushString(const char* s) {
+    const size_t len = std::strlen(s);
+    uint32_t word = 0;
+    for (size_t i = 0; i <= len; ++i) {
+        const uint32_t c = i < len ? static_cast<unsigned char>(s[i]) : 0;
+        word |= c << (8 * (i % 4));
+        if ((i + 1) % 4 == 0) {
+            words_.push_back(word);
+            word = 0;
+        }
+    }
+    if ((len + 1) % 4 != 0) {
+        words_.push_back(word);
+    }
+}
+
+}  // namespace fl::shaders
