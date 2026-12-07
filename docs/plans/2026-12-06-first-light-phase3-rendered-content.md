@@ -176,3 +176,13 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   variables; SGPR reads = OpUndef until the binding slice). LIVE:
   the real movie PS translates to 709 words with a clean structural
   walk. Next: vkCreateShaderModule validation + the VS translation.
+- **2026-12-06 (G4 slice 6):** the movie-VS translator landed
+  (gcn_spirv split into gcn_spirv_ctx/ps/vs honoring the line
+  ceiling; TDD, 2 tests, suite 452 clang): the MTBUF pair =
+  OpImageFetch on a uniform texel buffer (SampledBuffer cap), the
+  v_sad_u32 const-zero shape = OpIAdd (CLRX: dst = src2 +
+  abs(src0 - src1)), EXP 12 = the Position builtin, EXP 32 = the
+  param-space varying. LIVE: BOTH movie stages translate (VS 319
+  words / PS 732 words, structural walks clean). Remaining: the
+  driver-level module validation, the SGPR bindings, the pipeline
+  cache.
