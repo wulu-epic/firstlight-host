@@ -77,7 +77,7 @@ uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
         if (!inst.hasLiteral) return 0;
         float f = 0.0f;
         const uint32_t bits = inst.literalDword;
-        __builtin_memcpy(&f, &bits, 4);
+        std::memcpy(&f, &bits, 4);
         *ok = true;
         return w.ConstF32(tF32, f);
     }
@@ -158,7 +158,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             if (!ok) return false;
             float kf = 0.0f;
             const uint32_t bits = inst.literalDword;
-            __builtin_memcpy(&kf, &bits, 4);
+            std::memcpy(&kf, &bits, 4);
             const uint32_t k = w.ConstF32(tF32, kf);
             VStore(inst.dst[0].code, ExtInst3(tF32, kGlslFma, a, b, k));
             return true;
