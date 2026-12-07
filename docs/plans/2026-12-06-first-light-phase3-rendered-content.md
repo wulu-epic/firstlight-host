@@ -161,5 +161,10 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   packing, memoized types/constants, string-word emitters. All
   SPIR-V numbers pinned against the SPIRV-Headers spirv.py +
   GLSL.std.450.h grammars (fetched; the memory-based numbers were
-  wrong in several places and the fetch corrected them). The movie
-  pair's gcn-to-SPIR-V translator is next.
+  wrong in several places and the fetch corrected them).
+- **2026-12-06 (G4 slice 4.5):** decoder field-forcing fix (TDD,
+  5 tests, suite 444 clang): vector dsts/src1s were misread as
+  SGPRs; VOPC's dst = vcc now recorded; MIMG's result register =
+  dst[0]; VGPR codes normalized (shadPS4 convention). The movie
+  PS's flow reads coherently now (the two-range transfer curve).
+  The gcn-to-SPIR-V translator is next.
