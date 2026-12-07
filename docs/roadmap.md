@@ -107,10 +107,15 @@ cached translations) and the renderer gates its in-process pipeline
 compile behind a disposable canary child (flboot --g5canary), which
 now passes repeatedly (L162; the -13 blocker was the probe's own
 header-stripping fixture, L161 - the host was never broken). The
-REMAINING gap (investigation 8, E85-E91): the LIVE process still
-faults 0xc0000005 inside nvoglv64 during its own in-process create
-while the clean variants pass; the FS-base tear + the injected
-graphics-hook ecosystem are the suspects under test.
+REMAINING gap (investigation 8, E85-E102): the LIVE draw worker
+runs with FS base 0 from its FIRST recording step (measured per-
+step, E102) and the driver faults on its own mem-mapped arena
+(E100); recording itself, the injected OBS/Steam/EOS hook layers,
+the wrfsbase bystander, and the crash filter's VEH are all
+exonerated as triggers (E93/E95/E96/E99/E101) - the fault site is
+RenderPlanOnGpu's recording calls (E97, Tier-A pin). Next: the
+worker-birth discriminator (Init() runs on a guest-context thread;
+tls_template.cpp:29 leaves spawned threads on the GUEST TCB).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
