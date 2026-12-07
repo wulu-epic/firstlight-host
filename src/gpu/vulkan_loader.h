@@ -77,7 +77,36 @@ namespace fl::gpu {
   X(vkCmdCopyBufferToImage)       \
   X(vkCmdClearColorImage)         \
   X(vkCreateShaderModule)         \
-  X(vkDestroyShaderModule)
+  X(vkDestroyShaderModule)        \
+  X(vkCreateRenderPass)           \
+  X(vkDestroyRenderPass)          \
+  X(vkCreateFramebuffer)          \
+  X(vkDestroyFramebuffer)         \
+  X(vkCmdBeginRenderPass)         \
+  X(vkCmdEndRenderPass)           \
+  X(vkCreateBufferView)           \
+  X(vkDestroyBufferView)          \
+  X(vkCreateDescriptorSetLayout)  \
+  X(vkDestroyDescriptorSetLayout) \
+  X(vkCreateDescriptorPool)       \
+  X(vkDestroyDescriptorPool)      \
+  X(vkAllocateDescriptorSets)     \
+  X(vkUpdateDescriptorSets)       \
+  X(vkCreatePipelineLayout)       \
+  X(vkDestroyPipelineLayout)      \
+  X(vkCreateGraphicsPipelines)    \
+  X(vkDestroyPipeline)            \
+  X(vkCmdBindPipeline)            \
+  X(vkCmdBindDescriptorSets)      \
+  X(vkCmdSetViewport)             \
+  X(vkCmdSetScissor)              \
+  X(vkCmdPushConstants)           \
+  X(vkCmdDraw)                    \
+  X(vkCmdCopyBuffer)              \
+  X(vkCmdCopyImageToBuffer)       \
+  X(vkCreateSampler)              \
+  X(vkDestroySampler)             \
+  X(vkFreeDescriptorSets)
 
 #define FL_VK_SWAPCHAIN_FNS(X)    \
   X(vkCreateSwapchainKHR)         \

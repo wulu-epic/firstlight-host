@@ -125,6 +125,10 @@ add_library(fl_host STATIC
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
   src/gpu/draw_executor.cpp
+  src/gpu/vulkan_draw.cpp
+  src/gpu/vulkan_draw_init.cpp
+  src/gpu/vulkan_draw_res.cpp
+  src/gpu/vulkan_draw_pipe.cpp
   src/gpu/vulkan_loader.cpp
   src/gpu/vulkan_swapchain.cpp
   src/gpu/vulkan_swapchain_teardown.cpp

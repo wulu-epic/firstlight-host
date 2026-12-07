@@ -139,6 +139,42 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     }
 }
 
+// G5: translate the program at a live guest address - the same decode
+// the dump performs (the OrbShdr tail bounds the code, the operand-
+// level walk to s_endpgm), without the logging. Returns false outside
+// the movie subset. The renderer's pipeline builder consumes this.
+bool TranslateProgram(uint64_t addr, bool isPs,
+                      std::vector<uint32_t>* out) {
+    if (out == nullptr || !fl::hle::ReadableRange(addr, 8192)) {
+        return false;
+    }
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(addr);
+    int tailAt = -1;
+    for (int q = 4; q + 1 < 2048; ++q) {
+        if (w[q] == 0x5362724fu && w[q + 1] == 0x07726468u) {
+            tailAt = q;
+            break;
+        }
+    }
+    if (tailAt < 0) return false;
+    const uint32_t endpgmAt =
+        fl::shaders::WalkInstructionsToEndpgm(w, tailAt);
+    fl::shaders::GcnInst isa[64];
+    uint32_t isaCount = 0;
+    for (uint32_t d = 0; d < endpgmAt && isaCount < 64;) {
+        const fl::shaders::GcnInst inst =
+            fl::shaders::DecodeInstruction(w + d, tailAt - d);
+        if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
+            inst.opcode == 1) {
+            break;
+        }
+        isa[isaCount++] = inst;
+        d += inst.lengthDwords;
+    }
+    if (isaCount == 0 || isaCount >= 64) return false;
+    return fl::shaders::TranslateCached(isa, isaCount, isPs, out);
+}
+
 bool DecodeVsStageRegs(const uint32_t* words, VsStageRegs* out) {
     if (words == nullptr || out == nullptr) return false;
     out->pgm_lo = words[0];

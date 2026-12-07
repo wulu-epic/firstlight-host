@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <vector>
 
 namespace fl::hle {
 
@@ -10,6 +11,12 @@ namespace fl::hle {
 // (they encode the resource allocation the ISA decode needs).
 void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
                        uint32_t rsrc2);
+
+// G5: translate the program at a live guest address (the same decode
+// the dump performs, without the logging). Returns false outside the
+// movie subset.
+bool TranslateProgram(uint64_t addr, bool isPs,
+                      std::vector<uint32_t>* out);
 
 // GnmVsStageRegisters (the register-state blob the game hands to
 // sceGnmSetVsShader / UpdateVsShader). 7 dwords, little-endian.

@@ -1,0 +1,230 @@
+#include "gpu/vulkan_draw.h"
+
+#include "../base/log.h"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace fl::gpu {
+
+bool VulkanDrawRenderer::Init() {
+  if (!rt_.Load()) {
+    FL_LOG("[g5-draw] runtime not loadable");
+    return false;
+  }
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.apiVersion = VK_API_VERSION_1_1;
+  VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ci.pApplicationInfo = &app;
+  if (rt_.vkCreateInstance(&ci, nullptr, &instance_) != VK_SUCCESS ||
+      !rt_.InitInstanceLevel(instance_)) {
+    FL_LOG("[g5-draw] instance init failed");
+    Shutdown();
+    return false;
+  }
+  uint32_t n = 0;
+  if (rt_.vkEnumeratePhysicalDevices(instance_, &n, nullptr) != VK_SUCCESS ||
+      n == 0) {
+    FL_LOG("[g5-draw] no physical devices");
+    Shutdown();
+    return false;
+  }
+  static VkPhysicalDevice devs[8];
+  n = n < 8 ? n : 8;
+  rt_.vkEnumeratePhysicalDevices(instance_, &n, devs);
+  phys_ = devs[0];  // the first device: the renderer needs no surface
+  VkPhysicalDeviceProperties props{};
+  rt_.vkGetPhysicalDeviceProperties(phys_, &props);
+  std::snprintf(deviceName_, sizeof(deviceName_), "%s", props.deviceName);
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  q.queueFamilyIndex = 0;
+  q.queueCount = 1;
+  q.pQueuePriorities = &prio;
+  VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.queueCreateInfoCount = 1;
+  dci.pQueueCreateInfos = &q;
+  if (rt_.vkCreateDevice(phys_, &dci, nullptr, &device_) != VK_SUCCESS ||
+      !rt_.InitDeviceLevel(device_)) {
+    FL_LOG("[g5-draw] device init failed");
+    Shutdown();
+    return false;
+  }
+  rt_.vkGetDeviceQueue(device_, 0, 0, &queue_);
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pci.queueFamilyIndex = 0;
+  if (rt_.vkCreateCommandPool(device_, &pci, nullptr, &pool_) !=
+      VK_SUCCESS) {
+    FL_LOG("[g5-draw] command pool failed");
+    Shutdown();
+    return false;
+  }
+  VkCommandBufferAllocateInfo ai{
+      VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = pool_;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  if (rt_.vkAllocateCommandBuffers(device_, &ai, &cmd_) != VK_SUCCESS) {
+    FL_LOG("[g5-draw] command buffer failed");
+    Shutdown();
+    return false;
+  }
+  // The stage-independent pipeline scaffolding.
+  VkDescriptorSetLayoutBinding binds[3] = {};
+  binds[0].binding = 0;  // the PS sampled image
+  binds[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  binds[0].descriptorCount = 1;
+  binds[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  binds[1].binding = 1;  // the PS sampler
+  binds[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+  binds[1].descriptorCount = 1;
+  binds[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  binds[2].binding = 2;  // the VS uniform texel buffer
+  binds[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  binds[2].descriptorCount = 1;
+  binds[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+  VkDescriptorSetLayoutCreateInfo dli{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  dli.bindingCount = 3;
+  dli.pBindings = binds;
+  if (rt_.vkCreateDescriptorSetLayout(device_, &dli, nullptr, &dsl_) !=
+      VK_SUCCESS) {
+    FL_LOG("[g5-draw] set layout failed");
+    Shutdown();
+    return false;
+  }
+  VkPushConstantRange pc{};
+  pc.stageFlags =
+      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+  pc.offset = 0;
+  pc.size = 16 * sizeof(float);
+  VkPipelineLayoutCreateInfo pli{
+      VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pli.setLayoutCount = 1;
+  pli.pSetLayouts = &dsl_;
+  pli.pushConstantRangeCount = 1;
+  pli.pPushConstantRanges = &pc;
+  if (rt_.vkCreatePipelineLayout(device_, &pli, nullptr, &playout_) !=
+      VK_SUCCESS) {
+    FL_LOG("[g5-draw] pipeline layout failed");
+    Shutdown();
+    return false;
+  }
+  VkAttachmentDescription att{};
+  att.format = VK_FORMAT_B8G8R8A8_UNORM;
+  att.samples = VK_SAMPLE_COUNT_1_BIT;
+  att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription sub{};
+  sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  sub.colorAttachmentCount = 1;
+  sub.pColorAttachments = &ref;
+  VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+  rpi.attachmentCount = 1;
+  rpi.pAttachments = &att;
+  rpi.subpassCount = 1;
+  rpi.pSubpasses = &sub;
+  if (rt_.vkCreateRenderPass(device_, &rpi, nullptr, &pass_) != VK_SUCCESS) {
+    FL_LOG("[g5-draw] render pass failed");
+    Shutdown();
+    return false;
+  }
+  VkSamplerCreateInfo ski{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  ski.magFilter = VK_FILTER_LINEAR;
+  ski.minFilter = VK_FILTER_LINEAR;
+  if (rt_.vkCreateSampler(device_, &ski, nullptr, &sampler_) != VK_SUCCESS) {
+    FL_LOG("[g5-draw] sampler failed");
+    Shutdown();
+    return false;
+  }
+  VkDescriptorPoolSize sizes[3] = {};
+  sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  sizes[0].descriptorCount = 1;
+  sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLER;
+  sizes[1].descriptorCount = 1;
+  sizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  sizes[2].descriptorCount = 1;
+  VkDescriptorPoolCreateInfo dpi{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  dpi.poolSizeCount = 3;
+  dpi.pPoolSizes = sizes;
+  dpi.maxSets = 1;
+  if (rt_.vkCreateDescriptorPool(device_, &dpi, nullptr, &dpool_) !=
+      VK_SUCCESS) {
+    FL_LOG("[g5-draw] descriptor pool failed");
+    Shutdown();
+    return false;
+  }
+  VkDescriptorSetAllocateInfo dai{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dai.descriptorPool = dpool_;
+  dai.descriptorSetCount = 1;
+  dai.pSetLayouts = &dsl_;
+  if (rt_.vkAllocateDescriptorSets(device_, &dai, &dset_) != VK_SUCCESS) {
+    FL_LOG("[g5-draw] descriptor set failed");
+    Shutdown();
+    return false;
+  }
+  FL_LOG("[g5-draw] ALIVE device=%s", deviceName_);
+  return true;
+}
+
+void VulkanDrawRenderer::Shutdown() {
+  if (device_ == VK_NULL_HANDLE) return;
+  rt_.vkDeviceWaitIdle(device_);
+  if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
+  if (playout_ != VK_NULL_HANDLE)
+    rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);
+  if (dset_ != VK_NULL_HANDLE && dpool_ != VK_NULL_HANDLE)
+    rt_.vkFreeDescriptorSets(device_, dpool_, 1, &dset_);
+  if (dpool_ != VK_NULL_HANDLE)
+    rt_.vkDestroyDescriptorPool(device_, dpool_, nullptr);
+  if (dsl_ != VK_NULL_HANDLE)
+    rt_.vkDestroyDescriptorSetLayout(device_, dsl_, nullptr);
+  if (fb_ != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, fb_, nullptr);
+  if (pass_ != VK_NULL_HANDLE)
+    rt_.vkDestroyRenderPass(device_, pass_, nullptr);
+  if (vbufView_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
+  if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
+  if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
+  if (vsMod_ != VK_NULL_HANDLE)
+    rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
+  if (psMod_ != VK_NULL_HANDLE)
+    rt_.vkDestroyShaderModule(device_, psMod_, nullptr);
+  if (sampler_ != VK_NULL_HANDLE)
+    rt_.vkDestroySampler(device_, sampler_, nullptr);
+  if (frameView_ != VK_NULL_HANDLE)
+    rt_.vkDestroyImageView(device_, frameView_, nullptr);
+  if (frameImage_ != VK_NULL_HANDLE)
+    rt_.vkDestroyImage(device_, frameImage_, nullptr);
+  if (frameMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, frameMem_, nullptr);
+  if (stageBuf_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBuffer(device_, stageBuf_, nullptr);
+  if (stageMem_ != VK_NULL_HANDLE) {
+    if (stageMap_ != nullptr) rt_.vkUnmapMemory(device_, stageMem_);
+    rt_.vkFreeMemory(device_, stageMem_, nullptr);
+  }
+  if (colorImage_ != VK_NULL_HANDLE)
+    rt_.vkDestroyImage(device_, colorImage_, nullptr);
+  if (colorMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, colorMem_, nullptr);
+  if (readBuf_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBuffer(device_, readBuf_, nullptr);
+  if (readMem_ != VK_NULL_HANDLE) {
+    if (readMap_ != nullptr) rt_.vkUnmapMemory(device_, readMem_);
+    rt_.vkFreeMemory(device_, readMem_, nullptr);
+  }
+  if (pool_ != VK_NULL_HANDLE) rt_.vkDestroyCommandPool(device_, pool_, nullptr);
+  if (device_ != VK_NULL_HANDLE) rt_.vkDestroyDevice(device_, nullptr);
+  if (instance_ != VK_NULL_HANDLE) rt_.vkDestroyInstance(instance_, nullptr);
+  device_ = VK_NULL_HANDLE;
+}
+
+}  // namespace fl::gpu
