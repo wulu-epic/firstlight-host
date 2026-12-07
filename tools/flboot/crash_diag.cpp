@@ -241,10 +241,43 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         if (ripReadable) {
             std::fprintf(stderr, "flboot: code@rip:");
             const auto* code = reinterpret_cast<const unsigned char*>(c->Rip);
-            for (int i = -8; i < 8; ++i) std::fprintf(stderr, " %02x", code[i]);
+            for (int i = -32; i < 16; ++i) std::fprintf(stderr, " %02x", code[i]);
             std::fprintf(stderr, "\n");
         }
         }
+    }
+    // E104 probe (revert with investigation 8): hexdump the driver's
+    // host-heap object at rdi/rcx to locate the field holding the baked
+    // 0x0000000F00000000-class value, and probe-read at rax.
+    {
+        auto safeDump = [&](const char* tag, unsigned long long p, unsigned n) {
+            if (p < 0x10000 || (p & 0xFFFF000000000000ull) != 0) return;
+            MEMORY_BASIC_INFORMATION m{};
+            if (VirtualQuery(reinterpret_cast<const void*>(p), &m, sizeof m)) {
+                std::fprintf(stderr,
+                             "flboot: dump %s @%016llx [state=%lx type=%lx "
+                             "prot=%lx regionbase=%016llx]",
+                             tag, p, m.State, m.Type, m.Protect,
+                             (unsigned long long)(uintptr_t)m.AllocationBase);
+            } else {
+                std::fprintf(stderr, "flboot: dump %s @%016llx [query failed]",
+                             tag, p);
+            }
+            __try {
+                const auto* b = reinterpret_cast<const unsigned char*>(p);
+                for (unsigned i = 0; i < n; ++i) {
+                    if (i % 8 == 0) std::fprintf(stderr, "\nflboot:   +%03u:", i);
+                    std::fprintf(stderr, " %02x", b[i]);
+                }
+                std::fprintf(stderr, "\n");
+            } __except (1) {
+                std::fprintf(stderr, " unreadable\n");
+            }
+            std::fflush(stderr);
+        };
+        safeDump("rdi(rcx-obj)", c->Rdi, 0x300);
+        safeDump("rbx", c->Rbx, 0x100);
+        safeDump("rax-field", c->Rax, 0x40);
     }
     std::fprintf(stderr, "flboot: fsbase now=%016llx tcb=%016llx tid=%lu\n",
                  static_cast<unsigned long long>(

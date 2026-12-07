@@ -1,5 +1,6 @@
 #include "mem/address_space.h"
 
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -33,6 +34,36 @@ uint64_t RoundUpToPage(uint64_t v) {
 #ifdef _WIN32
 constexpr uint64_t kGranule = 0x10000;  // Windows allocation granularity
 
+// E104 probe (revert with investigation 8): when FL_DM_PROBE is set,
+// log every machine op whose range intersects the two suspect ranges
+// (the fault-time MEM_MAPPED/reserved arena and the free-object class).
+static bool DmProbeOn() {
+    static int state = -1;
+    if (state == -1) {
+        char b[8] = {0};
+        state = (GetEnvironmentVariableA("FL_DM_PROBE", b, sizeof b) != 0 &&
+                 b[0] == '1')
+                    ? 1
+                    : 0;
+    }
+    return state == 1;
+}
+static void DmProbe(const char* op, uint64_t vaddr, uint64_t size,
+                    const char* detail) {
+    if (!DmProbeOn()) return;
+    const uint64_t lo = vaddr, hi = vaddr + size;
+    const bool r1 = (lo & ~0xFFFFFFFull) <= 0xE62FFFFFFFull &&
+                    (hi & ~0xFFFFFFfull) >= 0xE61000000ull;
+    const bool r2 =
+        lo <= 0xF10000000ull && hi >= 0xF00000000ull;  // 256MB-wide net
+    if (r1 || r2) {
+        std::fprintf(stderr, "[dm] %s vaddr=%llx size=%llx %s\n", op,
+                     (unsigned long long)vaddr, (unsigned long long)size,
+                     detail);
+        std::fflush(stderr);
+    }
+}
+
 // Windows model: reserve whole 64KB granules once, commit exact pages
 // inside them (page-granular mappings at exact guest vaddrs, including
 // adjacent mappings inside one granule).
@@ -54,6 +85,7 @@ bool ReserveGranule(uint64_t g, std::string* err) {
         }
         return false;
     }
+    DmProbe("granule-reserve", g, kGranule, "");
     g_reservedGranules.insert(g);
     return true;
 }
@@ -100,6 +132,8 @@ uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err)
             return nullptr;
         }
     }
+    DmProbe("commit", vaddr, size,
+            prot == Prot::ReadWriteExecute ? "rwx" : "rw");
     return reinterpret_cast<uint8_t*>(vaddr);
 #else
     int p = PROT_READ | PROT_WRITE;
@@ -116,6 +150,7 @@ uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err)
 
 void FreeHost(uint8_t* host, uint64_t size) {
 #ifdef _WIN32
+    DmProbe("free(no-op)", reinterpret_cast<uint64_t>(host), size, "");
     (void)host;
     (void)size;  // granules are released in ReleaseGranules()
 #else

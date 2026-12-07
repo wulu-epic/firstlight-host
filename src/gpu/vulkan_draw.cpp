@@ -9,6 +9,11 @@
 #include <cstring>
 #include <vector>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 namespace fl::gpu {
 
 namespace {
@@ -31,11 +36,36 @@ void Barrier(VulkanRt& rt, VkCommandBuffer cmd, VkImage image,
 }
 }  // namespace
 
+#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
+// E103 probe helper (revert with investigation 8).
+__attribute__((target("fsgsbase"))) static unsigned long long RdFs() {
+  return __builtin_ia32_rdfsbase64();
+}
+#endif
+
 void VulkanDrawRenderer::WorkerLoop() {
+  // E103 probe (revert with investigation 8): the draw worker's FS
+  // base at BIRTH and at every wake - printed only on transition.
+#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
+  FL_LOG("[g5-wfs] born tid=%lu fs=%llx", (unsigned long)GetCurrentThreadId(),
+         (unsigned long long)RdFs());
+#endif
   std::unique_lock<std::mutex> lk(jobM_);
   for (;;) {
     jobCv_.wait(lk, [&] { return !workerRun_ || (jobPosted_ && !jobDone_); });
     if (!workerRun_) return;
+#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
+    {
+      unsigned long long fs = RdFs();
+      static thread_local unsigned long long prev = 0;
+      if (fs != prev) {
+        FL_LOG("[g5-wfs] tid=%lu fs=%llx (was %llx)",
+               (unsigned long)GetCurrentThreadId(), (unsigned long long)fs,
+               (unsigned long long)prev);
+        prev = fs;
+      }
+    }
+#endif
     jobDone_ = true;
     job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
                               job_.i420, job_.width, job_.height,
