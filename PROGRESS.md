@@ -2,26 +2,29 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 (session 38 close - **THE CANARY GATE
-  IS GREEN AND THE CONTENT IS FULLY EXONERATED: the -13 verdict
-  rescinded (L161: the probe's own fixture stripped the SPIR-V
-  header; the host was never broken), all SEVEN translator writer
-  defects fixed (L162), the canary child exits 0 repeatedly, and the
-  REAL movie pair - dumped live via the env-gated FL_G5_DUMPDIR
-  diagnostic - validates clean under the Khronos spirv-val.** The
-  CURRENT GATE is INVESTIGATION 8: the LIVE process still faults
-  (0xc0000005 inside nvoglv64) during its own in-process
-  vkCreateGraphicsPipelines while every clean-room variant passes
-  (main thread, worker thread, windowed+hooked); the fault chain
-  passes through the OBS graphics-hook wrapper, the worker's FS base
-  tears to 0 mid-sequence (measured directly), and the system-wide
-  injector of graphics-hook64 with OBS closed is unidentified.
-  Hypotheses + evidence table in the INVESTIGATION 8 block below.
-  NEXT: the factor-isolation experiments (harness + VEH filter,
-  harness + memory maps, harness + wrfsbase bystander) and the
-  injector identification. An E84 standalone finding: the MSVC
-  fl_tests process exits 3 AFTER its full pass (pre-existing,
-  reproduced on a pristine tree) - followup.
+- **Last updated:** 2026-12-08 (session 39 close - investigation 8
+  advanced to a leading hypothesis. ELIMINATED: the injected OBS
+  graphics-hook layer (E93: the loader-level kill switch DISABLE_VULKAN_OBS_CAPTURE leaves the ORIGINAL byte signature; the
+  mechanism itself was SOLVED - the Vulkan loader's implicit-layer
+  registry, no injector process, E92), the whole implicit-layer
+  ecosystem (E95), the wrfsbase bystander factor (E96), command
+  recording itself (E99: the clean harness runs the FULL per-frame
+  record+submit cycle green 3/3 with the REAL pair), and the crash
+  filter's VEH shapes (E101). PINNED Tier-A: the live fault fires
+  from RenderPlanOnGpu's command-recording calls (E97: the sType=43
+  RenderPassBeginInfo disassembly match), the driver dies on its
+  OWN mem-mapped/reserved/NOACCESS 267MB arena (E100 access-range
+  dump), and THE MEASURED ROOT LEAD: the draw worker's FS base is
+  ZERO from its FIRST recording step (E102: per-step rdfsbase
+  probes; Wa-nobody in our tree writes FS=0). The leading
+  hypothesis = the worker is born from a guest-context (Init()
+  runs on the guest submit thread whose FS = guest TCB via
+  SpawnedWithTls, src/loader/tls_template.cpp:29) and lands with a
+  torn FS. NEXT: the birth discriminator probe + the harness
+  repro (spawn a thread from inside a wrfsbase'd thread). Tests
+  470 clang. An E84 standalone finding: the MSVC fl_tests process
+  exits 3 AFTER its full pass (pre-existing, reproduced on a
+  pristine tree) - followup.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -492,13 +495,15 @@ measurement).
 | H2 | the canary HARNESS state (layout bindings/PC range, render pass, dynamic viewport/scissor) is driver-fatal for these tiny shaders | untested so far | ref-pair probe used different state and worked; state looks textbook | same harness, ref words instead of translated | segfault with ref words too = H2 | low |
 | H3 | the child's process environment (hooks loaded in flboot) is the trigger | vkcube WITH hooks is green, so weak | the probe runs under the same shell and is green | probe result carries over (same env) | n/a unless probe stays green while the child faults | low |
 
-### Next action (E91, highest information gain)
-The factor-isolation family in the INVESTIGATION 8 block below:
-one live-process factor per harness run (VEH filter present /
-direct-memory maps / a wrfsbase'd bystander thread), then the
-injector hunt for graphics-hook64 (the hook loads with OBS closed).
-The stale canary-content probe (E82) is CLOSED - superseded by the
-E86/E87 exonerations.
+### Next action (E102, highest information gain)
+The worker-birth discriminator: does the draw worker thread carry
+FS=0 from its first instruction? (a) rdfsbase probe at WorkerLoop
+entry/job polls; (b) a harness repro that spawns a std::thread from
+inside a thread whose FS is wrfsbase'd to a guest TCB (the
+renderer.Init() call context is exactly that - the guest submit
+thread) and reads the child's FS. If (b) reproduces, the fix is
+restoring the real Win32 TEB before spawning host threads from
+guest contexts (the E08=E102 machine; tls_template.cpp:29).
 
 ## Open investigation (skill ?3/?5) - STANDING BLOCK
 
@@ -654,33 +659,158 @@ E91 - Vulkan-spec check: pipeline creation is thread-safe with no
 host-TLS expectations (Fundamentals/Threading Behavior) - the
 crash is environmental, not API misuse. NVIDIA's compiler spawning
 its own threads inside the process is the accepted model.
+E92 - the injection mechanism SOLVED at Tier A: there is NO process
+injector. HKLM\Software\Khronos\Vulkan\ImplicitLayers contains
+C:\ProgramData\obs-studio-hook\obs-vulkan64.json (enabled) - the
+Vulkan loader itself loads graphics-hook64.dll into EVERY Vulkan
+app (explains vkcube + steamwebhelper + flboot with OBS closed).
+Sibling implicit layers: Steam Overlay, Steam Fossilize (ReShade),
+Epic EOS Overlay. The OBS manifest defines the clean kill switch
+disable_environment DISABLE_VULKAN_OBS_CAPTURE=1.
+E93 - the OBS kill-switch A/B: live boot with
+DISABLE_VULKAN_OBS_CAPTURE=1 (loader-verifying the layer never
+inserts via VK_LOADER_DEBUG=all) still faults with the ORIGINAL
+byte signature (nvoglv64+0xebdbde, mov edx,[rax+0x1d4],
+rax=0000000F00000000). H-LIVE-1 DISPROVEN. With OBS out only the
+standard NV instance layers (present/optimus) remain - the harness
+and canary child run with the SAME layers and pass.
+E94 - (delegated static batch) all five fault RVAs on nvoglv64
+(+0xebdbde, +0xe4c3c0, +0xe4e460, +0xe4e5b5, +0xf320da) live in the
+non-exported internal-code span between vkGetInstanceProcAddr
+(0xE386E0) and the vk_icd* cluster (0xFAE350+) - the EAT cannot
+name them; address-proximity only. A later Ghidra decode of the
+enclosing function is the remaining Tier-A route.
+E95 - (delegated manifest sweep) Steam overlay + EOS carry
+enable_environment gates (ENABLE_VK_LAYER_VALVE_steam_overlay_1 /
+EOS_OVERLAY_ENABLE_VULKAN_WIN64) and never insert in our runs
+(loader debug confirmed); Fossilize has only a disable switch and
+was not observed inserting either. CONCLUSION: the implicit-layer
+ecosystem is exonerated across the board; the live fault's
+differentiator must be in OUR process state (VEH/wrfsbase/memory
+maps per H-LIVE-2/3).
+E96 - the wrfsbase-bystander factor: a new harness "fs" mode spawns
+2 bystander threads running _wrfsbase to a fake TCB (TEB-Self
+shaped, like our guest TCBs) and spinning TlsGetValue/SwitchToThread
+while the WHOLE instance/device/module/pipeline chain runs with the
+REAL movie pair - green 3/3 (canharness fs mode, built with
+-mfsgsbase). The passive wrfsbase-bystander factor is exonerated at
+this fidelity. (Build-note: the intrinsics require -mfsgsbase; two
+'green' runs before this were a STALE binary - the fake bystander
+line was absent, verifying prints is mandatory.)
+E97 - TIER-A PIN of the fault site: the live crash's return site
+(flboot+0xa3f6e into the death at nvoglv64+0xebdbde) disassembles
+(block boundaries pinned by .pdata; fn [0xa3a50..0xa4414)): the
+crashing call = the LAST call BEFORE the fault-thread return slot,
+whose stack struct has sType=0x2b=43 (VK_STRUCTURE_TYPE_RENDER_PASS
+_BEGIN_INFO) with renderPass@+0x360 / framebuffer@+0x368 / area
+fields / clearColor - it IS RenderPlanOnGpu's
+rt_.vkCmdBeginRenderPass(cmd_, &rp, VK_SUBPASS_CONTENTS_INLINE)
+(src/gpu/vulkan_draw.cpp line ~128), on the worker thread, in the
+frame AFTER the successful pipeline create ("pipeline built"
+logged earlier). The translator/pipeline-create path is not where
+the process dies; the death fires inside the driver during
+COMMAND RECORDING of the draw. (Earlier unwinds' vkCreateGraphics
+Pipelines returns were the same function's other create-path
+frames.)
 
 ### Hypotheses
-H-LIVE-1: the injected graphics-hook detours create/submit entry
-points and its wrapper contributes to the driver-side corruption
-(child/harness are not detoured at call time). UNPROVEN - the
-wrapper was in the call chain but its effect is not measured yet.
-H-LIVE-2: the FS-tear (E88) is the root: the NVIDIA shader
-compiler reads thread-local state during in-process compilation;
-a torn register corrupts its state. Our per-call repair did not
-stop the fault (E90) - either the repair window is too coarse or
-the tear is a symptom of the same underlying clobber source that
-also corrupts driver state.
+
+E98 - the per-call recording probe ([g5-frame] steps + handles in
+RenderPlanOnGpu, TEMPORARY - revert with the investigation close):
+frame 1 completes ALL 8 steps (reset/begin/barrier/copy/barrier/
+beginRenderPass), then the process faults on the NEXT recording
+call site (nvoglv64+0xe3b390, read at offset 0x130, rcx=0) with the
+fault registers carrying OUR EXACT handles (rdi = pipe_,
+rsi = fb_ from the same frame's probe line) - the driver receives
+CORRECT inputs and dies on a NULL internal object; the site varies
+between faults (0xebdbde/0xf320da/0xe3b390) but all in recording.
+E99 - the clean-process FULL RECORD CYCLE (canharness "rec" mode: a
+command pool+buffer, a 256x256 BGRA image/memory/view/framebuffer,
+then reset-begin-barrier-copy-barrier-vkCmdBeginRenderPass-
+bindpipeline-viewport-scissor-draw-endpass-end-submit-waitidle with
+the REAL movie pair) is GREEN 3/3 (plus all earlier frames of the
+first probes). COMMAND RECORDING ITSELF IS NOT THE TRIGGER - the
+live fault differentiator remains in the LIVE process state.
+
+E100 - the crash diagnostic now MEMORY-QUERIES the fault ACCESS
+address: the recording-time faults touch (a) base=0xE612200000
+size=0xFED000 state=MEM_RESERVE(8192) type=MEM_MAPPED(131072)
+prot=PAGE_NOACCESS - a 267MB section-mapped-but-reserved region the
+driver expects committed, and (b) hard-FREE memory (the
+0xF000001D4 class). The 0xE612... region is NOT ours (our guest
+maps are low VAs; direct_memory is bookkeeping only) - it is the
+driver's OWN arena map failing inside this process.
+E101 - the faithful VEH factor in the harness: a standalone mini
+crash filter for canharness (first-chance VEH at position 1, 0xC0
+00005 + fs-prefixed -> heal-to-TCB + retry, DBG breaks pass
+through) runs the FULL rec cycle GREEN 3/3 with the heal target
+set (FL_PROBE_TCB) and idle. The flboot filter's dispatch shapes
+alone do NOT trigger the corruption in a clean process.
+E102 - THE MEASURED BREAKTHROUGH: with per-step rdfsbase reads the
+draw worker's FS base is already ZERO at its FIRST recording step
+(f=1 step=1 pre-reset, BEFORE any driver call of the frame) and
+stays 0 through the whole frame (steps 1-11 all fs=0, every step
+still completes) - recording itself is unaffected because x64 CRT
+wait/mutex code runs on GS; only the driver's FS-relative reads
+crash later. AND: the [fs0] tp.cpp probe shows ZERO WriteFs(0)
+calls from our tree - NOTHING in our source writes FS=0 on the
+worker via the tp machine. The zeroing happens OUTSIDE tp.cpp: the
+candidate set is (a) the thread's birth path (worker born
+zeroed / FS clobbered before its first job), (b) the loader TLS
+machine (SpawnedWithTls at src/loader/tls_template.cpp:29 sets FS
+= guest TCB on host thread birth for guest-spawned threads and
+NEVER restores the real TEB), (c) the documented kernel-async
+destroy of wrfsbase'd FS bases. NOTE the crash thread's recorded
+tcb print (0x20000030) is the SHARED g_tlsTcb, not per-thread
+state. Build-note: verify instrument output shape (the new fs=...
+field) BEFORE trusting a run - a 3-error ninja build silently ran
+the STALE exe once more this session.
+
+Operational notes for the resuming session: current-build symbol
+resolution WORKS via a fresh link map - regenerate with the ninja
+link command + /MAP:flboot.map (the trick used this session: ninja
+-t commands flboot, append /MAP after /nologo, run standalone);
+the stale Dec-1 map misattributes symbols. The delegatable static
+batch (nvoglv64 export decode + layer manifest inventory) is
+already recorded in E94/E95.
+
+### Hypotheses
+H-LIVE-1 (DISPROVEN E93/E95): the injected graphics-hook detours
+create/submit entry points and its wrapper contributes to the
+driver-side corruption (child/harness are not detoured at call
+time). UNPROVEN - the wrapper was in the call chain but its effect
+is not measured yet.
+H-LIVE-2 (UPGRADED to the leading hypothesis, E102): the draw
+worker runs its WHOLE frame with FS base = 0 (measured per-step);
+no code in our tree writes FS=0; the tear happens outside tp.cpp
+- birth path, the loader TLS machine (SpawnedWithTls leaves
+Spawned host threads on the guest TCB and never restores the real
+TEB), or the kernel-async destroy of wrfsbase'd FS bases. The
+driver's FS-relative reads on that thread fault (the crash
+family), which also explains why FS=0 appears at fault time in
+every crash report while the crash SITE moves.
+H-LIVE-3: the guest mapping/VEH/wrfsbase environment (fixed 1:1
 H-LIVE-3: the guest mapping/VEH/wrfsbase environment (fixed 1:1
 address space, vectored filter, FSGSBASE writes) interacts with
 the in-process NVIDIA compiler; the clean harness lacks all three.
 
-### Next discriminating steps
-1. Isolate factors in the harness: VEH filter installed + compile
-   (needs crash_diag linked into a test exe); direct-memory maps;
-   a wrfsbase'd bystander thread. One factor per run.
-2. Identify the system-wide injector of graphics-hook64 (it runs
-   with OBS closed) - who exactly injects: check for running
-   capture-related processes (Wallpaper Engine, Stream Deck, NV
-   container) and OBS's InprocLauncher mechanism.
-3. If the hook detours vkGetDeviceProcAddr results, compare the
-   fetched vkCreateGraphicsPipelines pointer bytes in the live
-   process vs the child (the canary child can do this in-situ).
+### Next discriminating steps (post-E102)
+1. Probe the draw worker's FS at BIRTH: rdfsbase reads at
+   WorkerLoop's entry and each job poll - distinguishes 'born
+   zeroed' (thread-creation shape) from 'zeroed after start'.
+2. Trace the worker creation CONTEXT: renderer.Init() runs on the
+   guest submit thread (a SpawnedWithTls thread whose FS = the
+   GUEST TCB, src/loader/tls_template.cpp:29) - the leading
+   hypothesis is now that a std::thread spawned FROM a
+   wrfsbase'd-to-guest-TCB thread is born (or lands) with a torn
+   FS. Harness repro: spawn a thread from inside a
+   _writefsbase'd(guestTCB) thread and read the child's FS at its
+   first instruction.
+3. If (2) reproduces: root-cause fix = restore the REAL Win32 TEB
+   as FS before spawning host-side threads from guest contexts
+   (the SpawnedWithTls exit never restores it either - same
+   machine, same fix family). Then re-run the live boot for G5
+   acceptance.
 
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 
