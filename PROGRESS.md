@@ -366,6 +366,76 @@ the vkCreateShaderModule crash.** RESOLVED (L156).
   InitDeviceLevel must resolve EVERY device-level entry it calls
   locally.
 
+- SLICE-1 EVIDENCE (the [g5-ud]/[g5-rt] live dumps, g5_s1*.log runs;
+  the instrument stays as a bounded diagnostic):
+  - E-G5.1 (FACT): the SH-relative id space maps as rel+0x2C00 =
+    absolute SH reg (shadPS4's own GNM emitters: SetShReg(8) = PGM_LO_PS,
+    SetShReg(0x48) = PGM_LO_VS; L147's 0x2F18 display law = rel 0x318).
+    Context writes: rel+0xA000; the same rel 0x318 = CB_COLOR0_BASE
+    (0xA318) - the L147 "SH reg 0x2F18" was the SH-family write of the
+    display base (SEEN: SET_SH rel 792 carrying 00ec5680 = 0xEC568000
+    in page form) and the CONTEXT-family CB setup carries the MRT base
+    (0xEBD70000-family seen).
+  - E-G5.2 (FACT): PS user data = SH rel 0x00..0x07 (8 slots), VS user
+    data = SH rel 0x40..0x47 (8 slots). Live PS slots: s0=0 (the
+    compare threshold - H2 DISPROVEN: s0 is a scalar 0.0f, not a
+    pointer), s5=0x00ebd400 (page-form 0xEBD40000). The VS slots are
+    written once (not per-frame shapes).
+  - E-G5.3 (FACT): the draws = sceGnmDrawIndexAuto(cmd, 7, count,
+    flags) EXPORTS (a3 = index_count 4/3, a4 = 0). The real packet the
+    PS4 driver writes = DRAW_INDEX_AUTO (opcode 0x2D) {index_count,
+    draw_initiator=2} + NOP<3> (shadPS4 gnmdriver.cpp, live-tested
+    emitter). Our stub NOP-fills today - the executor needs the real
+    packet in the stream.
+  - E-G5.4 (FACT): the sampled surface = SET_CONTEXT_REG rel 0x0C
+    (0xA00C) carrying 0x00d10000 = the DECODER SURFACE 0xd1000000 page
+    form - the YUV frame binds through the context reg, one value per
+    frame.
+  - E-G5.5 (FACT): NO WRITE_DATA packets exist in any walked stream
+    (the full census: CONTEXT_CONTROL / INDIRECT_BUFFER / SET_SH_REG /
+    SET_CONTEXT_REG / INDEX_TYPE / SET_UCONFIG_REG / EVENT_WRITE(_EOP)
+    / FENCE / WAIT_REG_MEM / RELEASE_MEM / REG_RMW). Descriptors are
+    CPU-filled guest memory. The T# pointer dereference at submit read
+    all zeros (timing unknown - the executor reads descriptors at
+    draw time and records what it sees; no fabricated T#).
+  - E-G5.6 (INFERRED): the executor design = consume the walked stream
+    in order (SET_SH -> the user-data model, SET_CONTEXT -> the
+    sampled-surface base, INDEX_TYPE + DRAW_INDEX_AUTO -> the draw),
+    with GnmDrawIndexAuto writing the REAL packet so the draw flows
+    through the same stream. Render target = a persistent Vulkan color
+    image copied to the registered flip buffer at present (the engine's
+    own MRT->flip blit is our stand-in; a known-difference to record).
+## Open investigation (skill §3/§5) - STANDING BLOCK
+
+**G5 (THE GATE, opened 2026-12-06): the engine's own splash renders
+through its own draws.** OBJECTIVE: draws execute for real - pipelines
+from G4, bindings from G1's state records, images from G3, flips
+present the bound render target.
+- CONFIRMED FACTS (ledger): the draws are HLE EXPORT calls
+  (GnmDrawIndexAuto, vertex counts 4/3); the shader pair is stable
+  (vs @6da9d200 / ps @6da92000, both SPIR-V translated + driver-
+  accepted + cached); the display path = the FLIP of two registered
+  1920x1080 BGRA buffers whose base reaches the GPU via SH reg 0x2F18
+  (256B-page form); the decoder surfaces = linear I420 at 0xd1000000
+  family; SET_SH_REG bursts x42,706/frame carry the user data into
+  the register file (GnmRegWrite).
+- OPEN QUESTIONS (the slice-1 measurement): (Q1) which SH registers
+  carry WHICH user-data values at the draw moment (the SGPR binding
+  contract the PS's s0/s44 reads consume); (Q2) the texture descriptor
+  the PS's IMAGE_SAMPLE consumes (address/format of the YUV frame);
+  (Q3) the render-target context regs (which CB_COLORx base the quad
+  writes); (Q4) the draw args' meaning (a3..a6).
+- NEXT ACTION: slice 1 - the bounded [g5-ud] measurement dump (SET_SH_REG
+  burst shapes + the SH window at draw time + descriptor dereferences),
+  one live run, ledger rows before any implementation.
+- HYPOTHESES: H1 - the user data rides SET_SH_REG bursts at the GNM
+  stage bases (VS 0x2a0-family / PS 0x2c0-family), one burst per draw
+  group; H2 - s0 in the PS is a descriptor POINTER or an index into a
+  descriptor table, not a scalar threshold (a cndmask threshold in
+  user data would be unusual for a video quad); H3 - the render
+  target = the 0xEC-family display buffer the flip already presents,
+  bound via SET_CONTEXT_REG CB_COLOR0-family regs.
+
 ## Open investigation (skill §3/§5) - STANDING BLOCK
 
 **INVESTIGATION 5 (session 31, opened after first pixels): the

@@ -89,6 +89,118 @@ void ScanSurfaceRefs(const fl::gpu::Pm4Recorder::Record& r) {
     }
 }
 
+// G5 slice 1 round 3 (measurement): the stage-block base law. The
+// four live shader programs' PAGE-FORM addresses (pgm >> 8) appear in
+// SET_SH_REG bursts that write SPI_SHADER_PGM_LO_XX - the burst that
+// carries one NAMES that stage's block base. Always logged (bounded
+// count) - this pins which relative ids are each stage's user data.
+void DumpPgmHit(const fl::gpu::Pm4Recorder::Record& r) {
+    static const uint32_t kPgmPages[] = {
+        0x16da9d2u,  // movie VS @16da9d200
+        0x16da920u,  // movie PS @16da92000
+        0x16da9e3u,  // VS e300
+        0x16da9dcu,  // VS dc00
+        0x16da98fu,  // PS 8f00
+        0x16da9f1u,  // PS f100
+        0x16da944u,  // PS 4400
+    };
+    static unsigned logged = 0;
+    if (logged >= 32) return;
+    for (size_t i = 1; i < r.payload.size(); ++i) {
+        for (const uint32_t pgm : kPgmPages) {
+            if (r.payload[i] != pgm) continue;
+            ++logged;
+            FL_LOG("[g5-ud] PGM-HIT base=%u slot=%zu pgm-page=%08x "
+                   "(n=%u; burst dwords follow):",
+                   r.payload[0], i - 1, pgm,
+                   static_cast<uint32_t>(r.payload.size() - 1));
+            for (size_t v = 1; v < r.payload.size(); ++v) {
+                FL_LOG("[g5-ud]   rel[%u] = %08x",
+                       r.payload[0] + static_cast<uint32_t>(v - 1),
+                       r.payload[v]);
+            }
+            return;
+        }
+    }
+}
+
+// G5 slice 1 (measurement): the user-data contract. Every SET_SH_REG
+// burst logs {base, values...} - bounded by the first 64 distinct
+// (base,count) signatures, so the run log stays small while every
+// distinct user-data SHAPE is captured once. The draws are HLE export
+// calls (not PM4), so this is where the SGPR values flow past.
+void DumpShBurst(const fl::gpu::Pm4Recorder::Record& r) {
+    struct Sig { uint32_t base; uint32_t n; };
+    static Sig seen[64] = {};
+    static unsigned logged = 0;
+    if (logged >= 64) return;
+    if (r.payload.empty()) return;
+    const uint32_t base = r.payload[0];
+    const uint32_t n = static_cast<uint32_t>(r.payload.size() - 1);
+    for (unsigned k = 0; k < logged; ++k) {
+        if (seen[k].base == base && seen[k].n == n) return;
+    }
+    if (logged < 64) {
+        seen[logged].base = base;
+        seen[logged].n = n;
+        ++logged;
+    }
+    static const char* kStageHint[] = {
+        "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?",
+        "ps-ud?", "ps-ud?",
+        "ps-pgm/ri", "ps-pgm/ri", "ps-rsrc", "ps-rsrc"};
+    FL_LOG("[g5-ud] %s base=%u n=%u:",
+           r.opcode == 0x76 ? "CTX" : "SH", base, n);
+    for (uint32_t i = 0; i + 1 < r.payload.size(); ++i) {
+        const uint32_t v = r.payload[i + 1];
+        const uint32_t rel = base + i;
+        const char* hint = rel < 12 ? kStageHint[rel] : "";
+        FL_LOG("[g5-ud]   s[%u]%s = %08x", rel, hint, v);
+        // G5 round 4: a value that reads as a 256B-page GPU pointer
+        // (direct map window) gets a 16-dword descriptor dump - the
+        // T# (texture, PS slot 5) / V# (buffer, VS slots) shapes.
+        const uint64_t page = static_cast<uint64_t>(v) << 8;
+        if (v >= 0x10000 && page >= 0x1000000ull &&
+            page <= 0x1c4000000ull && ReadableRange(page, 64)) {
+            FL_LOG("[g5-ud]   deref page %llx:",
+                   static_cast<unsigned long long>(page));
+            for (int e = 0; e < 16; ++e) {
+                uint32_t ev = 0;
+                if (!ReadableRange(page + e * 4, 4)) break;
+                ev = *reinterpret_cast<const uint32_t*>(page + e * 4);
+                FL_LOG("[g5-ud]     +%x = %08x", e * 4, ev);
+            }
+        }
+    }
+}
+
+// G5 round 5: the render-target law. The context-relative 0x318 =
+// CB_COLOR0_BASE (0xA318): its burst carries the MRT base in page
+// form. Always logged (bounded). Also: WRITE_DATA (0x40) packets
+// carry {ctrl, addr, values...} - the descriptor fills the instant-
+// GPU skips today; log their targets (bounded) to prove the fills.
+void DumpRtAndWrites(const fl::gpu::Pm4Recorder::Record& r) {
+    static unsigned cbLogged = 0;
+    static unsigned wdLogged = 0;
+    if (r.opcode == 0x76 && r.payload.size() > 1 &&
+        r.payload[0] == 0x318u && cbLogged < 8) {
+        ++cbLogged;
+        FL_LOG("[g5-rt] CB0-SETUP n=%u:", r.payload.size() - 1);
+        for (size_t i = 1; i < r.payload.size(); ++i) {
+            FL_LOG("[g5-rt]   cb[%zu] = %08x", i - 1, r.payload[i]);
+        }
+    }
+    if (r.opcode == 0x40 && r.payload.size() > 1 && wdLogged < 12) {
+        ++wdLogged;
+        // WRITE_DATA: d0 = ctrl (src/dst select), then addr(s)/values.
+        FL_LOG("[g5-rt] WRITE_DATA ctrl=%08x n=%u first=%08x %08x %08x",
+               r.payload[0], r.payload.size() - 1,
+               r.payload.size() > 1 ? r.payload[1] : 0,
+               r.payload.size() > 2 ? r.payload[2] : 0,
+               r.payload.size() > 3 ? r.payload[3] : 0);
+    }
+}
+
 }  // namespace
 
 void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
@@ -114,6 +226,11 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
     for (const auto& r : frameRec.records()) {
         RecordIntoGlobal(r);
         ScanSurfaceRefs(r);
+        if (r.opcode == 0x69) {
+            DumpShBurst(r);
+            DumpPgmHit(r);
+        }
+        DumpRtAndWrites(r);
     }
     if (novel && callNo < kLogCallCap) {
         for (size_t k = 0; k < frameRec.records().size(); ++k) {
@@ -173,6 +290,11 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
             const auto& q = ibRec.records()[j];
             RecordIntoGlobal(q);
             ScanSurfaceRefs(q);
+            if (q.opcode == 0x69) {
+                DumpShBurst(q);
+                DumpPgmHit(q);
+            }
+            DumpRtAndWrites(q);
             LogPacket("  ib", j, q);
         }
     }

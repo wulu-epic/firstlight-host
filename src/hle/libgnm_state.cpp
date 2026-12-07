@@ -5,6 +5,7 @@
 #include "hle/kernel_errors.h"
 #include "libgnm_queue.h"
 #include "libgnm_regstate.h"
+#include "libgnm_regs.h"
 #include "libgnm_shblob.h"
 #include "libvideodec.h"
 #include "libvideodec.h"
@@ -12,6 +13,14 @@
 
 namespace fl::hle {
 namespace {
+
+// G5 slice 1: host-side bounded read (the VirtualQuery-validated
+// ReadableRange lives in libgnm_queue).
+bool ReadU32Host(uint64_t addr, uint32_t* out) {
+    if (!ReadableRange(addr, 4)) return false;
+    *out = *reinterpret_cast<const uint32_t*>(addr);
+    return true;
+}
 
 // PM4 IT_NOP filler over a whole span (mirrors the libgnm_draw
 // placeholder encoding: type3, opcode 0x10, 1 body dword per packet).
@@ -142,7 +151,8 @@ uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
                                       int64_t a3, int64_t a4, int64_t a5,
                                       int64_t a6) {
     static std::atomic<uint32_t> nLogged{0};
-    if (nLogged.fetch_add(1) < 24) {
+    const uint32_t n = nLogged.fetch_add(1);
+    if (n < 24) {
         FL_LOG("[g1-draw] DrawIndexAuto cmd=%llx dwords=%lld args=%llx %llx"
                " %llx %llx",
                static_cast<unsigned long long>(cmd),
@@ -152,28 +162,108 @@ uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
                static_cast<unsigned long long>(a5),
                static_cast<unsigned long long>(a6));
     }
+    // G5 slice 1 (measurement): at the FIRST 8 draws, dump the whole
+    // observed SET id window (0x10..0x318 held every SET_x_REG burst
+    // key; 0x280..0x31f is the SH/CONTEXT neighborhood the display
+    // base 0x2f18 lives in) from the register file, and dereference
+    // any dword that reads as a 256B-page GPU address: 8 dwords from
+    // it - the T#/V# descriptor shapes the PS sampler and the VS
+    // fetches consume. Values, never silence (ADR-006).
+    if (n < 8) {
+        uint32_t vsAddr = 0, psAddr = 0;
+        VsStageRegs vs{};
+        PsStageRegs ps{};
+        const bool hasVs = RegStateCurrentVs(&vs);
+        const bool hasPs = RegStateCurrentPs(&ps);
+        if (hasVs) vsAddr = static_cast<uint32_t>(VsProgramAddr(vs) >> 32);
+        (void)vsAddr;
+        if (hasPs) psAddr = 0;
+        (void)psAddr;
+        FL_LOG("[g5-ud] DRAW#%u args=%llx %llx %llx %llx vs=%llx ps=%llx", n,
+               static_cast<unsigned long long>(a3),
+               static_cast<unsigned long long>(a4),
+               static_cast<unsigned long long>(a5),
+               static_cast<unsigned long long>(a6),
+               static_cast<unsigned long long>(hasVs ? VsProgramAddr(vs) : 0),
+               static_cast<unsigned long long>(hasPs ? PsProgramAddr(ps) : 0));
+        for (uint32_t reg = 0x280; reg < 0x320; ++reg) {
+            uint32_t v = 0;
+            if (!GnmRegRead(reg, &v) || v == 0) continue;
+            FL_LOG("[g5-ud]   reg[%x] = %08x", reg, v);
+            // Page-form dereference: reg values in the frame were seen
+            // as addr>>8 (0x2f18 law). A raw pointer (direct map floor
+            // 0x80000000) also qualifies. Both shapes get 8 dwords.
+            uint64_t ptr = static_cast<uint64_t>(v) << 8;
+            const uint64_t raw = v;
+            for (int form = 0; form < 2; ++form) {
+                const uint64_t cand = form == 0 ? ptr : raw;
+                if (cand < 0x1000000ull || cand > 0x1c4000000ull) continue;
+                if (!ReadableRange(cand, 32)) continue;
+                FL_LOG("[g5-ud]   deref %s %llx:", form == 0 ? "pages" : "raw",
+                       static_cast<unsigned long long>(cand));
+                for (int d = 0; d < 8; ++d) {
+                    uint32_t dv = 0;
+                    if (!ReadU32Host(cand + d * 4, &dv)) break;
+                    FL_LOG("[g5-ud]     +%x = %08x", d * 4, dv);
+                }
+            }
+        }
+    }
     return EmitStateSpanCore(cmd, sizeInDwords);
 }
+
+namespace {
+// G5 slice 1 round 2 (measurement): the state emitters carry the
+// USER-DATA pointer + count beyond a3 - log a4/a5/a6 and dump a4's
+// first 16 dwords when it reads as guest memory. Bounded to the
+// first 8 calls per stage.
+void DumpEmitArgs(const char* stage, int64_t a4, int64_t a5, int64_t a6) {
+    static int vsLogged = 0;
+    static int psLogged = 0;
+    int* n = stage[0] == 'V' ? &vsLogged : &psLogged;
+    if (*n >= 8) return;
+    ++*n;
+    FL_LOG("[g5-ud] %s-EMIT a4=%llx a5=%llx a6=%llx", stage,
+           static_cast<unsigned long long>(a4),
+           static_cast<unsigned long long>(a5),
+           static_cast<unsigned long long>(a6));
+    if (a4 < 0x1000000ull || a4 > 0x1c4000000ull) return;
+    for (int d = 0; d < 16; ++d) {
+        uint32_t dv = 0;
+        if (!ReadU32Host(static_cast<uint64_t>(a4) + d * 4, &dv)) break;
+        FL_LOG("[g5-ud]   ud[%d] = %08x", d, dv);
+        // A dword that reads as a page-form GPU pointer gets its own
+        // 8-dword descriptor dump (the T#/V# shapes).
+        const uint64_t page = static_cast<uint64_t>(dv) << 8;
+        if (dv >= 0x10000 && page >= 0x1000000ull &&
+            page <= 0x1c4000000ull && ReadableRange(page, 32)) {
+            FL_LOG("[g5-ud]   ud[%d] page-ptr -> %llx:", d,
+                   static_cast<unsigned long long>(page));
+            for (int e = 0; e < 8; ++e) {
+                uint32_t ev = 0;
+                if (!ReadU32Host(page + e * 4, &ev)) break;
+                FL_LOG("[g5-ud]     +%x = %08x", e * 4, ev);
+            }
+        }
+    }
+}
+}  // namespace
 
 uint64_t FL_SYSV_ABI GnmEmitVsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3, int64_t a4, int64_t a5,
                                     int64_t a6) {
-    (void)a4;
-    (void)a5;
-    (void)a6;
     const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
     TryPostVsFromPayload(a3);
+    DumpEmitArgs("VS", a4, a5, a6);
     return rc;
 }
 
 uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3, int64_t a4, int64_t a5,
                                     int64_t a6) {
-    (void)a4;
-    (void)a5;
-    (void)a6;
     const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
     TryPostPsFromPayload(a3);
+    DumpEmitArgs("PS", a4, a5, a6);
     return rc;
 }
 
