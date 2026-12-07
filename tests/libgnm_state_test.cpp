@@ -6,6 +6,8 @@
 #include <cstring>
 #include <vector>
 
+#include "gpu/pm4_decode.h"
+#include "gpu/pm4_recorder.h"
 #include "hle/libgnm_state.h"
 #include "nids/nid_derive.h"
 #include "test_harness.h"
@@ -110,4 +112,27 @@ TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
         }
         CHECK_EQ(want, fn);
     }
+}
+
+TEST(gnm_draw_index_auto_writes_the_real_pm4_packet) {
+    // E-G5.3: the draw export writes DRAW_INDEX_AUTO (0x2D) with
+    // {index_count, draw_initiator=2} over the 7-dword span, NOP
+    // fill for the tail - the same span/advance contract, real
+    // packet content so the frame executor sees the draw.
+    std::vector<uint32_t> buf(7, 0xDEADBEEFu);
+    CHECK_EQ(fl::hle::GnmDrawIndexAuto(reinterpret_cast<int64_t>(buf.data()),
+                                       7, 4, 0),
+             0u);
+    CHECK_EQ(buf[0], 0xC0012D00u);  // type-3, count=1, opcode 0x2D
+    CHECK_EQ(buf[1], 4u);           // index_count
+    CHECK_EQ(buf[2], 2u);           // draw_initiator
+    // The tail = NOP packets (0xC0001000 + pad), the walk stays clean.
+    CHECK_EQ(buf[3], 0xC0001000u);
+    CHECK_EQ(buf[5], 0xC0001000u);
+    // The emitted span walks as ONE draw packet + 2 NOPs.
+    fl::gpu::Pm4Recorder rec;
+    CHECK_EQ(fl::gpu::Pm4DecodeBuffer(buf.data(), 7, rec), 3);
+    CHECK_EQ(rec.records()[0].opcode, 0x2Du);
+    CHECK_EQ(rec.records()[0].payload[0], 4u);
+    CHECK_EQ(rec.records()[0].payload[1], 2u);
 }

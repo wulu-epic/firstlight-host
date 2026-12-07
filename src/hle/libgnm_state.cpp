@@ -143,10 +143,9 @@ uint64_t FL_SYSV_ABI GnmEmitStatePlaceholder(int64_t cmd, int64_t sizeInDwords,
 
 // G1: sceGnmDrawIndexAuto's own handler - the DRAW COMMAND flows
 // through this EXPORT (the engine builds draws as HLE calls, not as
-// pre-built PM4). The placeholder silently NOP-filled the span (ADR-006
-// violation surfaced by the G1 audit); this handler names every draw
-// and its parameters (bounded), then fills the span as before - the
-// real packet emission is G2's cmdproc work.
+// pre-built PM4). G5 slice 4: the span carries the real packet the
+// PS4 driver emits (E-G5.3), so the frame executor sees the draw in
+// the submitted stream.
 uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
                                       int64_t a3, int64_t a4, int64_t a5,
                                       int64_t a6) {
@@ -162,54 +161,35 @@ uint64_t FL_SYSV_ABI GnmDrawIndexAuto(int64_t cmd, int64_t sizeInDwords,
                static_cast<unsigned long long>(a5),
                static_cast<unsigned long long>(a6));
     }
-    // G5 slice 1 (measurement): at the FIRST 8 draws, dump the whole
-    // observed SET id window (0x10..0x318 held every SET_x_REG burst
-    // key; 0x280..0x31f is the SH/CONTEXT neighborhood the display
-    // base 0x2f18 lives in) from the register file, and dereference
-    // any dword that reads as a 256B-page GPU address: 8 dwords from
-    // it - the T#/V# descriptor shapes the PS sampler and the VS
-    // fetches consume. Values, never silence (ADR-006).
-    if (n < 8) {
-        uint32_t vsAddr = 0, psAddr = 0;
-        VsStageRegs vs{};
-        PsStageRegs ps{};
-        const bool hasVs = RegStateCurrentVs(&vs);
-        const bool hasPs = RegStateCurrentPs(&ps);
-        if (hasVs) vsAddr = static_cast<uint32_t>(VsProgramAddr(vs) >> 32);
-        (void)vsAddr;
-        if (hasPs) psAddr = 0;
-        (void)psAddr;
-        FL_LOG("[g5-ud] DRAW#%u args=%llx %llx %llx %llx vs=%llx ps=%llx", n,
-               static_cast<unsigned long long>(a3),
-               static_cast<unsigned long long>(a4),
-               static_cast<unsigned long long>(a5),
-               static_cast<unsigned long long>(a6),
-               static_cast<unsigned long long>(hasVs ? VsProgramAddr(vs) : 0),
-               static_cast<unsigned long long>(hasPs ? PsProgramAddr(ps) : 0));
-        for (uint32_t reg = 0x280; reg < 0x320; ++reg) {
-            uint32_t v = 0;
-            if (!GnmRegRead(reg, &v) || v == 0) continue;
-            FL_LOG("[g5-ud]   reg[%x] = %08x", reg, v);
-            // Page-form dereference: reg values in the frame were seen
-            // as addr>>8 (0x2f18 law). A raw pointer (direct map floor
-            // 0x80000000) also qualifies. Both shapes get 8 dwords.
-            uint64_t ptr = static_cast<uint64_t>(v) << 8;
-            const uint64_t raw = v;
-            for (int form = 0; form < 2; ++form) {
-                const uint64_t cand = form == 0 ? ptr : raw;
-                if (cand < 0x1000000ull || cand > 0x1c4000000ull) continue;
-                if (!ReadableRange(cand, 32)) continue;
-                FL_LOG("[g5-ud]   deref %s %llx:", form == 0 ? "pages" : "raw",
-                       static_cast<unsigned long long>(cand));
-                for (int d = 0; d < 8; ++d) {
-                    uint32_t dv = 0;
-                    if (!ReadU32Host(cand + d * 4, &dv)) break;
-                    FL_LOG("[g5-ud]     +%x = %08x", d * 4, dv);
-                }
-            }
-        }
+    // G5 slice 4 (E-G5.3): the span now carries the REAL packet the
+    // PS4 driver emits - DRAW_INDEX_AUTO (0x2D, count=1) {index_count,
+    // draw_initiator=2} - with the NOP fill for the tail, so the
+    // frame executor sees the draw in the submitted stream. Same
+    // span/advance contract (the caller advances sizeInDwords*4).
+    if (cmd == 0 || sizeInDwords <= 0) return 1;
+    auto* p = reinterpret_cast<uint32_t*>(cmd);
+    const int64_t span = sizeInDwords;
+    if (span >= 3) {
+        // The real draw packet: type-3, opcode 0x2D, count=1 (the
+        // payload = count+1 = 2 dwords: index_count, initiator).
+        p[0] = 0xC0012D00u;
+        p[1] = static_cast<uint32_t>(a3);  // index_count
+        p[2] = 2u;                          // draw_initiator
     }
-    return EmitStateSpanCore(cmd, sizeInDwords);
+    // NOP fill for the rest (2-dword NOP pairs, the platform shape).
+    const int64_t rest = span - 3;
+    if (rest > 0) {
+        uint32_t* q = p + 3;
+        int64_t r = rest;
+        while (r >= 2) {
+            q[0] = 0xC0001000u;
+            q[1] = 0u;
+            q += 2;
+            r -= 2;
+        }
+        if (r == 1) q[0] = 0xC0001000u;
+    }
+    return 0;
 }
 
 namespace {
