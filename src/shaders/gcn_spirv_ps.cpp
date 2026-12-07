@@ -120,6 +120,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     const uint32_t sampVar = c.RegSampler(iface.samplerSet,
                                           iface.samplerBinding + 1);
     c.RegVcc();
+    c.RegUserData(0);  // the PS's s0..s7 = the block's first half
     c.BeginPrelude();
     c.EmitGlobals();
     c.BeginFunction();

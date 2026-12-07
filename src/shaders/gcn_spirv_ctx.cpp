@@ -53,6 +53,14 @@ uint32_t GcnSpirvCtx::RegVertexIndex() {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegUserData(uint32_t stageBase) {
+    const uint32_t id = w.Id();
+    globals.push_back({id, kUserData, 0, 0});
+    userDataVar = id;
+    userDataStageBase = stageBase;
+    return id;
+}
+
 void GcnSpirvCtx::BeginPrelude() {
     entry = w.Id();
     w.OpCapability(1);  // Shader
@@ -69,7 +77,9 @@ void GcnSpirvCtx::BeginPrelude() {
     uint32_t ifc[24] = {};
     uint32_t n = 0;
     for (const Global& g : globals) {
-        if (g.kind != kVcc && n < 24) ifc[n++] = g.id;
+        if (g.kind != kVcc && g.kind != kUserData && n < 24) {
+            ifc[n++] = g.id;
+        }
     }
     w.OpEntryPointIf(model, entry, "main", ifc, n);
     if (model == kModelFragment) {
@@ -89,6 +99,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kTexBuf: w.OpName(g.id, "in_texbuf"); break;
         case kVcc: w.OpName(g.id, "vcc"); break;
         case kVertIdx: w.OpName(g.id, "in_vertex_index"); break;
+        case kUserData: w.OpName(g.id, "user_data"); break;
         default: break;
         }
     }
@@ -127,6 +138,14 @@ void GcnSpirvCtx::BeginPrelude() {
     // types must precede the functions, so it is declared here.
     ptrF32Fn = w.TypePointer(kStorageFunction, tF32);
     ptrBoolFn = w.TypePointer(kStorageFunction, tBool);
+    // The user-data push-constant block, when registered: struct
+    // root (the Vulkan PushConstant rule) holding one float[16].
+    if (userDataVar != 0) {
+        const uint32_t c16 = w.ConstU32(tU32, 16);
+        const uint32_t arr16 = w.TypeArray(tF32, c16);
+        const uint32_t block = w.TypeStruct(&arr16, 1);
+        ptrUserData = w.TypePointer(kStoragePushConstant, block);
+    }
 }
 
 void GcnSpirvCtx::EmitGlobals() {
@@ -166,6 +185,9 @@ void GcnSpirvCtx::EmitGlobals() {
         // for Function storage).
         case kVertIdx:
             w.OpVariableAt(g.id, ptrU32In, kStorageInput);
+            break;
+        case kUserData:
+            w.OpVariableAt(g.id, ptrUserData, kStoragePushConstant);
             break;
         default:
             break;

@@ -46,6 +46,21 @@ uint32_t GcnSpirvCtx::ExtInst3(uint32_t type, uint32_t instr, uint32_t a,
     return w.EmitOp(type, 12, ops, 5);
 }
 
+uint32_t GcnSpirvCtx::SgprF32(uint32_t code) {
+    if (userDataVar == 0 || code >= 8) return UndefF32();
+    // AccessChain: the struct member 0 (the float[16]), then the
+    // slot index = the stage base + the SGPR code. Result type =
+    // the element's pointer type (PushConstant storage).
+    const uint32_t zero = w.ConstU32(tU32, 0);
+    const uint32_t slot = w.ConstU32(tU32, userDataStageBase + code);
+    const uint32_t ops[3] = {userDataVar, zero, slot};
+    const uint32_t ptrF32Pc =
+        w.TypePointer(kStoragePushConstant, tF32);
+    const uint32_t elem =
+        w.EmitOp(ptrF32Pc, kOpAccessChain, ops, 3);
+    return w.EmitOp(tF32, kOpLoad, &elem, 1);
+}
+
 uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
     const Operand& o = inst.src[k];
     switch (o.field) {
@@ -81,9 +96,12 @@ uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
         *ok = true;
         return w.ConstF32(tF32, f);
     }
+    case OperandField::ScalarGpr:
+        *ok = true;
+        return SgprF32(o.code);  // s0..s7 = the user-data push block
     default:
         *ok = true;
-        return UndefF32();  // SGPRs/vcc/m0 = OpUndef until bindings
+        return UndefF32();  // vcc/m0/exec = OpUndef (no GCN semantics)
     }
 }
 

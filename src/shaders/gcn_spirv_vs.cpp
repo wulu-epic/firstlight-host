@@ -137,6 +137,7 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     const uint32_t texBufVar = c.RegTexBuf(iface.texBufSet,
                                            iface.texBufBinding);
     const uint32_t vertIdx = c.RegVertexIndex();
+    c.RegUserData(8);  // the VS's s0..s7 = the block's second half
     c.BeginPrelude();
     // Decorate the position output as the BuiltIn Position.
     c.w.OpDecorateLit(outPos, kDecBuiltIn, kBuiltInPosition);

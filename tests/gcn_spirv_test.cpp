@@ -517,4 +517,40 @@ TEST(gcn_spirv_movie_pair_opcode_surface_is_fully_covered) {
     CHECK_EQ(static_cast<size_t>(21),
              sizeof(surface) / sizeof(surface[0]));
 }
-
+TEST(gcn_spirv_ps_user_data_is_a_push_constant_block) {
+    // E-G5.2 wired: the PS's s0 threshold read loads from the
+    // user-data push-constant block (struct{float[16]}, slot 0) -
+    // no longer an OpUndef. The walk stays structurally clean and
+    // the module carries the array type + the access chain.
+    static const uint32_t psCode[] = {
+        0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+        0xF0800701u, 0x00000100u,
+        0xD34E0100u, 0x00000100u,
+        0x7E004B00u,
+        0x42000103u, 0x3ED55555u,
+        0xF8001C0Fu, 0x00000100u,
+        0xBF810000u,
+    };
+    GcnInst insts[64];
+    const uint32_t psN = DecodeAll(psCode, 14, insts);
+    CHECK(psN > 0);
+    std::vector<uint32_t> mod;
+    CHECK(TranslatePsToSpirv(insts, psN, GcnSpirvIntr{}, &mod));
+    // OpTypeArray (28) + OpTypeStruct (30) + OpAccessChain (82)
+    // present; the s0 read = the block load, not an OpUndef.
+    bool sawArray = false, sawStruct = false, sawChain = false;
+    size_t i = 5;  // past the header
+    while (i < mod.size()) {
+        const uint32_t wc = mod[i] >> 16;
+        CHECK(wc >= 1u && (i + wc) <= mod.size());
+        const uint16_t op = static_cast<uint16_t>(mod[i] & 0xFFFFu);
+        if (op == 28) sawArray = true;
+        if (op == 30) sawStruct = true;
+        if (op == 82) sawChain = true;
+        i += wc;
+    }
+    CHECK_EQ(i, mod.size());
+    CHECK_TRUE(sawArray);
+    CHECK_TRUE(sawStruct);
+    CHECK_TRUE(sawChain);
+}

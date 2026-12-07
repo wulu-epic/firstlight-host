@@ -208,6 +208,26 @@ uint32_t SpirvWriter::TypePointer(uint32_t storage, uint32_t pointee) {
     return id;
 }
 
+uint32_t SpirvWriter::TypeArray(uint32_t elemType, uint32_t length) {
+    for (const PairKey& k : arrMemo_) {
+        if (k.a == elemType && k.b == length) return k.id;
+    }
+    const uint32_t id = Id();
+    const uint32_t ops[3] = {id, elemType, length};
+    Op(28, ops, 3);
+    arrMemo_.push_back({elemType, length, id});
+    return id;
+}
+
+uint32_t SpirvWriter::TypeStruct(const uint32_t* members, uint32_t count) {
+    const uint32_t id = Id();
+    std::vector<uint32_t> ops(1 + count);
+    ops[0] = id;
+    for (uint32_t i = 0; i < count; ++i) ops[1 + i] = members[i];
+    Op(30, ops.data(), static_cast<uint32_t>(ops.size()));
+    return id;
+}
+
 uint32_t SpirvWriter::TypeFunction(uint32_t ret, const uint32_t* params,
                                    uint32_t count) {
     for (const FnKey& k : fnMemo_) {

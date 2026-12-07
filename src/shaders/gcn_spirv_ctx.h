@@ -17,6 +17,9 @@ namespace fl::shaders {
 constexpr uint16_t kOpUndef = 1;
 constexpr uint16_t kOpLoad = 61;
 constexpr uint16_t kOpCompositeConstruct = 80;
+constexpr uint16_t kOpAccessChain = 82;
+constexpr uint16_t kOpTypeArray = 28;
+constexpr uint16_t kOpTypeStruct = 30;
 constexpr uint16_t kOpCompositeExtract = 81;
 constexpr uint16_t kOpBitcast = 124;
 constexpr uint16_t kOpFMul = 133;
@@ -40,6 +43,7 @@ constexpr uint32_t kGlslPackHalf2x16 = 58;
 // Storage classes / decorations / models / modes.
 constexpr uint32_t kStorageInput = 1;
 constexpr uint32_t kStorageOutput = 3;
+constexpr uint32_t kStoragePushConstant = 6;
 constexpr uint32_t kStorageUniformConstant = 0;
 constexpr uint32_t kStorageFunction = 7;
 constexpr uint32_t kDecBuiltIn = 11;
@@ -83,10 +87,14 @@ struct GcnSpirvCtx {
         kTexBuf,
         kVcc,
         kVertIdx,
+        kUserData,
     };
     std::vector<Global> globals;
     uint32_t vVars[32] = {};
     uint32_t vccVar = 0;
+    uint32_t userDataVar = 0;      // the push-constant struct variable
+    uint32_t userDataStageBase = 0;  // 0 = PS half, 8 = VS half
+    uint32_t ptrUserData = 0;      // the struct's pointer type
 
     // --- allocation phase ---
     uint32_t RegOutV4(uint32_t location);
@@ -96,6 +104,11 @@ struct GcnSpirvCtx {
     uint32_t RegTexBuf(uint32_t set, uint32_t binding);
     uint32_t RegVcc();
     uint32_t RegVertexIndex();
+    // The user-data push-constant block: one float[16] array in a
+    // struct (Vulkan requires a struct root for PushConstant). The
+    // PS maps its s0..s7 onto slots 0..7, the VS onto 8..15 (the
+    // stage halves), per the E-G5.2 binding law.
+    uint32_t RegUserData(uint32_t stageBase);
 
     // --- emission phases ---
     void BeginPrelude();  // capability/ext import/types/memory model/
@@ -110,6 +123,10 @@ struct GcnSpirvCtx {
     uint32_t UndefF32();
     uint32_t Load(uint32_t var, uint32_t type);
     uint32_t SrcF32(const GcnInst& inst, uint32_t k, bool* ok);
+    // An SGPR read through the user-data push constants: s0..s7 =
+    // the stage's user-data slots (the SPIR-V block), anything else
+    // (system/undefined SGPRs, e.g. the s44 junk read) = OpUndef.
+    uint32_t SgprF32(uint32_t code);
     uint32_t SrcU32(const GcnInst& inst, uint32_t k, bool* ok);
     uint32_t ExtInst1(uint32_t type, uint32_t instr, uint32_t a);
     uint32_t ExtInst3(uint32_t type, uint32_t instr, uint32_t a, uint32_t b,

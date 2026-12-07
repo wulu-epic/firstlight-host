@@ -45,6 +45,10 @@ public:
     uint32_t TypeFunction(uint32_t ret, const uint32_t* params,
                           uint32_t count);
 
+    // Type instructions: {wc, id, operands...} - no result type.
+    uint32_t TypeArray(uint32_t elemType, uint32_t length);
+    uint32_t TypeStruct(const uint32_t* members, uint32_t count);
+
     // Constants (memoized by value bits).
     uint32_t ConstU32(uint32_t type, uint32_t value);
     uint32_t ConstF32(uint32_t type, float value);
@@ -120,6 +124,7 @@ private:
     std::vector<ImgKey> imgMemo_;
     std::vector<PairKey> sampImgMemo_;
     std::vector<PairKey> ptrMemo_;
+    std::vector<PairKey> arrMemo_;
     std::vector<FnKey> fnMemo_;
     std::vector<ConstKey> constMemo_;
 };
