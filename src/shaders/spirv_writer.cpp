@@ -15,7 +15,7 @@ namespace fl::shaders {
 
 namespace {
 constexpr uint32_t kMagic = 0x07230203u;
-constexpr uint16_t kVersion = 0x0100u;  // SPIR-V 1.0
+constexpr uint32_t kVersion = 0x00010000u;  // SPIR-V 1.0
 constexpr uint32_t kGenerator = 0u;     // firstlight-host
 }  // namespace
 
@@ -30,8 +30,60 @@ SpirvWriter::SpirvWriter() {
 
 uint32_t SpirvWriter::Id() { return ++bound_; }
 
+bool SpirvWriter::SafeBeforeConstants(uint16_t opcode) {
+    // The sections OpConstant may precede: debug + annotation
+    // (OpName 5, OpExtInstImport 11, OpMemoryModel 14, OpEntryPoint
+    // 15, OpExecutionMode 16, OpCapability 17, OpDecorate 71,
+    // OpMemberDecorate 72) and the type family itself (19..33).
+    if (opcode == 43) return true;  // a constant is its own section
+    return (opcode >= 5 && opcode <= 5) ||
+           (opcode >= 11 && opcode <= 17) || opcode == 71 ||
+           opcode == 72 || (opcode >= 19 && opcode <= 33);
+}
+
+// The constants family + type pointers, all of which must live in
+// the types/constants section (never in the function region): see
+// the deferral law in Op()/EmitOp().
+bool SpirvWriter::DeferWorthy(uint16_t opcode) {
+    // OpConstant(True 41 / False 42 / 43 / Composite 44) + 32.
+    return opcode == 43 || opcode == 32 || opcode == 42 ||
+           opcode == 41 || opcode == 44;
+}
+
 void SpirvWriter::Op(uint16_t opcode, const uint32_t* operands,
                      uint32_t count) {
+    if (DeferWorthy(opcode) && deferredFlush_ != kNoFlushPos) {
+        // The constants family defers as one: OpConstant 43,
+        // OpConstantFalse 40, OpConstantTrue 41, OpConstantComposite
+        // 44 - plus OpTypePointer 32 (a body-path type word: the
+        // push-constant access chain asks for the float pointer
+        // mid-function; types/constants may not live in the function
+        // declaration region; the Khronos spirv-val names each
+        // violation).
+        // OpConstant is legal only in the types/constants section,
+        // but the GCN translator emits literals from deep inside the
+        // body walk (the imm-float operand table, export zero-fills).
+        // While the preamble sections are still streaming (no spill
+        // point yet) a constant belongs inline exactly where it was
+        // asked for - types may NOT forward-reference constants
+        // (measured: OpTypeArray %float %uint_16 with a deferred
+        // length = "Operand requires a previous definition"). Once
+        // the body region started, defer and splice at the spill
+        // point in Take().
+        if (deferredFlush_ != kNoFlushPos) {
+            deferredConsts_.push_back(
+                (static_cast<uint32_t>(count + 1) << 16) | opcode);
+            deferredConsts_.insert(deferredConsts_.end(), operands,
+                                   operands + count);
+            return;
+        }
+    }
+    if (deferredFlush_ == kNoFlushPos && !SafeBeforeConstants(opcode)) {
+        // The first instruction outside the safe prefix = the spill
+        // point (an OpVariable starts the globals; a label starts the
+        // code). Constants splice before this word.
+        deferredFlush_ = words_.size();
+    }
     words_.push_back((static_cast<uint32_t>(count + 1) << 16) | opcode);
     words_.insert(words_.end(), operands, operands + count);
 }
@@ -256,6 +308,33 @@ uint32_t SpirvWriter::TypeFunction(uint32_t ret, const uint32_t* params,
     return id;
 }
 
+// Preallocated-result-id variants: the SPIR-V logical layout wants
+// a module's layout decorations (Block/ArrayStride/Offset) in the
+// annotation section BEFORE every OpType* word, but the decorations
+// name ids whose instructions come later - so the ids must be
+// reserved first and their type/constant instructions emitted at the
+// reserved ids afterwards (the Khronos spirv-val rejects the
+// decoration-in-type-section form, and the NVIDIA pipeline compiler
+// faults the process on such a module; measured 2026-12-08).
+void SpirvWriter::ConstU32At(uint32_t id, uint32_t type, uint32_t value) {
+    const uint32_t ops[3] = {type, id, value};
+    Op(43, ops, 3);
+}
+
+void SpirvWriter::TypeArrayAt(uint32_t id, uint32_t elemType,
+                              uint32_t length) {
+    const uint32_t ops[3] = {id, elemType, length};
+    Op(28, ops, 3);
+}
+
+void SpirvWriter::TypeStructAt(uint32_t id, const uint32_t* members,
+                               uint32_t count) {
+    std::vector<uint32_t> ops(1 + count);
+    ops[0] = id;
+    for (uint32_t i = 0; i < count; ++i) ops[1 + i] = members[i];
+    Op(30, ops.data(), static_cast<uint32_t>(ops.size()));
+}
+
 uint32_t SpirvWriter::ConstU32(uint32_t type, uint32_t value) {
     for (const ConstKey& k : constMemo_) {
         if (k.type == type && k.value[0] == value) return k.id;
@@ -284,6 +363,18 @@ uint32_t SpirvWriter::EmitOp(uint32_t resultType, uint16_t opcode,
                              const uint32_t* operands, uint32_t count) {
     // count-word + result type + result id + operands.
     const uint32_t id = Id();
+    if (DeferWorthy(opcode) && deferredFlush_ != kNoFlushPos) {
+        // A result-typed constant defers WHOLE (the operands below
+        // would otherwise append mid-function); Take() splices it at
+        // the spill point.
+        deferredConsts_.push_back(
+            (static_cast<uint32_t>(count + 3) << 16) | opcode);
+        deferredConsts_.push_back(resultType);
+        deferredConsts_.push_back(id);
+        deferredConsts_.insert(deferredConsts_.end(), operands,
+                               operands + count);
+        return id;
+    }
     const uint32_t ops[2] = {resultType, id};
     Op(opcode, ops, 2);
     words_.insert(words_.end(), operands, operands + count);
@@ -321,6 +412,29 @@ std::vector<uint32_t> SpirvWriter::Take() {
     // than the bound (the spec's physical-layout rule), so the bound
     // = the highest issued id + 1.
     words_[3] = bound_ + 1;
+    // Splice the deferred constants into the types/constants
+    // section: BEFORE the module's first instruction that does not
+    // belong to the preamble sections (the scan, not the emit-time
+    // cursor - many emission helpers write words_ directly, so the
+    // spill point is found from the finished stream). A module with
+    // no such instruction keeps them at the end (still valid - the
+    // section runs to the end of the module).
+    if (!deferredConsts_.empty()) {
+        size_t spill = words_.size();
+        size_t i = 5;
+        while (i < words_.size()) {
+            const uint16_t op =
+                static_cast<uint16_t>(words_[i] & 0xFFFFu);
+            if (!SafeBeforeConstants(op)) {
+                spill = i;
+                break;
+            }
+            i += words_[i] >> 16;
+        }
+        words_.insert(words_.begin() + static_cast<long>(spill),
+                      deferredConsts_.begin(), deferredConsts_.end());
+        deferredConsts_.clear();
+    }
     return std::move(words_);
 }
 

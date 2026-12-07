@@ -4,6 +4,9 @@
 // module is checked structurally (the word-count walk) and by
 // scanning for the pinned SPIR-V opcodes (L152's grammar numbers).
 
+#include <functional>
+#include <string>
+
 #include "shaders/gcn_spirv.h"
 #include "shaders/spirv_writer.h"
 
@@ -546,11 +549,128 @@ TEST(gcn_spirv_ps_user_data_is_a_push_constant_block) {
         const uint16_t op = static_cast<uint16_t>(mod[i] & 0xFFFFu);
         if (op == 28) sawArray = true;
         if (op == 30) sawStruct = true;
-        if (op == 82) sawChain = true;
+        if (op == 65) sawChain = true;  // OpAccessChain = 65
         i += wc;
     }
     CHECK_EQ(i, mod.size());
     CHECK_TRUE(sawArray);
     CHECK_TRUE(sawStruct);
     CHECK_TRUE(sawChain);
+}
+
+static size_t FirstWordIndex(const std::vector<uint32_t>& mod,
+                             const std::function<bool(uint16_t)>& pred) {
+    size_t i = 5;  // past the header
+    while (i < mod.size()) {
+        const uint16_t op = static_cast<uint16_t>(mod[i] & 0xFFFFu);
+        if (pred(op)) return i;
+        i += mod[i] >> 16;
+    }
+    return mod.size();
+}
+
+static bool LayoutDecoPrecedesTypes(const std::vector<uint32_t>& mod,
+                                     std::string* err) {
+    // Type-section family: OpTypeVoid(19) through OpTypeFunction(33).
+    // Layout decorations (Block 2 / ArrayStride 6 / Offset 35) may
+    // not follow the first one (the Khronos spirv-val: "Decorate is
+    // in an invalid layout section"; the NVIDIA compiler faults the
+    // process on such a module - measured 2026-12-08). glslang puts
+    // them in the annotation section ahead of every OpType*.
+    // Word shapes: OpDecorate = {wc,71,target,deco...},
+    // OpMemberDecorate = {wc,72,target,member,deco...}.
+    size_t layoutDeco = mod.size();
+    size_t i = 5;
+    while (i < mod.size()) {
+        const uint16_t op = static_cast<uint16_t>(mod[i] & 0xFFFFu);
+        if ((op == 71 || op == 72) && i + 3 < mod.size()) {
+            const uint32_t deco =
+                op == 71 ? mod[i + 2] : mod[i + 3];
+            if (deco == 2u || deco == 6u || deco == 35u) {
+                layoutDeco = i;
+                break;
+            }
+        }
+        i += mod[i] >> 16;
+    }
+    const size_t type = FirstWordIndex(mod, [](uint16_t op) {
+        return op >= 19 && op <= 33;
+    });
+    if (layoutDeco == mod.size()) {
+        *err = "no layout decorate (Block/ArrayStride/Offset) found";
+        return false;
+    }
+    if (layoutDeco > type) {
+        *err = "layout decorate follows the first type word";
+        return false;
+    }
+    return true;
+}
+
+TEST(gcn_spirv_layout_decorations_precede_types) {
+    // VS: the canary fixture (the texel-buffer fetch + push-constant
+    // block access path).
+    static const uint32_t vsCode[] = {
+        0xBEEB03FFu, 0x0000000Bu,  // s_mov_b32 vcc_hi (the canary VS)
+        0xEBF32000u, 0x80000100u,  // tbuffer_load_format_xyzw
+        0x7E000280u,               // v_mov_b32 v1, v0
+        0xF800020Fu, 0x00000605u,  // exp pos0
+    };
+    GcnInst vsIsa[32];
+    const uint32_t vsN = DecodeAll(vsCode, 7, vsIsa);
+    CHECK(vsN > 0);
+    VsSpirvIntr vsIface{};
+    vsIface.texBufBinding = 2;
+    std::vector<uint32_t> vsMod;
+    CHECK(TranslateVsToSpirv(vsIsa, vsN, vsIface, &vsMod));
+    std::string err;
+    CHECK(LayoutDecoPrecedesTypes(vsMod, &err));
+    if (!err.empty()) std::printf("  (vs: %s)\n", err.c_str());
+    // The Position output's OpVariable must EXIST: the interface list
+    // and the body's OpStore name the id, and an id referenced by the
+    // entry point with no variable definition is invalid (the
+    // Khronos spirv-val: "forward referenced IDs have not been
+    // defined"). The old emitter never emitted it for kPosV4.
+    uint32_t posId = 0;
+    size_t i = 5;
+    while (i < vsMod.size()) {
+        const uint16_t op = static_cast<uint16_t>(vsMod[i] & 0xFFFFu);
+        if (op == 71 && i + 3 < vsMod.size() &&
+            vsMod[i + 2] == 11u /* BuiltIn */ &&
+            vsMod[i + 3] == 0u /* Position */) {
+            posId = vsMod[i + 1];
+        }
+        i += vsMod[i] >> 16;
+    }
+    CHECK(posId != 0);
+    bool posVar = false;
+    i = 5;
+    while (i < vsMod.size()) {
+        const uint16_t op = static_cast<uint16_t>(vsMod[i] & 0xFFFFu);
+        // OpVariable(59): {wc, ptrType, resultId, storage}.
+        if (op == 59 && i + 3 < vsMod.size() &&
+            vsMod[i + 2] == posId) {
+            posVar = true;
+            break;
+        }
+        i += vsMod[i] >> 16;
+    }
+    CHECK(posVar);
+    // PS: the user-data block fixture (s0 threshold read).
+    static const uint32_t psCode[] = {
+        0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+        0xF0800701u, 0x00000100u,
+        0xD34E0100u, 0x00000100u,
+        0x7E004B00u,
+        0x42000103u, 0x3ED55555u,
+        0xF8001C0Fu, 0x00000100u,
+        0xBF810000u,
+    };
+    GcnInst psIsa[32];
+    const uint32_t psN = DecodeAll(psCode, 14, psIsa);
+    CHECK(psN > 0);
+    std::vector<uint32_t> psMod;
+    CHECK(TranslatePsToSpirv(psIsa, psN, GcnSpirvIntr{}, &psMod));
+    CHECK(LayoutDecoPrecedesTypes(psMod, &err));
+    if (!err.empty()) std::printf("  (ps: %s)\n", err.c_str());
 }

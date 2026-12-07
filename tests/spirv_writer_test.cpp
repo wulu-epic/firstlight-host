@@ -17,12 +17,63 @@ TEST(spirv_writer_header_and_packing) {
     std::vector<uint32_t> m = w.Take();
     // Header: magic, version, generator, bound, schema.
     CHECK_EQ(m[0], 0x07230203u);
+    // The version dword is (major<<16)|(minor<<8)|patch: SPIR-V 1.0 =
+    // 0x00010000. The Khronos spirv-val rejects 0x00000100 ("0.1.0")
+    // as an invalid header, and the NVIDIA pipeline compiler FAULTS
+    // the process on it (measured, 2026-12-08).
+    CHECK_EQ(m[1], 0x00010000u);
     CHECK_EQ(m[3], 1u);  // bound = the last id + 1 (still >= 1, no ids)
     CHECK_EQ(m[4], 0u);  // schema
     // The capability word: (wordcount 2 << 16) | OpCapability(17).
     CHECK_EQ(m[5], (2u << 16) | 17u);
     CHECK_EQ(m[6], 1u);
     CHECK_EQ(m.size(), 7u);
+}
+
+TEST(spirv_writer_consts_hoist_out_of_function_bodies) {
+    // The constant-deferral law: an OpConstant requested at ANY point
+    // (including after the body instructions start streaming) must
+    // land in the types/constants section, never inside a function
+    // (the Khronos spirv-val: "Constant cannot appear in a function
+    // declaration"; measured 2026-12-08 via the canary's exp
+    // zero-fill constants).
+    SpirvWriter w;
+    const uint32_t f = w.TypeFloat(32);
+    // A non-section instruction (OpReturn 253) = the spill boundary.
+    w.EmitVoidOp(253, nullptr, 0);
+    // A constant and a type pointer requested "in the body region".
+    const uint32_t c1 = w.ConstF32(f, 0.5f);
+    const uint32_t ptrPc = w.TypePointer(9u, f);  // PushConstant 9
+    const uint32_t c2 = w.ConstU32(f, 7u);
+    CHECK(c1 != c2);
+    const std::vector<uint32_t> m = w.Take();
+    size_t retIdx = m.size(), c1Idx = m.size(), c2Idx = m.size();
+    size_t pIdx = m.size();
+    size_t i = 5;
+    while (i < m.size()) {
+        const uint16_t op = static_cast<uint16_t>(m[i] & 0xFFFFu);
+        if (op == 253 && retIdx == m.size()) retIdx = i;
+        if (op == 43 && i + 3 < m.size()) {
+            // Word order: {wc|43, resultType, resultId, literal}.
+            if (m[i + 3] == 0x3F000000u) c1Idx = i;  // 0.5f bits
+            if (m[i + 3] == 7u) c2Idx = i;
+        }
+        if (op == 32 && i + 3 < m.size() &&
+            m[i + 2] == 9u && m[i + 3] == f) {
+            pIdx = i;
+        }
+        i += m[i] >> 16;
+    }
+    CHECK(retIdx != m.size());
+    CHECK(c1Idx != m.size());
+    CHECK(c2Idx != m.size());
+    CHECK(pIdx != m.size());
+    CHECK_EQ(m[c1Idx + 1], f);    // the named result type
+    CHECK_EQ(m[c1Idx + 3], 0x3F000000u);  // 0.5f bits
+    CHECK_EQ(m[c2Idx + 3], 7u);
+    CHECK(pIdx < retIdx);         // the deferred pointer hoists too
+    CHECK(c1Idx < retIdx);        // hoisted BEFORE the body word
+    CHECK(c2Idx < retIdx);
 }
 
 TEST(spirv_writer_ids_monotonic_and_bound) {

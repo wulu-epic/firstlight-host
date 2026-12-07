@@ -83,6 +83,9 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
             uint32_t built[4] = {0, 0, 0, 0};
             for (uint32_t comp = 0; comp < 4; ++comp) {
                 if ((inst.expEn & (1u << comp)) == 0) {
+                    // Constants are legal only in the types/constants
+                    // section; the writer hoists them there from any
+                    // call point (the writer's deferral law).
                     built[comp] = c.w.ConstF32(c.tF32, 0.0f);
                     continue;
                 }
@@ -104,6 +107,7 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
             uint32_t built[4] = {0, 0, 0, 0};
             for (uint32_t comp = 0; comp < 4; ++comp) {
                 if ((inst.expEn & (1u << comp)) == 0) {
+                    // Hoisted by the writer's constant-deferral law.
                     built[comp] = c.w.ConstF32(c.tF32, 0.0f);
                     continue;
                 }
@@ -139,8 +143,11 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     const uint32_t vertIdx = c.RegVertexIndex();
     c.RegUserData(8);  // the VS's s0..s7 = the block's second half
     c.BeginPrelude();
-    // Decorate the position output as the BuiltIn Position.
-    c.w.OpDecorateLit(outPos, kDecBuiltIn, kBuiltInPosition);
+    // The Position output's BuiltIn decoration is emitted inside the
+    // prelude's annotation pass (layout decorations + builtins must
+    // all precede the type section; the inline-after-types form is
+    // rejected by the Khronos spirv-val and faults the NVIDIA
+    // compiler - measured 2026-12-08).
     c.EmitGlobals();
     c.BeginFunction();
     // v0 enters as the vertex index (the GCN3 VS system value).

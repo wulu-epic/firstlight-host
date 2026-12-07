@@ -17,7 +17,12 @@ namespace fl::shaders {
 constexpr uint16_t kOpUndef = 1;
 constexpr uint16_t kOpLoad = 61;
 constexpr uint16_t kOpCompositeConstruct = 80;
-constexpr uint16_t kOpAccessChain = 82;
+// OpAccessChain = 65, NOT 82 (82 = OpCompositeInsert - the mispin
+// produced CompositeInsert-shaped block accesses that the Khronos
+// spirv-val rejects; verified against spirv.core.grammar.json,
+// 2026-12-08). Every other pinned op in this table survives the
+// grammar audit.
+constexpr uint16_t kOpAccessChain = 65;
 constexpr uint16_t kOpTypeArray = 28;
 constexpr uint16_t kOpTypeStruct = 30;
 constexpr uint16_t kOpCompositeExtract = 81;
@@ -66,6 +71,9 @@ struct GcnSpirvCtx {
     bool hasTexBuf = false;
     // Preallocated ids.
     uint32_t entry = 0;
+    uint32_t fnType = 0;           // the void() function type
+                                   // (declared IN the type section,
+                                   // never after the globals)
     uint32_t glsl = 0;
     uint32_t tF32 = 0, tU32 = 0, tBool = 0, tV2 = 0, tV4 = 0;
     uint32_t tImage2D = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
@@ -96,6 +104,9 @@ struct GcnSpirvCtx {
     uint32_t userDataVar = 0;      // the push-constant struct variable
     uint32_t userDataStageBase = 0;  // 0 = PS half, 8 = VS half
     uint32_t ptrUserData = 0;      // the struct's pointer type
+    uint32_t posVarId = 0;         // the Position output: its BuiltIn
+                                   // decoration lives in the prelude's
+                                   // annotation pass (before the types)
 
     // --- allocation phase ---
     uint32_t RegOutV4(uint32_t location);

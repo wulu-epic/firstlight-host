@@ -6,6 +6,10 @@
 namespace fl::shaders {
 namespace {
 constexpr uint16_t kOpStore = 62;
+// OpConstantFalse = 42 (verified against spirv.core.grammar.json,
+// 2026-12-08). The first mispin used 42's neighbor semantics backward
+// (an OpConstant-shaped word with no literal), the second 40 (an op
+// Vulkan does not define). OpConstantTrue = 41, OpConstant = 43.
 constexpr uint16_t kOpOpConstantFalse = 42;
 }  // namespace
 
@@ -18,7 +22,12 @@ uint32_t GcnSpirvCtx::RegOutV4(uint32_t location) {
 uint32_t GcnSpirvCtx::RegPosV4() {
     // The vertex Position output: BuiltIn only (a Location on a
     // builtin is illegal and crashed the NVIDIA pipeline compiler).
+    // The BuiltIn decoration itself is emitted in the prelude's
+    // annotation pass, NOT inline after the types (with layout
+    // decorations present, the Khronos spirv-val requires every
+    // OpDecorate before the type section; measured 2026-12-08).
     const uint32_t id = w.Id();
+    posVarId = id;
     globals.push_back({id, kPosV4, 0, 0});
     return id;
 }
@@ -97,6 +106,18 @@ void GcnSpirvCtx::BeginPrelude() {
     if (model == kModelFragment) {
         w.OpExecutionMode(entry, kModeOriginUpperLeft);
     }
+    // The user-data block's ids are RESERVED here so the layout
+    // decorations can name them in the annotation section below (the
+    // Khronos spirv-val rejects layout decorations placed inside the
+    // type section - "Decorate is in an invalid layout section" - and
+    // the NVIDIA compiler faults the process on such a module;
+    // measured 2026-12-08; glslang does the same forward placement).
+    uint32_t pcC16Id = 0, pcArrId = 0, pcBlockId = 0;
+    if (userDataVar != 0) {
+        pcC16Id = w.Id();
+        pcArrId = w.Id();
+        pcBlockId = w.Id();
+    }
     // Debug (OpName) and annotation (OpDecorate) sections come
     // before the type section in the logical layout, so the
     // registered globals' names and decorations flush here.
@@ -140,6 +161,20 @@ void GcnSpirvCtx::BeginPrelude() {
             break;
         }
     }
+    // The block's layout decorations, hoisted into the annotation
+    // section (ArrayStride 16 for the float[16] member, Block on the
+    // root struct, Offset 0 for member 0 - the Vulkan PushConstant
+    // rule). The decorated ids carry forward references to
+    // instructions emitted below, which SPIR-V permits for
+    // decorations (glslang modules do exactly this).
+    if (userDataVar != 0) {
+        w.OpDecorateLit(pcArrId, 6, 16);   // ArrayStride 16
+        w.OpDecorate(pcBlockId, 2);        // Block
+        w.OpMemberDecorateLit(pcBlockId, 0, 35, 0);  // Offset 0
+    }
+    if (posVarId != 0) {
+        w.OpDecorateLit(posVarId, kDecBuiltIn, kBuiltInPosition);
+    }
     // The type section comes after the entry point/execution mode.
     tF32 = w.TypeFloat(32);
     tU32 = w.TypeInt(32, 0);
@@ -159,20 +194,19 @@ void GcnSpirvCtx::BeginPrelude() {
     // types must precede the functions, so it is declared here.
     ptrF32Fn = w.TypePointer(kStorageFunction, tF32);
     ptrBoolFn = w.TypePointer(kStorageFunction, tBool);
+    // The void() function type lives in the TYPE SECTION: declaring
+    // it after the globals (the old BeginFunction emission) put a
+    // type word inside the globals region (invalid logical layout).
+    fnType = w.TypeFunction(w.TypeVoid(), nullptr, 0);
     // The user-data push-constant block, when registered: struct
-    // root (the Vulkan PushConstant rule) holding one float[16].
+    // root (the Vulkan PushConstant rule) holding one float[16]. The
+    // ids come from the reservation above; the decorations were
+    // already emitted in the annotation section.
     if (userDataVar != 0) {
-        const uint32_t c16 = w.ConstU32(tU32, 16);
-        const uint32_t arr16 = w.TypeArray(tF32, c16);
-        // The runtime layout rule: arrays inside a Block-decorated
-        // struct must carry ArrayStride (16 bytes for f32 scalars).
-        w.OpDecorateLit(arr16, 6, 16);
-        const uint32_t block = w.TypeStruct(&arr16, 1);
-        // The Vulkan PushConstant rule: the block's root struct must
-        // carry the Block decoration (2) and each member an Offset.
-        w.OpDecorate(block, 2);
-        w.OpMemberDecorateLit(block, 0, 35, 0);  // Offset 0
-        ptrUserData = w.TypePointer(kStoragePushConstant, block);
+        w.ConstU32At(pcC16Id, tU32, 16);
+        w.TypeArrayAt(pcArrId, tF32, pcC16Id);
+        w.TypeStructAt(pcBlockId, &pcArrId, 1);
+        ptrUserData = w.TypePointer(kStoragePushConstant, pcBlockId);
     }
 }
 
@@ -185,6 +219,13 @@ void GcnSpirvCtx::EmitGlobals() {
     for (const Global& g : globals) {
         switch (g.kind) {
         case kOutV4:
+        case kPosV4:
+            // The Position output shares the Output v4 pointer; its
+            // OpVariable MUST exist - the entry-point interface list
+            // and the body's OpStore name the id, and a variable-less
+            // id is invalid (the Khronos spirv-val: "forward
+            // referenced IDs have not been defined"; measured
+            // 2026-12-08 - the old switch let kPosV4 fall through).
             w.OpVariableAt(g.id, ptrV4Out, kStorageOutput);
             break;
         case kInV4:
@@ -224,13 +265,28 @@ void GcnSpirvCtx::EmitGlobals() {
 }
 
 void GcnSpirvCtx::BeginFunction() {
-    const uint32_t fnT = w.TypeFunction(w.TypeVoid(), nullptr, 0);
-    const uint32_t body[2] = {0u, fnT};
+    // The void() function type was declared in the prelude's type
+    // section (see BeginPrelude) - the globals must close before the
+    // function region starts.
+    const uint32_t body[2] = {0u, fnType};
     // The function's result id IS the entry point's id (the
     // OpEntryPoint must name the function, so the id was
     // preallocated in BeginPrelude).
     w.EmitOpAt(w.TypeVoid(), entry, kOpFunction, body, 2);
     w.EmitLabel();
+    // ALL function-scope scratch variables are declared HERE, as the
+    // first instructions of the first block: SPIR-V requires every
+    // OpVariable in a function to lead the first block (the Khronos
+    // spirv-val: "All OpVariable instructions in a function must be
+    // the first instructions in the first block"; the lazy per-
+    // register allocation used to create them mid-block). Unused
+    // variables are legal; the pre-allocation also keeps ids stable.
+    {
+        const uint32_t st[1] = {kStorageFunction};
+        for (uint32_t idx = 0; idx < 32; ++idx) {
+            vVars[idx] = w.EmitOp(ptrF32Fn, kOpVariable, st, 1);
+        }
+    }
     // vcc: a function-storage variable declared in the first block,
     // initialized false (the compares overwrite it before any
     // select).

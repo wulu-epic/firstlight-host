@@ -55,6 +55,14 @@ public:
     uint32_t ConstU32(uint32_t type, uint32_t value);
     uint32_t ConstF32(uint32_t type, float value);
 
+    // Preallocated-result-id variants: reserve the ids with Id(),
+    // let the annotation section name them, emit the instructions
+    // here afterwards (the layout-decorations-before-types rule).
+    void ConstU32At(uint32_t id, uint32_t type, uint32_t value);
+    void TypeArrayAt(uint32_t id, uint32_t elemType, uint32_t length);
+    void TypeStructAt(uint32_t id, const uint32_t* members,
+                      uint32_t count);
+
     // Value instructions: result type + fresh id + operands.
     // EmitOp with a preallocated result id: the word order is
     // count, result type, result id, then the operands.
@@ -81,6 +89,12 @@ public:
     std::vector<uint32_t> Take();
 
 private:
+    static bool SafeBeforeConstants(uint16_t opcode);
+    // The constants family + OpTypePointer: never legal in the
+    // function region; past the preamble these defer to the
+    // types/constants section (spliced at Take).
+    bool DeferWorthy(uint16_t opcode);
+
     struct VecKey {
         uint32_t comp;
         uint32_t count;
@@ -115,6 +129,13 @@ private:
     void PushString(const char* s);
 
     std::vector<uint32_t> words_;
+    // The SPIR-V constant-deferral law: OpConstant is legal only in
+    // the types/constants section; every constant the translator asks
+    // for at ANY point lands there (Take splices them at the first
+    // non-section instruction, recorded when it is emitted).
+    std::vector<uint32_t> deferredConsts_;
+    static constexpr size_t kNoFlushPos = static_cast<size_t>(-1);
+    size_t deferredFlush_ = kNoFlushPos;
     uint32_t bound_ = 0;
     uint32_t voidId_ = 0;
     uint32_t f32Id_ = 0;

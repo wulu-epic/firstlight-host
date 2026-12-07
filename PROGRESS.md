@@ -10,10 +10,22 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   pair compiles compute AND graphics rc=0 on this host, and vkcube is
   green with all hooks loaded - the dev host was never broken. L160's
   conclusion is superseded. THE CURRENT GATE: the canary child
-  ("flboot --g5canary") now SEGFAULTS inside vkCreateGraphicsPipelines
-  on the translator's OWN synthetic pair (exit 139 at "creating...",
-  investigation 7 in the block below) - the harness-versus-content
-  discriminating probe (E82) is the next action.
+  ("flboot --g5canary") SEGFAULTED on the translator's OWN synthetic
+  pair; the E82 harness-versus-content probe landed on CONTENT and
+  the Khronos spirv-val named SEVEN writer defects (bad header
+  version, layout decorations inside the type section, a late
+  BuiltIn Position, a missing kPosV4 OpVariable, OpAccessChain
+  mispinned 82-instead-of-65 plus ConstantFalse mispinned 42-then-40,
+  and type/constant words emitted mid-function) - ALL FIXED (the
+  writer gains a constant-deferral law, the prelude owns the
+  annotation pass, all 32 scratch variables pre-declare in the first
+  block); both dumped modules are now spirv-val VALID and
+  "flboot --g5canary" EXITS 0 ("[g5-canary] rc=0") - THE CANARY GATE
+  IS GREEN (investigation 7 resolved, E82-E84 in the block below).
+  NEXT: the live boot = the G5 acceptance run (the splash renders
+  through the engine's own draws). An E84 standalone finding: the
+  MSVC fl_tests process exits 3 AFTER its full pass (pre-existing,
+  reproduced on a pristine tree) - followup.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -535,6 +547,69 @@ RESUME path restores the fault-time FS.base.  Fix: emulate the
 `mov r64/r32, fs:[disp32]` family in the handler (set the destination
 register from the real TCB memory, advance RIP) - immune to the
 resume clobber.  120s runs now complete with zero stuck-heals.
+
+**INVESTIGATION 7 RESOLVED (session 38): the canary segfault was the
+translator's own malformed SPIR-V, found by disciminating probe
+experiments and named by the Khronos spirv-val (the SDK validator)
+as the external judge.** The environment-vs-content question (E82)
+resolved to CONTENT: the clean-room harness reproduced the segfault
+with the canary's translated words and was green with the reference
+pair in the identical shape; then spirv-val, run on the dumped
+words, named each defect one by one. The defect list (all fixed,
+full suite 469 clang):
+1. header version emitted 0x00000100 ("0.1.0") instead of
+   0x00010000 (1.0) - the Khronos validator rejects the header
+   outright and the NVIDIA compiler faulted the process on it.
+2. layout decorations (ArrayStride/Block/Offset) emitted INSIDE the
+   type section - glslang places them in the annotation section
+   ahead of every OpType*; spirv-val: "Decorate is in an invalid
+   layout section". The internals now reserve the ids first and
+   decorate in the prelude's annotation pass.
+3. the BuiltIn Position decorate lived after the types - hoisted
+   into the prelude's annotation pass (GcnSpirvCtx::posVarId).
+4. kPosV4 never emitted its OpVariable (it fell through the
+   EmitGlobals switch to default) - the entry-point interface and
+   the body's OpStore referenced an undefined id; spirv-val:
+   "forward referenced IDs have not been defined".
+5. OP-CODE TABLE MISPINS: kOpAccessChain = 82 (82 =
+   OpCompositeInsert; the real AccessChain = 65) - every block
+   access was a CompositeInsert-shaped word; kOpOpConstantFalse =
+   42 (OpConstant!) then a 40 attempt - the grammar says 42
+   (verified against spirv.core.grammar.json). EVERY other pinned
+   opcode in gcn_spirv_ctx.h survives the grammar audit.
+6. constants + type pointers emitted mid-function (the imm-float
+   operand table, ConstantFalse init, the push-constant accessor's
+   pointer) - the writer's new DEFERRAL LAW: DeferWorthy ops
+   (43/41/42/44 + TypePointer 32) requested past the preamble
+   section boundary defer and splice into the types/constants
+   section at Take() (TDD: spirv_writer_consts_hoist_out_of_
+   function_bodies); preamble-time requests stay inline (types may
+   NOT forward-reference constants: OpTypeArray %float %uint_16).
+7. lazy per-register OpVariables mid-block - all 32 v-scratch
+   variables now pre-declared as the first instructions of the
+   first block (spirv-val's function-variable rule); fnType (the
+   void() function type) declared in the prelude's type section
+   instead of after the globals.
+E83 - after fixes 1-7: can_vs.spv + can_ps.spv BOTH VALID under
+spirv-val; the clean-room harness returns pipeline rc=0 with the
+translated pair; "flboot --g5canary" exits 0 ("[g5-canary] rc=0")
+- THE CANARY GATE IS GREEN, the in-process compile may flip live.
+E84 - the MSVC side: all 468 tests pass (the clang-cl-only
+variadic-capture test is skipped by design) BUT the process exits
+3 AFTER the "N tests passed" summary; REPRODUCED ON A PRISTINE
+TREE (git stash), so it predates this session's work - needs its
+own small investigation (post-exit teardown or CRT abort path).
+
+### L162 DEFECT LEDGER (fact table)
+| def | symptom (spirv-val) | fix | test |
+|---|---|---|---|
+| 1 header version | "Invalid SPIR-V header" | kVersion 0x00010000 (u32) | spirv_writer_header_and_pinning |
+| 2 layout deco in type section | "Decorate is in an invalid layout section" | reserved ids + annotation-pass decorations | gcn_spirv_layout_decorations_precede_types |
+| 3 BuiltIn Position late | same | ctx prelude decorate (posVarId) | same test |
+| 4 kPosV4 no OpVariable | "forward referenced IDs have not been defined" | EmitGlobals kOutV4/kPosV4 share the Output var | same test (posVar exists) |
+| 5 AccessChain=82 | word rendered as OpCompositeInsert | kOpAccessChain = 65 | gcn_spirv_ps_user_data_* pins 65 |
+| 6 ConstantFalse=42->40->42 | "Invalid opcode: 40" | kOpOpConstantFalse = 42 (grammar) | suite |
+| 7 consts/pointers in functions | "Constant cannot appear in a function declaration" (et al) | the writer deferral law + pre-block variables + fnType in prelude | spirv_writer_consts_hoist_* |
 
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 
