@@ -2,29 +2,25 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 (session 38 - **THE -13 VERDICT
-  RESCINDED (L161): the blocker was the probe's OWN fixture (LoadSpv
-  stripped the 20-byte SPIR-V header; vkCreateShaderModule accepts
-  headerless code, the driver fails any pipeline using it with a
-  silent VK_ERROR_UNKNOWN).** With the header included the reference
-  pair compiles compute AND graphics rc=0 on this host, and vkcube is
-  green with all hooks loaded - the dev host was never broken. L160's
-  conclusion is superseded. THE CURRENT GATE: the canary child
-  ("flboot --g5canary") SEGFAULTED on the translator's OWN synthetic
-  pair; the E82 harness-versus-content probe landed on CONTENT and
-  the Khronos spirv-val named SEVEN writer defects (bad header
-  version, layout decorations inside the type section, a late
-  BuiltIn Position, a missing kPosV4 OpVariable, OpAccessChain
-  mispinned 82-instead-of-65 plus ConstantFalse mispinned 42-then-40,
-  and type/constant words emitted mid-function) - ALL FIXED (the
-  writer gains a constant-deferral law, the prelude owns the
-  annotation pass, all 32 scratch variables pre-declare in the first
-  block); both dumped modules are now spirv-val VALID and
-  "flboot --g5canary" EXITS 0 ("[g5-canary] rc=0") - THE CANARY GATE
-  IS GREEN (investigation 7 resolved, E82-E84 in the block below).
-  NEXT: the live boot = the G5 acceptance run (the splash renders
-  through the engine's own draws). An E84 standalone finding: the
-  MSVC fl_tests process exits 3 AFTER its full pass (pre-existing,
+- **Last updated:** 2026-12-08 (session 38 close - **THE CANARY GATE
+  IS GREEN AND THE CONTENT IS FULLY EXONERATED: the -13 verdict
+  rescinded (L161: the probe's own fixture stripped the SPIR-V
+  header; the host was never broken), all SEVEN translator writer
+  defects fixed (L162), the canary child exits 0 repeatedly, and the
+  REAL movie pair - dumped live via the env-gated FL_G5_DUMPDIR
+  diagnostic - validates clean under the Khronos spirv-val.** The
+  CURRENT GATE is INVESTIGATION 8: the LIVE process still faults
+  (0xc0000005 inside nvoglv64) during its own in-process
+  vkCreateGraphicsPipelines while every clean-room variant passes
+  (main thread, worker thread, windowed+hooked); the fault chain
+  passes through the OBS graphics-hook wrapper, the worker's FS base
+  tears to 0 mid-sequence (measured directly), and the system-wide
+  injector of graphics-hook64 with OBS closed is unidentified.
+  Hypotheses + evidence table in the INVESTIGATION 8 block below.
+  NEXT: the factor-isolation experiments (harness + VEH filter,
+  harness + memory maps, harness + wrfsbase bystander) and the
+  injector identification. An E84 standalone finding: the MSVC
+  fl_tests process exits 3 AFTER its full pass (pre-existing,
   reproduced on a pristine tree) - followup.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
@@ -496,12 +492,13 @@ measurement).
 | H2 | the canary HARNESS state (layout bindings/PC range, render pass, dynamic viewport/scissor) is driver-fatal for these tiny shaders | untested so far | ref-pair probe used different state and worked; state looks textbook | same harness, ref words instead of translated | segfault with ref words too = H2 | low |
 | H3 | the child's process environment (hooks loaded in flboot) is the trigger | vkcube WITH hooks is green, so weak | the probe runs under the same shell and is green | probe result carries over (same env) | n/a unless probe stays green while the child faults | low |
 
-### Next action (E82, highest information gain)
-A single /tmp probe run discriminates H1 vs H2 vs H3: dump the
-translator's canary words to /tmp/can_vs.spv + /tmp/can_ps.spv (small
-/TMP tool built against the repo translator sources, disposable),
-then the harness runs the canary's exact chain first with those
-words, then with the ref pair.
+### Next action (E91, highest information gain)
+The factor-isolation family in the INVESTIGATION 8 block below:
+one live-process factor per harness run (VEH filter present /
+direct-memory maps / a wrfsbase'd bystander thread), then the
+injector hunt for graphics-hook64 (the hook loads with OBS closed).
+The stale canary-content probe (E82) is CLOSED - superseded by the
+E86/E87 exonerations.
 
 ## Open investigation (skill ?3/?5) - STANDING BLOCK
 

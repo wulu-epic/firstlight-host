@@ -100,14 +100,17 @@ grammar-driven structural validation, and are ACCEPTED by the real
 NVIDIA driver (vkCreateShaderModule = VK_SUCCESS); the translated
 SPIR-V is cached per (shader hash, layout). The remaining gap = the
 YUV->BGRA composite (G3's sampled image + the SGPR/user-data
-bindings). G5 (2026-12-07, L158-L159): the engine's own draws execute
+bindings). G5 (2026-12-07/08, L158-L162): the engine's own draws execute
 through the frame executor (the real 0x2D packets, the state-fed
 user data/surfaces, the movie-pair pipelines assembled from the
 cached translations) and the renderer gates its in-process pipeline
-compile behind a disposable canary child (flboot --g5canary) - the
-dev host's injected-hook ecosystem breaks the driver's shader
-compiler (measured), so the live path = dormant-with-survival there
-and the gate flips green on a hook-free host.
+compile behind a disposable canary child (flboot --g5canary), which
+now passes repeatedly (L162; the -13 blocker was the probe's own
+header-stripping fixture, L161 - the host was never broken). The
+REMAINING gap (investigation 8, E85-E91): the LIVE process still
+faults 0xc0000005 inside nvoglv64 during its own in-process create
+while the clean variants pass; the FS-base tear + the injected
+graphics-hook ecosystem are the suspects under test.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
