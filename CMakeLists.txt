@@ -51,6 +51,7 @@ add_library(fl_host STATIC
  src/hle/libgnm_regstate.cpp
   src/hle/libgnm_shblob.cpp
   src/shaders/gcn_decode.cpp
+  src/shaders/gcn_inst.cpp
   src/hle/libgnm_pm4_census.cpp
   src/hle/libgnm_queue.cpp
   src/hle/libgnm_state.cpp
@@ -228,6 +229,7 @@ add_executable(fl_tests
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
   tests/gcn_decode_test.cpp
+  tests/gcn_inst_test.cpp
   tests/vulkan_loader_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp

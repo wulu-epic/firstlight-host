@@ -2,6 +2,7 @@
 
 #include "base/log.h"
 #include "libgnm_queue.h"
+#include "shaders/gcn_inst.h"
 
 #include <atomic>
 
@@ -73,6 +74,22 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
             "[g4-prog]   d%03d.. %08x %08x %08x %08x %08x %08x %08x %08x",
             q, w[q], w[q + 1], w[q + 2], w[q + 3], w[q + 4], w[q + 5],
             w[q + 6], w[q + 7]);
+    }
+    // Decoded instruction walk (uses the operand-level decoder; stops
+    // at s_endpgm or the code boundary; literal dwords are consumed).
+    const uint32_t endpgmAt = fl::shaders::WalkInstructionsToEndpgm(
+        w, tailAt);
+    for (uint32_t d = 0; d < endpgmAt;) {
+        const fl::shaders::GcnInst inst =
+            fl::shaders::DecodeInstruction(w + d, tailAt - d);
+        if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
+            inst.opcode == 1) {
+            break;
+        }
+        FL_LOG("[g4-prog]   isa d%03u %08x len=%u", d,
+               static_cast<uint32_t>(inst.hex & 0xFFFFFFFFu),
+               inst.lengthDwords);
+        d += inst.lengthDwords;
     }
 }
 
