@@ -168,3 +168,11 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   dst[0]; VGPR codes normalized (shadPS4 convention). The movie
   PS's flow reads coherently now (the two-range transfer curve).
   The gcn-to-SPIR-V translator is next.
+- **2026-12-06 (G4 slice 5):** the gcn-to-SPIR-V translator landed
+  (src/shaders/gcn_spirv.{h,cpp}, TDD, 6 tests, suite 450 clang):
+  the movie-PS opcode surface maps to SPIR-V (OpSelect/FMul/Fma/
+  PackHalf2x16/Exp2/Log2/FOrdGreaterThanEqual/varying loads/
+  OpImageSampleImplicitLod/EXP stores; registers = function
+  variables; SGPR reads = OpUndef until the binding slice). LIVE:
+  the real movie PS translates to 709 words with a clean structural
+  walk. Next: vkCreateShaderModule validation + the VS translation.
