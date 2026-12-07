@@ -11,6 +11,40 @@ using fl::shaders::GcnInst;
 using fl::shaders::OperandField;
 using fl::shaders::WalkInstructionsToEndpgm;
 
+TEST(gcn_inst_vop2_madak_additional_literal) {
+    // v_madak_f32 (VOP2 op 33) carries an ADDITIONAL literal dword (the
+    // KIMM constant, shadPS4 HasAdditionalLiteral) beyond its 32-bit
+    // word - it consumes the next dword as its K source.
+    static const uint32_t code[3] = {0x4202012Cu, 0xDEADBEEFu, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 3);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::VOP2);
+    CHECK_EQ(inst.opcode, 33);  // V_MADAK_F32
+    CHECK_EQ(inst.lengthDwords, 2);
+    CHECK_EQ(inst.srcCount, 3);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[2].field),
+             static_cast<uint32_t>(OperandField::LiteralConst));
+    CHECK_EQ(inst.src[2].code, 0xDEADBEEFu);
+    // The walk must skip the K literal so s_endpgm lands at d2.
+    CHECK_EQ(WalkInstructionsToEndpgm(code, 3), 2);
+}
+
+TEST(gcn_inst_sopk_setreg_imm32_additional_literal) {
+    // s_setreg_imm32_b32 (SOPK op 21) is a 64-bit form: the SIMM16's
+    // hwRegId rides in SIMM16 and the 32-bit value = the next dword.
+    // op21 sdst=s6, simm encodes size/offset/reg; + literal dword.
+    static const uint32_t code[3] = {
+        0xB0000000u | (21u << 23) | (6u << 16), 0x12345678u, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 3);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::SOPK);
+    CHECK_EQ(inst.opcode, 21);  // S_SETREG_IMM32_B32
+    CHECK_EQ(inst.lengthDwords, 2);
+    CHECK_EQ(inst.srcCount, 1);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
+             static_cast<uint32_t>(OperandField::LiteralConst));
+    CHECK_EQ(inst.src[0].code, 0x12345678u);
+    CHECK_EQ(WalkInstructionsToEndpgm(code, 3), 2);
+}
+
 TEST(gcn_inst_vop1_literal_consumes_dword) {
     // v_mov_b32 v0, <literal>: src0 code 255 -> the next dword is the
     // literal value and the instruction occupies 2 dwords.

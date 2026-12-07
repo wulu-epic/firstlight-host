@@ -3,6 +3,7 @@
 #include "base/log.h"
 #include "libgnm_queue.h"
 #include "shaders/gcn_inst.h"
+#include "shaders/gcn_names.h"
 
 #include <atomic>
 
@@ -86,9 +87,10 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
             inst.opcode == 1) {
             break;
         }
-        FL_LOG("[g4-prog]   isa d%03u %08x len=%u", d,
+        FL_LOG("[g4-prog]   isa d%03u %08x len=%u %s", d,
                static_cast<uint32_t>(inst.hex & 0xFFFFFFFFu),
-               inst.lengthDwords);
+               inst.lengthDwords,
+               fl::shaders::OpcodeName(inst.encoding, inst.opcode));
         d += inst.lengthDwords;
     }
 }

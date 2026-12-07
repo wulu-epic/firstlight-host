@@ -183,10 +183,26 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
         default:
             break;
     }
-    // The literal rule (shadPS4 decodeLiteralConstant): only 32-bit
-    // instructions; an inline literal (a src operand whose code is 255)
-    // consumes the following dword as its value.
-    if (head.lengthDwords == 1) {
+    // The literal rules (shadPS4 decodeLiteralConstant):
+    // (1) HasAdditionalLiteral: V_MADMK_F32/V_MADAK_F32 (VOP2) and
+    //     S_SETREG_IMM32_B32 (SOPK) append their literal dword as an
+    //     extra source and short-circuit the operand scan.
+    // (2) Otherwise a src operand whose code is 255 (LiteralConst)
+    //     consumes the following dword as its value.
+    const bool additionalLiteral =
+        (inst.encoding == InstEncoding::VOP2 &&
+         (inst.opcode == 32 || inst.opcode == 33)) ||
+        (inst.encoding == InstEncoding::SOPK && inst.opcode == 21);
+    if (additionalLiteral) {
+        if (inst.lengthDwords < maxDwords) {
+            inst.src[inst.srcCount] = Src(255);
+            inst.src[inst.srcCount].code = code[inst.lengthDwords];
+            inst.srcCount += 1;
+            inst.literalDword = code[inst.lengthDwords];
+            inst.hasLiteral = true;
+            inst.lengthDwords += 1;
+        }
+    } else {
         for (uint32_t k = 0; k < inst.srcCount; ++k) {
             if (inst.src[k].code == 255) {
                 if (inst.lengthDwords < maxDwords) {
