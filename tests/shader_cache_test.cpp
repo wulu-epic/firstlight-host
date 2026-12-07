@@ -8,12 +8,13 @@
 
 #include <cstdio>
 
+#include <windows.h>
+
 #include "shaders/gcn_spirv.h"
 #include "shaders/spirv_writer.h"
 #include "test_harness.h"
 
 namespace {
-
 // The synthetic movie-PS fixture (mirrors tests in gcn_spirv_test):
 // interp, sample, gamma log/mul/exp, madak, cndmask, pack, EXP MRT0.
 const uint32_t kPsCode[] = {
@@ -205,3 +206,68 @@ TEST(translate_cached_rejects_outside_the_subset) {
     CHECK_EQ(static_cast<uint64_t>(2), cache.Misses());
     CHECK_EQ(static_cast<uint64_t>(0), cache.Hits());
 }
+
+// E87: the FL_G5_DUMPDIR diagnostic (env-gated, silent when unset).
+// The dump name = the same program hash TranslateCached computed, so
+// the test locates the file by directory scan.
+static bool FindDumpedSpv(const char* dir, const char* prefix,
+                          char* outPath, size_t cap) {
+    char wild[MAX_PATH];
+    snprintf(wild, sizeof wild, "%s\\%s*.spv", dir, prefix);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE h = FindFirstFileA(wild, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    snprintf(outPath, cap, "%s\\%s", dir, fd.cFileName);
+    FindClose(h);
+    return true;
+}
+
+TEST(translate_cached_env_dump_writes_module_on_first_translate) {
+    char original[512] = {};
+    const bool had = GetEnvironmentVariableA("FL_G5_DUMPDIR", original,
+                                             sizeof original) > 0;
+    char tmpDir[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmpDir);
+    char dir[MAX_PATH];
+    snprintf(dir, sizeof dir, "%sfl_g5_dump_test", tmpDir);
+    CreateDirectoryA(dir, nullptr);
+    {
+        // Leftovers from an earlier run would fake the match: clear
+        // any previous dump of this translate first.
+        char old_[MAX_PATH];
+        while (FindDumpedSpv(dir, "ps_", old_, sizeof old_)) {
+            DeleteFileA(old_);
+        }
+    }
+
+    fl::shaders::GcnInst isa[16];
+    const uint32_t n = DecodeAll(kPsCode, sizeof kPsCode / 4, isa);
+    fl::shaders::ShaderCache cache;
+    SetEnvironmentVariableA("FL_G5_DUMPDIR", dir);
+    std::vector<uint32_t> out;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &out, &cache));
+
+    // A second translate of the same stream = a cache hit: silent
+    // (no NEW file; the one file maps the hash).
+    std::vector<uint32_t> out2;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &out2, &cache));
+    char dumped[MAX_PATH];
+    CHECK(FindDumpedSpv(dir, "ps_", dumped, sizeof dumped));
+    if (FindDumpedSpv(dir, "ps_", dumped, sizeof dumped)) {
+        HANDLE h = CreateFileA(dumped, GENERIC_READ, FILE_SHARE_READ,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) {
+            CHECK_EQ(static_cast<uint64_t>(out.size() * 4),
+                     static_cast<uint64_t>(GetFileSize(h, nullptr)));
+            CloseHandle(h);
+        }
+    }
+    // The env restored exactly as found (set or unset).
+    if (had) {
+        SetEnvironmentVariableA("FL_G5_DUMPDIR", original);
+    } else {
+        SetEnvironmentVariableA("FL_G5_DUMPDIR", nullptr);
+    }
+}
+

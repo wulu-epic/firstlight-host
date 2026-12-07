@@ -2,6 +2,15 @@
 
 #include "shaders/shader_cache.h"
 
+#include <cstdio>
+
+#ifdef WIN32_LEAN_AND_MEAN
+#undef WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include "base/log.h"
+
 #include "shaders/gcn_spirv.h"
 
 namespace fl::shaders {
@@ -108,6 +117,29 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
              : TranslateVsToSpirv(isa, count, VsSpirvIntr{}, out);
     if (translated) {
         cache->Insert(key, *out);
+        // TEMPORARY E87 probe (revert after the live diagnosis): dump
+        // every first-time translation for the external validators.
+        {
+            char dir[256] = {};
+            const DWORD dlen = GetEnvironmentVariableA(
+                "FL_G5_DUMPDIR", dir, sizeof dir);
+            if (dlen > 0 && dlen < sizeof dir && dir[0]) {
+                char path[512];
+                snprintf(path, sizeof path, "%s/%s_%016llx.spv", dir,
+                         isPs ? "ps" : "vs",
+                         (unsigned long long)key.program);
+                FILE* f = fopen(path, "wb");
+                FL_LOG("[g5-dump] %s words=%zu -> %s", isPs ? "ps" : "vs",
+                       out->size(), path);
+                if (f) {
+                    fwrite(out->data(), 4, out->size(), f);
+                    fclose(f);
+                } else {
+                    FL_LOG("[g5-dump] fopen FAILED err=%lu", GetLastError());
+                }
+            }
+            // Env unset = silent (zero-cost when the diagnostic is off).
+        }
     }
     return translated;
 }

@@ -611,6 +611,80 @@ own small investigation (post-exit teardown or CRT abort path).
 | 6 ConstantFalse=42->40->42 | "Invalid opcode: 40" | kOpOpConstantFalse = 42 (grammar) | suite |
 | 7 consts/pointers in functions | "Constant cannot appear in a function declaration" (et al) | the writer deferral law + pre-block variables + fnType in prelude | spirv_writer_consts_hoist_* |
 
+## OPEN - INVESTIGATION 8: the live process faults in vkCreateGraphicsPipelines while every clean-room variant passes
+
+Status: OPEN (E85-E91). The canary child gate is green, but the live
+boot's own in-process create still faults (0xc0000005 inside
+nvoglv64). All content defects are closed (the real movie pair
+validates and compiles fine in a clean process).
+
+### Evidence
+E85 - the live fault's call chain passes THROUGH the injected
+graphics-hook64.dll (OBS's capture hook, C:\ProgramData\obs-studio-hook\graphics-hook64.dll) into nvoglv64; the hook injection also
+happens with obs64.exe NOT running (found active in vkcube and
+steamwebhelper; the system-wide injector is not identified yet).
+E86 - clean-room harness variants all pass with the translated
+canary AND the REAL movie pair (vs_4a3c87959055bf06 = 584 words,
+ps_e6c050abd53845f8 = 962): main-thread, fresh worker thread
+("thread" mode), and window+swapchain ("wsi" mode, hook expected
+present). 3/3 runs each. Content + thread + basic window are
+exonerated.
+E87 - FL_G5_DUMPDIR (TDD, env-gated, silent when unset) dumps every
+first-time translation; the live boot's REAL modules pass the
+Khronos validator (both vs + ps). The translator's output is clean.
+E88 - MEASURED DIRECTLY: the renderer worker's FS base is
+interspersently ZEROED inside driver-call sequences on a PLAIN host
+thread (entry fsbase = a normal high TEB value, later probes read
+0; the faulting tid = the probe's tid). The clobber point moves
+between runs (inside EnsureObjects in one run, inside the
+module-create/create sequence in another) = the documented async
+FS-tear class, NOT one specific call.
+E89 - A/B with the vectored crash filter disabled (FL_NO_FILTER):
+the process dies at the first NVIDIA compiler-thread exit
+(DBG_TERMINATE_THREAD 0x40010006 unhandled) BEFORE the movie draw;
+the filter is REQUIRED for normal operation (this A/B does not
+exonerate the filter's other interactions).
+E90 - with per-call FS repair (RestoreRealFs before every rt_.vk
+call in the draw path) the fault signature changed to a plain
+NULL-pointer WRITE inside nvoglv64 (+0xf320da, mov [rax],rcx with
+rax=0) during the module/create phase; the FS probes still read
+valid TEB values at entry/postensure/precreate and 0 after the
+create call returns. The pipeline create itself returned success
+("pipeline built" logged) before the later fault. The FS-repair
+attempt + its probes were REVERTED at compaction-prep (the attempt
+did not stop the fault); rebuild from this row if resumed.
+E91 - Vulkan-spec check: pipeline creation is thread-safe with no
+host-TLS expectations (Fundamentals/Threading Behavior) - the
+crash is environmental, not API misuse. NVIDIA's compiler spawning
+its own threads inside the process is the accepted model.
+
+### Hypotheses
+H-LIVE-1: the injected graphics-hook detours create/submit entry
+points and its wrapper contributes to the driver-side corruption
+(child/harness are not detoured at call time). UNPROVEN - the
+wrapper was in the call chain but its effect is not measured yet.
+H-LIVE-2: the FS-tear (E88) is the root: the NVIDIA shader
+compiler reads thread-local state during in-process compilation;
+a torn register corrupts its state. Our per-call repair did not
+stop the fault (E90) - either the repair window is too coarse or
+the tear is a symptom of the same underlying clobber source that
+also corrupts driver state.
+H-LIVE-3: the guest mapping/VEH/wrfsbase environment (fixed 1:1
+address space, vectored filter, FSGSBASE writes) interacts with
+the in-process NVIDIA compiler; the clean harness lacks all three.
+
+### Next discriminating steps
+1. Isolate factors in the harness: VEH filter installed + compile
+   (needs crash_diag linked into a test exe); direct-memory maps;
+   a wrfsbase'd bystander thread. One factor per run.
+2. Identify the system-wide injector of graphics-hook64 (it runs
+   with OBS closed) - who exactly injects: check for running
+   capture-related processes (Wallpaper Engine, Stream Deck, NV
+   container) and OBS's InprocLauncher mechanism.
+3. If the hook detours vkGetDeviceProcAddr results, compare the
+   fetched vkCreateGraphicsPipelines pointer bytes in the live
+   process vs the child (the canary child can do this in-situ).
+
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 
 **Status: RESOLVED (E66-E68; commits below).** The engine's frame loop
