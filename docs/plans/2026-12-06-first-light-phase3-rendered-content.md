@@ -143,3 +143,15 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   ISA stream). Acceptance item 2 ("synthetic ISA fixtures cover every
   opcode those two use") advances with the L149 histogram families
   now decoded at operand level; the SPIR-V translation is next.
+- **2026-12-06 (G4 slice 3):** the HasAdditionalLiteral fix (TDD,
+  2 tests; src/shaders/gcn_inst.cpp) - v_madak_f32/v_madmk_f32
+  (VOP2 32/33) and s_setreg_imm32_b32 (SOPK 21) carry an extra
+  literal dword that the walk must consume (shadPS4
+  decodeLiteralConstant short-circuit); the shadPS4 opcode-name
+  tables landed (src/shaders/gcn_names.{h,cpp}, TDD, 3 tests,
+  suite 433 clang) wired into the [g4-prog] isa log lines. Live
+  re-validation: the movie PS walks 41 instructions contiguously
+  d0..d57 with s_endpgm exactly at d59 (the 240-byte law), reading
+  as a real shader (interp -> sample -> per-channel gamma
+  log/exp -> mad bias -> pack f16 -> EXP MRT0). The movie pair's
+  opcode surface is fully named; the SPIR-V translation is next.

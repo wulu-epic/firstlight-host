@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **428 tests (clang)**
+are documented in the header). Current suite: **433 tests (clang)**
 (the delta vs the older MSVC count = the new HLE contract tests,
 including L140's direct-memory window and L141's HostFsScope; MSVC
 is second-class per ADR-003 and its count lags the clang suite).
@@ -51,11 +51,15 @@ vendored ffmpeg (FL_HAVE_FFMPEG only gates flboot's factory).
 libgnm_pm4_census (4) pins the unknown-family census; libgnm_relmem
 (3) pins the RELEASE_MEM counter-write + WAIT_REG_MEM completion
 contracts. gcn_decode (5) pins the GCN3 encoding cascade + opcode
-fields + the OrbShdr binary-info tail walk; gcn_inst (6) pins the
+fields + the OrbShdr binary-info tail walk; gcn_inst (8) pins the
 operand-level decode (the shadPS4 operand-field code space, the
-per-encoding operand/control extraction, the literal-dword rule, and
-the literal-aware s_endpgm walk) - both live-anchored to the movie
-shader streams (L148/L149), synthetic fixtures only.
+per-encoding operand/control extraction, the literal-dword rule, the
+HasAdditionalLiteral rule - v_madak_f32/v_madmk_f32/s_setreg_imm32_b32
+carry an extra literal dword, shadPS4 decodeLiteralConstant - and the
+literal-aware s_endpgm walk); gcn_names (3) pins the shadPS4
+opcode-name tables over the movie pair's (encoding, opcode) surface
+plus the complete SOPP/VINTRP families - all live-anchored to the
+movie shader streams (L148/L149/L151), synthetic fixtures only.
 ## Fixtures
 
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates
