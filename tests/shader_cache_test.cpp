@@ -1,0 +1,207 @@
+// G4 slice 8: the shader cache tests. Zero game data - the movie
+// fixtures are the same synthetic dword streams the gcn_spirv tests
+// pin, so every assertion runs offline and deterministically.
+
+#include "shaders/shader_cache.h"
+
+#include <cstring>
+
+#include <cstdio>
+
+#include "shaders/gcn_spirv.h"
+#include "shaders/spirv_writer.h"
+#include "test_harness.h"
+
+namespace {
+
+// The synthetic movie-PS fixture (mirrors tests in gcn_spirv_test):
+// interp, sample, gamma log/mul/exp, madak, cndmask, pack, EXP MRT0.
+const uint32_t kPsCode[] = {
+    0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+    0xF0800701u, 0x00000100u,
+    0xD34E0100u, 0x00000100u,
+    0x7E004B00u,
+    0x42000103u, 0x3ED55555u,
+    0xF8001C0Fu, 0x00000100u,
+    0xBF810000u,
+};
+// The synthetic movie-VS fixture: tbuffer fetches, v_sad_u32, POS +
+// param exports.
+const uint32_t kVsCode[] = {
+    0xBEEB03FFu, 0x0000000Bu, 0xBEFC03FFu, 0xEAC4ED47u,
+    0xBF960000u, 0xEBF32000u, 0x80000100u, 0xD2BA0000u,
+    0x04010084u, 0xEBF12000u, 0x80000500u, 0x7E000280u,
+    0xBF8C0F71u, 0xF80008CFu, 0x04030201u, 0xBF8C0F70u,
+    0xF800020Fu, 0x00000605u, 0xBF810000u,
+};
+
+uint32_t DecodeAll(const uint32_t* code, uint32_t dwords,
+                   fl::shaders::GcnInst* out) {
+    uint32_t n = 0;
+    uint32_t d = 0;
+    while (d < dwords) {
+        const fl::shaders::GcnInst inst =
+            fl::shaders::DecodeInstruction(code + d, dwords - d);
+        if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
+            inst.opcode == 1) {
+            break;
+        }
+        out[n++] = inst;
+        d += inst.lengthDwords;
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST(shader_hash_is_stable_and_value_sensitive) {
+    const uint32_t a[] = {1, 2, 3};
+    const uint32_t b[] = {1, 2, 3};
+    const uint32_t c[] = {1, 3, 3};
+    CHECK_EQ(fl::shaders::ShaderHash(a, 3),
+             fl::shaders::ShaderHash(b, 3));
+    CHECK(fl::shaders::ShaderHash(a, 3) !=
+          fl::shaders::ShaderHash(c, 3));
+    // A length change also changes the hash (the trailing word is a
+    // real input, not a boundary).
+    CHECK(fl::shaders::ShaderHash(a, 3) !=
+          fl::shaders::ShaderHash(a, 2));
+}
+
+TEST(layout_hash_separates_resource_shapes) {
+    // The VS fixture: it carries the MTBUF pair whose dfmt feeds
+    // the texel-buffer descriptor wiring.
+    fl::shaders::GcnInst isa[16];
+    const uint32_t n = DecodeAll(kVsCode, sizeof(kVsCode) / 4, isa);
+    const uint64_t h1 = fl::shaders::LayoutHash(isa, n);
+
+    // A dfmt change is a layout change (the texel format feeds the
+    // descriptor wiring).
+    fl::shaders::GcnInst mod[16];
+    std::memcpy(mod, isa, sizeof(mod));
+    for (uint32_t i = 0; i < n; ++i) {
+        if (mod[i].encoding == fl::shaders::InstEncoding::MTBUF) {
+            mod[i].mtbufDfmt ^= 1u;
+        }
+    }
+    CHECK(fl::shaders::LayoutHash(mod, n) != h1);
+
+    // A value-only change (the same shape, a different literal) is
+    // NOT a layout change: same encoding/opcodes/fields.
+    fl::shaders::GcnInst lit[16];
+    std::memcpy(lit, isa, sizeof(lit));
+    for (uint32_t i = 0; i < n; ++i) {
+        if (lit[i].hasLiteral) {
+            lit[i].literalDword += 1u;
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        if (fl::shaders::LayoutHash(lit + i, 1) !=
+            fl::shaders::LayoutHash(isa + i, 1)) {
+            std::printf(
+                "inst %u: enc=%u op=%u expT=%u expEn=%u src0=%u/%u "
+                "src1=%u/%u src2=%u/%u src3=%u/%u dst0=%u/%u dst1=%u/%u"
+                " vattr=%u dfmt=%u nfmt=%u VS "
+                "enc=%u op=%u expT=%u expEn=%u src0=%u/%u src1=%u/%u "
+                "src2=%u/%u src3=%u/%u dst0=%u/%u dst1=%u/%u vattr=%u "
+                "dfmt=%u nfmt=%u\n",
+                i, static_cast<uint32_t>(lit[i].encoding), lit[i].opcode,
+                lit[i].expTarget, lit[i].expEn, lit[i].src[0].field,
+                lit[i].src[0].code, lit[i].src[1].field,
+                lit[i].src[1].code, lit[i].src[2].field,
+                lit[i].src[2].code, lit[i].src[3].field,
+                lit[i].src[3].code, lit[i].dst[0].field,
+                lit[i].dst[0].code, lit[i].dst[1].field,
+                lit[i].dst[1].code, lit[i].vintrpAttr, lit[i].mtbufDfmt,
+                lit[i].mtbufNfmt,
+                static_cast<uint32_t>(isa[i].encoding), isa[i].opcode,
+                isa[i].expTarget, isa[i].expEn, isa[i].src[0].field,
+                isa[i].src[0].code, isa[i].src[1].field,
+                isa[i].src[1].code, isa[i].src[2].field,
+                isa[i].src[2].code, isa[i].src[3].field,
+                isa[i].src[3].code, isa[i].dst[0].field,
+                isa[i].dst[0].code, isa[i].dst[1].field,
+                isa[i].dst[1].code, isa[i].vintrpAttr, isa[i].mtbufDfmt,
+                isa[i].mtbufNfmt);
+        }
+    }
+    CHECK_EQ(h1, fl::shaders::LayoutHash(lit, n));
+}
+
+TEST(shader_cache_roundtrip_and_counters) {
+    fl::shaders::ShaderCache cache(8);
+    fl::shaders::ShaderKey key{1, 2};
+    std::vector<uint32_t> module = {0x07230203u, 42u};
+    CHECK(!cache.Lookup(key, &module));
+    CHECK_EQ(static_cast<uint64_t>(0), cache.Hits());
+    CHECK_EQ(static_cast<uint64_t>(1), cache.Misses());
+    cache.Insert(key, {7, 7, 7});
+    std::vector<uint32_t> got;
+    CHECK(cache.Lookup(key, &got));
+    CHECK_EQ(static_cast<size_t>(3), got.size());
+    CHECK_EQ(static_cast<uint32_t>(7), got[0]);
+    CHECK_EQ(static_cast<uint64_t>(1), cache.Hits());
+    // A different program hash or a different layout both miss.
+    const fl::shaders::ShaderKey other1{9, 2};
+    const fl::shaders::ShaderKey other2{1, 9};
+    CHECK(!cache.Lookup(other1, &got));
+    CHECK(!cache.Lookup(other2, &got));
+    CHECK_EQ(static_cast<uint64_t>(3), cache.Misses());
+}
+
+TEST(shader_cache_fifo_eviction_at_capacity) {
+    fl::shaders::ShaderCache cache(2);
+    const fl::shaders::ShaderKey k1{1, 1};
+    const fl::shaders::ShaderKey k2{2, 1};
+    const fl::shaders::ShaderKey k3{3, 1};
+    std::vector<uint32_t> out;
+    cache.Insert(k1, {1});
+    cache.Insert(k2, {2});
+    CHECK(cache.Lookup(k1, &out));
+    cache.Insert(k3, {3});  // evicts k1 (FIFO: the front leaves,
+    // hits do not refresh - the documented policy)
+    CHECK_EQ(static_cast<size_t>(2), cache.Size());
+    CHECK(!cache.Lookup(k1, &out));
+    CHECK(cache.Lookup(k2, &out));
+    CHECK(cache.Lookup(k3, &out));
+}
+
+TEST(translate_cached_hits_after_first_translate) {
+    fl::shaders::GcnInst isa[16];
+    const uint32_t n = DecodeAll(kPsCode, sizeof(kPsCode) / 4, isa);
+    fl::shaders::ShaderCache cache;
+    std::vector<uint32_t> a, b;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &a, &cache));
+    CHECK_EQ(static_cast<uint64_t>(0), cache.Hits());
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &b, &cache));
+    CHECK_EQ(static_cast<uint64_t>(1), cache.Hits());
+    CHECK(a == b);
+    CHECK(!a.empty());
+    // The VS path caches independently (the stage changes the key).
+    const uint32_t vn = DecodeAll(kVsCode, sizeof(kVsCode) / 4, isa);
+    std::vector<uint32_t> c;
+    CHECK(fl::shaders::TranslateCached(isa, vn, false, &c, &cache));
+    std::vector<uint32_t> d;
+    CHECK(fl::shaders::TranslateCached(isa, vn, false, &d, &cache));
+    CHECK(c == d);
+    CHECK(!c.empty());
+    CHECK_EQ(static_cast<uint64_t>(2), cache.Hits());
+    CHECK_EQ(static_cast<uint64_t>(2), cache.Misses());
+}
+
+TEST(translate_cached_rejects_outside_the_subset) {
+    fl::shaders::GcnInst isa[16];
+    // v_sad_u32 with a non-const-zero src1 = the honest-rejection
+    // fixture from the gcn_spirv tests.
+    const uint32_t sad[] = {0x04020284u, 0x04020305u, 0xBF810000u};
+    const uint32_t n = DecodeAll(sad, 3, isa);
+    fl::shaders::ShaderCache cache;
+    std::vector<uint32_t> out;
+    CHECK(!fl::shaders::TranslateCached(isa, n, false, &out, &cache));
+    // A rejected translate leaves no cache entry (the retry
+    // replays the miss, not a hit).
+    std::vector<uint32_t> out2;
+    CHECK(!fl::shaders::TranslateCached(isa, n, false, &out2, &cache));
+    CHECK_EQ(static_cast<uint64_t>(2), cache.Misses());
+    CHECK_EQ(static_cast<uint64_t>(0), cache.Hits());
+}

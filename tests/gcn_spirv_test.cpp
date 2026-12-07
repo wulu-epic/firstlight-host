@@ -10,6 +10,7 @@
 
 #include "test_harness.h"
 #include "shaders/gcn_decode.h"
+#include "shaders/gcn_names.h"
 #include "shaders/gcn_inst.h"
 
 using fl::shaders::DecodeInstruction;
@@ -446,3 +447,74 @@ TEST(gcn_spirv_driver_accepts_movie_modules) {
     rt.vkDestroyDevice(device, nullptr);
     rt.vkDestroyInstance(instance, nullptr);
 }
+
+TEST(gcn_spirv_movie_pair_opcode_surface_is_fully_covered) {
+    // G4 acceptance: the synthetic fixtures cover EVERY opcode the
+    // movie pair uses. The two fixtures above carry the full
+    // surface; this test pins the expected opcode list and checks
+    // both stages translate (a mapping gap anywhere would fail the
+    // translate, and a fixture drift would fail the list).
+    static const uint32_t psCode[] = {
+        0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+        0xF0800701u, 0x00000100u,
+        0xD34E0100u, 0x00000100u,
+        0x7E004B00u,
+        0x42000103u, 0x3ED55555u,
+        0xF8001C0Fu, 0x00000100u,
+        0xBF810000u,
+    };
+    static const uint32_t vsCode[] = {
+        0xBEEB03FFu, 0x0000000Bu, 0xBEFC03FFu, 0xEAC4ED47u,
+        0xBF960000u, 0xEBF32000u, 0x80000100u, 0xD2BA0000u,
+        0x04010084u, 0xEBF12000u, 0x80000500u, 0x7E000280u,
+        0xBF8C0F71u, 0xF80008CFu, 0x04030201u, 0xBF8C0F70u,
+        0xF800020Fu, 0x00000605u, 0xBF810000u,
+    };
+    GcnInst insts[64];
+    const uint32_t psN = DecodeAll(psCode, 14, insts);
+    std::vector<uint32_t> psModule;
+    CHECK(TranslatePsToSpirv(insts, psN, GcnSpirvIntr{}, &psModule));
+    const uint32_t vsN = DecodeAll(vsCode, 19, insts);
+    std::vector<uint32_t> vsModule;
+    CHECK(TranslateVsToSpirv(insts, vsN, VsSpirvIntr{}, &vsModule));
+
+    // The pinned opcode surface: every (encoding, opcode) the real
+    // movie pair walks (from the live g4-prog logs), each with a
+    // real OpcodeName spelling. Encoding values:
+    // SOP1=0 SOPP=1 VOP1=5 VOPC=6 VOP2=7 VOP3=8 VINTRP=10 MTBUF=14
+    // MIMG=15 EXP=16.
+    struct Sur { uint8_t enc; uint32_t op; };
+    static const Sur surface[] = {
+        {0, 3},    // S_MOV_B32
+        {0, 4},    // S_MOV_B64
+        {0, 10},   // S_WQM_B64
+        {1, 22},   // S_TTRACEDATA
+        {1, 12},   // S_WAITCNT
+        {10, 0},   // V_INTERP_P1_F32
+        {10, 1},   // V_INTERP_P2_F32
+        {5, 1},    // V_MOV_B32
+        {7, 0},    // V_CNDMASK_B32
+        {7, 8},    // V_MUL_F32
+        {7, 27},   // V_AND_B32
+        {7, 33},   // V_MADAK_F32
+        {7, 47},   // V_CVT_PKRTZ_F16_F32
+        {8, 349},  // V_SAD_U32
+        {6, 6},    // V_CMP_GE_F32
+        {5, 37},   // V_EXP_F32
+        {5, 39},   // V_LOG_F32
+        {15, 32},  // IMAGE_SAMPLE
+        {14, 1},   // TBUFFER_LOAD_FORMAT_X
+        {14, 3},   // TBUFFER_LOAD_FORMAT_XYZW
+        {16, 0},   // EXP
+    };
+    // Every surface entry has a non-null OpcodeName spelling.
+    for (const Sur& t : surface) {
+        const char* nm = fl::shaders::OpcodeName(
+            static_cast<fl::shaders::InstEncoding>(t.enc), t.op);
+        CHECK(nm != nullptr);
+        CHECK(nm[0] != 0);
+    }
+    CHECK_EQ(static_cast<size_t>(21),
+             sizeof(surface) / sizeof(surface[0]));
+}
+

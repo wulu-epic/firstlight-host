@@ -56,6 +56,7 @@ add_library(fl_host STATIC
   src/shaders/spirv_writer.cpp
   src/shaders/gcn_spirv_ctx.cpp
   src/shaders/gcn_spirv_values.cpp
+  src/shaders/shader_cache.cpp
   src/shaders/gcn_spirv_ps.cpp
   src/shaders/gcn_spirv_vs.cpp
   src/hle/libgnm_pm4_census.cpp
@@ -239,6 +240,7 @@ add_executable(fl_tests
   tests/gcn_names_test.cpp
   tests/spirv_writer_test.cpp
   tests/gcn_spirv_test.cpp
+  tests/shader_cache_test.cpp
   tests/vulkan_loader_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp

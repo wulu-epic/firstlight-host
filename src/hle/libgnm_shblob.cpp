@@ -5,6 +5,7 @@
 #include "shaders/gcn_inst.h"
 #include "shaders/gcn_names.h"
 #include "shaders/gcn_spirv.h"
+#include "shaders/shader_cache.h"
 
 #include <atomic>
 #include <cstdio>
@@ -99,14 +100,14 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
         isa[isaCount++] = inst;
         d += inst.lengthDwords;
     }
-    // The SPIR-V translation (both stages; the movie pair's subset).
+    // The SPIR-V translation (both stages; the movie pair's
+    // subset). Cached per (program hash, layout hash) - a shader
+    // the engine re-references never retranslates (architecture.md
+    // "on first sight (cached)").
     if (isaCount > 0 && isaCount < 64) {
         std::vector<uint32_t> module;
-        const bool translated =
-            isPs ? fl::shaders::TranslatePsToSpirv(
-                       isa, isaCount, fl::shaders::GcnSpirvIntr{}, &module)
-                 : fl::shaders::TranslateVsToSpirv(
-                       isa, isaCount, fl::shaders::VsSpirvIntr{}, &module);
+        const bool translated = fl::shaders::TranslateCached(
+            isa, isaCount, isPs, &module);
         if (translated) {
             // Structural self-check: every op's word count covers it.
             size_t i = 5;
