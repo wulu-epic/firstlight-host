@@ -47,8 +47,13 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
   vsIface.texBufBinding = 2;
   vsIface.param0Location = 0;
   std::vector<uint32_t> vsWords, psWords;
-  if (!fl::hle::TranslateProgram(vsAddr, false, &vsWords) ||
-      !fl::hle::TranslateProgram(psAddr, true, &psWords)) {
+  const bool vsOk = fl::hle::TranslateProgram(vsAddr, false, &vsWords);
+  FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
+         vsWords.size());
+  const bool psOk = fl::hle::TranslateProgram(psAddr, true, &psWords);
+  FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,
+         psWords.size());
+  if (!vsOk || !psOk) {
     FL_LOG("[g5-draw] translate failed vs=%llx ps=%llx",
            static_cast<unsigned long long>(vsAddr),
            static_cast<unsigned long long>(psAddr));
@@ -290,6 +295,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   &colorImage_, &colorMem_)) {
+    FL_LOG("[g5-draw] color image FAILED");
     return false;
   }
   if (!AllocImage(width, height,

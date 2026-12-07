@@ -69,6 +69,11 @@ bool VulkanRt::InitInstanceLevel(VkInstance instance) {
   // vkGetDeviceProcAddr is instance-resolvable too.
   FL_VK_RESOLVE(vkGetDeviceProcAddr)
 #undef FL_VK_RESOLVE
+#define FL_VK_RESOLVE_OPT(name)                        \
+  name = reinterpret_cast<PFN_##name>(                 \
+      instanceProcAddr(instance, #name));  // optional
+  FL_VK_OPTIONAL_INSTANCE_FNS(FL_VK_RESOLVE_OPT)
+#undef FL_VK_RESOLVE_OPT
   return true;
 }
 

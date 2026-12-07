@@ -132,7 +132,7 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     if (insts == nullptr || out == nullptr) return false;
     GcnSpirvCtx c;
     c.model = kModelVertex;
-    const uint32_t outPos = c.RegOutV4(0);  // Position below
+    const uint32_t outPos = c.RegPosV4();  // BuiltIn Position only
     const uint32_t outParam0 = c.RegOutV4(iface.param0Location);
     const uint32_t texBufVar = c.RegTexBuf(iface.texBufSet,
                                            iface.texBufBinding);

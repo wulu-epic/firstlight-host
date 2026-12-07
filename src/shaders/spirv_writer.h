@@ -28,6 +28,8 @@ public:
     void OpName(uint32_t target, const char* name);
     void OpDecorate(uint32_t target, uint32_t deco);
     void OpDecorateLit(uint32_t target, uint32_t deco, uint32_t lit);
+    void OpMemberDecorateLit(uint32_t target, uint32_t member,
+                             uint32_t deco, uint32_t lit);
     uint32_t ExtInstImport(const char* set);
 
     // Types (memoized).

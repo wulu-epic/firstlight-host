@@ -51,6 +51,7 @@
 #include "hle/fios2_core.h"
 #include "hle/fios2_mount.h"
 #include "hle/service_error_stubs.h"
+#include "gpu/vulkan_draw.h"
 #include "crash_diag.h"
 #include "scene_probe.h"
 #include "op_delivery.h"
@@ -158,6 +159,15 @@ int main(int argc, char** argv) {
             // G2 ops flag: force the GDI presenter even when the Vulkan
             // runtime is alive (exercises the ADR-017 fallback contract).
             fl::host::SetPresentForceGdi(true);
+        }
+    }
+    // G5 pipeline canary: run the whole chain (translate -> modules
+    // -> layout -> render pass -> vkCreateGraphicsPipelines) on the
+    // smallest synthetic pair, in this disposable process. Exit 0 =
+    // the parent may compile in-process; anything else = dormant.
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--g5canary") {
+            return fl::gpu::VulkanDrawRenderer::CanaryMain();
         }
     }
     std::vector<std::string> rootLayers;

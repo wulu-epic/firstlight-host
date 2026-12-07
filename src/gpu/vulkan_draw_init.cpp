@@ -15,11 +15,22 @@ bool VulkanDrawRenderer::Init() {
   }
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.apiVersion = VK_API_VERSION_1_1;
+  // The WSI extension entry points only resolve for instances that
+  // enable them (the loader test's law) - the renderer creates no
+  // surface, but InitInstanceLevel must still resolve the table.
+  const char* iexts[] = {"VK_KHR_surface", "VK_KHR_win32_surface"};
   VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ci.pApplicationInfo = &app;
-  if (rt_.vkCreateInstance(&ci, nullptr, &instance_) != VK_SUCCESS ||
-      !rt_.InitInstanceLevel(instance_)) {
-    FL_LOG("[g5-draw] instance init failed");
+  ci.enabledExtensionCount = 2;
+  ci.ppEnabledExtensionNames = iexts;
+  const VkResult ciRc = rt_.vkCreateInstance(&ci, nullptr, &instance_);
+  if (ciRc != VK_SUCCESS) {
+    FL_LOG("[g5-draw] vkCreateInstance rc=%d", static_cast<int>(ciRc));
+    Shutdown();
+    return false;
+  }
+  if (!rt_.InitInstanceLevel(instance_)) {
+    FL_LOG("[g5-draw] InitInstanceLevel failed");
     Shutdown();
     return false;
   }
@@ -42,12 +53,21 @@ bool VulkanDrawRenderer::Init() {
   q.queueFamilyIndex = 0;
   q.queueCount = 1;
   q.pQueuePriorities = &prio;
+  // The device table includes the swapchain-scoped entries (the G2
+  // law: they only resolve when the device enables the extension) -
+  // the renderer never presents, but the table must resolve whole.
+  const char* dexts[] = {"VK_KHR_swapchain"};
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &q;
-  if (rt_.vkCreateDevice(phys_, &dci, nullptr, &device_) != VK_SUCCESS ||
-      !rt_.InitDeviceLevel(device_)) {
-    FL_LOG("[g5-draw] device init failed");
+  dci.enabledExtensionCount = 1;
+  dci.ppEnabledExtensionNames = dexts;
+  const VkResult devRc =
+      rt_.vkCreateDevice(phys_, &dci, nullptr, &device_);
+  const bool devLevel = devRc == VK_SUCCESS && rt_.InitDeviceLevel(device_);
+  if (devRc != VK_SUCCESS || !devLevel) {
+    FL_LOG("[g5-draw] device init failed rc=%d level=%d",
+           static_cast<int>(devRc), devLevel ? 1 : 0);
     Shutdown();
     return false;
   }
@@ -172,12 +192,22 @@ bool VulkanDrawRenderer::Init() {
     Shutdown();
     return false;
   }
+  // The worker: every Vulkan call runs there (the guest-context
+  // thread must not drive the driver - see the class comment).
+  workerRun_ = true;
+  jobDone_ = true;
+  worker_ = std::thread([this] { WorkerLoop(); });
   FL_LOG("[g5-draw] ALIVE device=%s", deviceName_);
   return true;
 }
 
 void VulkanDrawRenderer::Shutdown() {
   if (device_ == VK_NULL_HANDLE) return;
+  if (worker_.joinable()) {
+    workerRun_ = false;
+    jobCv_.notify_all();
+    worker_.join();
+  }
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
   if (playout_ != VK_NULL_HANDLE)

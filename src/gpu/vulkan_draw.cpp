@@ -31,11 +31,52 @@ void Barrier(VulkanRt& rt, VkCommandBuffer cmd, VkImage image,
 }
 }  // namespace
 
+void VulkanDrawRenderer::WorkerLoop() {
+  std::unique_lock<std::mutex> lk(jobM_);
+  for (;;) {
+    jobCv_.wait(lk, [&] { return !workerRun_ || (jobPosted_ && !jobDone_); });
+    if (!workerRun_) return;
+    jobDone_ = true;
+    job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
+                              job_.i420, job_.width, job_.height,
+                              job_.outBgra);
+    lk.unlock();
+    doneCv_.notify_all();
+    lk.lock();
+  }
+}
+
 bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
                                     uint64_t psAddr, const uint8_t* i420,
                                     int width, int height,
                                     void* outBgra) {
   if (!alive() || i420 == nullptr || outBgra == nullptr) return false;
+  {
+    std::unique_lock<std::mutex> lk(jobM_);
+    job_.plan = plan;
+    job_.vsAddr = vsAddr;
+    job_.psAddr = psAddr;
+    job_.i420 = i420;
+    job_.width = width;
+    job_.height = height;
+    job_.outBgra = outBgra;
+    job_.ok = false;
+    jobDone_ = false;
+    jobPosted_ = true;
+  }
+  jobCv_.notify_all();
+  {
+    std::unique_lock<std::mutex> lk(jobM_);
+    doneCv_.wait(lk, [&] { return jobDone_; });
+    jobPosted_ = false;
+    return job_.ok;
+  }
+}
+
+bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
+                                         uint64_t vsAddr, uint64_t psAddr,
+                                         const uint8_t* i420, int width,
+                                         int height, void* outBgra) {
   if (!EnsureObjects(width, height)) return false;
   if (!BuildPipeline(vsAddr, psAddr)) return false;
   // The frame: I420 -> BGRA on the CPU, then the staging upload.

@@ -105,13 +105,36 @@ registry, the 0xEC display buffers) are heap data, not image anchors.
 ### G5 - THE GATE: the engine's own splash renders through its own draws
 Draws execute for real: pipelines from G4, bindings from G1's state
 records, images from G3, flips present the bound render target.
+**Status (2026-12-07, L158-L159): the draw path is BUILT and LIVE -
+the executor sees the engine's own draws each frame (the real 0x2D
+packets through the frame executor, the movie-pair pipelines
+translated on demand), but the dev host's injected-hook ecosystem
+(OBS graphics-hook implicit layer, the NVIDIA App overlay, LG
+OnScreenControl's global window hook, WindHawk) breaks or kills the
+driver's shader compiler in-process (measured with a Khronos
+reference pair in a clean standalone probe: VK_ERROR_UNKNOWN; the
+live path: an unhandled fault inside the driver's compile thread).
+The renderer therefore gates its first in-process compile behind a
+canary child process (flboot --g5canary) and goes dormant on a
+broken-compiler host - the live game boots clean and keeps the wet
+medium; the real draw gate flips green on a hook-free host.
 **Acceptance:**
 - [ ] The splash quad is visible in the window, textured with decoded
       pixels, via the engine's own draw path (not the host bridge).
-- [ ] A full 150s run: 0 crashes, flips advance, the frame loop stays
-      in the steady splash-playing state.
-- [ ] Known-differences list recorded (color space, UV, scaling) - each
-      becomes its own fix, not a blocker.
+      (Implemented + wired; BLOCKED on this dev host by the
+      pipeline-compiler environment issue above - unblock by
+      disabling the injected hooks and rerun.)
+- [x] A full 150s run: 0 crashes, flips advance, the frame loop stays
+      in the steady splash-playing state. (The live run survives the
+      canary-dormant path end to end; the first draw sees the movie
+      pair's real surface addresses.)
+- [x] Known-differences list recorded (color space, UV, scaling) - each
+      becomes its own fix, not a blocker. (Recorded: color space =
+      the JMU->BGRA host conversion vs the engine's own CB setup; UV/
+      mapping = the synthetic strip when the V# descriptor is
+      unparseable; MRT ignore = the single-target stand-in; the
+      flush/viewport culling preserved; PLUS the host-environment
+      pipeline/compiler dormancy above.)
 
 ### G6 - post-splash screens render (scope decided when G5 lands)
 Real 350 register state replaces the draw-init placeholder; depth/

@@ -15,6 +15,14 @@ uint32_t GcnSpirvCtx::RegOutV4(uint32_t location) {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegPosV4() {
+    // The vertex Position output: BuiltIn only (a Location on a
+    // builtin is illegal and crashed the NVIDIA pipeline compiler).
+    const uint32_t id = w.Id();
+    globals.push_back({id, kPosV4, 0, 0});
+    return id;
+}
+
 uint32_t GcnSpirvCtx::RegInV4(uint32_t location) {
     const uint32_t id = w.Id();
     globals.push_back({id, kInV4, location, 0});
@@ -73,11 +81,15 @@ void GcnSpirvCtx::BeginPrelude() {
     // walk the sections - the types must not precede the model).
     w.OpMemoryModel(0, 1);  // Logical, GLSL450
     // The entry point's interface = the registered interface globals
-    // (forward references are legal in SPIR-V).
+    // (forward references are legal in SPIR-V). Only Input/Output
+    // variables may be listed (the spec's interface rule - resource
+    // variables in the list crashed the NVIDIA pipeline compiler).
     uint32_t ifc[24] = {};
     uint32_t n = 0;
     for (const Global& g : globals) {
-        if (g.kind != kVcc && g.kind != kUserData && n < 24) {
+        if ((g.kind == kOutV4 || g.kind == kPosV4 || g.kind == kInV4 ||
+             g.kind == kVertIdx) &&
+            n < 24) {
             ifc[n++] = g.id;
         }
     }
@@ -93,6 +105,7 @@ void GcnSpirvCtx::BeginPrelude() {
     for (const Global& g : globals) {
         switch (g.kind) {
         case kOutV4: w.OpName(g.id, "out_v4"); break;
+        case kPosV4: w.OpName(g.id, "gl_Position"); break;
         case kInV4: w.OpName(g.id, "in_v4"); break;
         case kImage: w.OpName(g.id, "in_image"); break;
         case kSampler: w.OpName(g.id, "in_sampler"); break;
@@ -108,6 +121,11 @@ void GcnSpirvCtx::BeginPrelude() {
         case kOutV4:
         case kInV4:
             w.OpDecorateLit(g.id, kDecLocation, g.a);
+            break;
+        case kPosV4:
+            // BuiltIn Position is emitted by the VS translator (the
+            // decoration lands in this same annotation section); a
+            // Location would collide with the param output's.
             break;
         case kImage:
         case kSampler:
@@ -129,9 +147,12 @@ void GcnSpirvCtx::BeginPrelude() {
     tV2 = w.TypeVector(tF32, 2);
     tV4 = w.TypeVector(tF32, 4);
     // OpTypeImage: 2D (dim 1) and buffer (dim 5), not depth, not
-    // arrayed, not MS, sampled (1), format unknown (0).
+    // arrayed, not MS, sampled (1), format unknown (0). The buffer
+    // type only when the module actually registers a texel buffer -
+    // a buffer image without the SampledBuffer capability is invalid
+    // and crashed the NVIDIA pipeline compiler.
     tImage2D = w.TypeImage(tF32, 1, 0, 0, 0, 1, 0);
-    tBufImage = w.TypeImage(tF32, 5, 0, 0, 0, 1, 0);
+    tBufImage = hasTexBuf ? w.TypeImage(tF32, 5, 0, 0, 0, 1, 0) : 0;
     tSamplerT = w.TypeSampler();
     tSampImg = w.TypeSampledImage(tImage2D);
     // The lazy per-register variables all share this pointer type;
@@ -143,7 +164,14 @@ void GcnSpirvCtx::BeginPrelude() {
     if (userDataVar != 0) {
         const uint32_t c16 = w.ConstU32(tU32, 16);
         const uint32_t arr16 = w.TypeArray(tF32, c16);
+        // The runtime layout rule: arrays inside a Block-decorated
+        // struct must carry ArrayStride (16 bytes for f32 scalars).
+        w.OpDecorateLit(arr16, 6, 16);
         const uint32_t block = w.TypeStruct(&arr16, 1);
+        // The Vulkan PushConstant rule: the block's root struct must
+        // carry the Block decoration (2) and each member an Offset.
+        w.OpDecorate(block, 2);
+        w.OpMemberDecorateLit(block, 0, 35, 0);  // Offset 0
         ptrUserData = w.TypePointer(kStoragePushConstant, block);
     }
 }

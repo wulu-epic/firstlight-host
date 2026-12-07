@@ -43,6 +43,14 @@ namespace fl::gpu {
   X(vkCreateDevice)                \
   X(vkDestroyDevice)
 
+// Instance-level entries resolved leniently: the debug messenger
+// functions exist only for instances that enable VK_EXT_debug_utils
+// (the matrix test's instance does; the G4 acceptance instance does
+// not and must still init).
+#define FL_VK_OPTIONAL_INSTANCE_FNS(X) \
+  X(vkCreateDebugUtilsMessengerEXT)    \
+  X(vkDestroyDebugUtilsMessengerEXT)
+
 #define FL_VK_DEVICE_FNS(X)       \
   X(vkGetDeviceProcAddr)          \
   X(vkGetDeviceQueue)             \
@@ -131,9 +139,20 @@ struct VulkanRt {
   bool loaded() const { return instanceProcAddr != nullptr; }
   bool instanceLoaded() const { return vkEnumeratePhysicalDevices != nullptr; }
 
+// The debug-utils PFN typedefs: this host's vulkan headers predate
+// VK_EXT_debug_utils's PFN entries.
+using PFN_vkCreateDebugUtilsMessengerEXT =
+    VKAPI_ATTR VkResult(VKAPI_CALL*)(
+        VkInstance, const VkDebugUtilsMessengerCreateInfoEXT*,
+        const VkAllocationCallbacks*, VkDebugUtilsMessengerEXT*);
+using PFN_vkDestroyDebugUtilsMessengerEXT =
+    VKAPI_ATTR void(VKAPI_CALL*)(VkInstance, VkDebugUtilsMessengerEXT,
+                                 const VkAllocationCallbacks*);
+
 #define FL_VK_FIELD(name) PFN_##name name = nullptr;
   FL_VK_NULL_INSTANCE_FNS(FL_VK_FIELD)
   FL_VK_INSTANCE_FNS(FL_VK_FIELD)
+  FL_VK_OPTIONAL_INSTANCE_FNS(FL_VK_FIELD)
   FL_VK_DEVICE_FNS(FL_VK_FIELD)
   FL_VK_SWAPCHAIN_FNS(FL_VK_FIELD)
 #undef FL_VK_FIELD

@@ -5,6 +5,10 @@
 #include "../base/log.h"
 #include "../base/sysv.h"
 #include "../host/present.h"
+#include "../gpu/draw_executor.h"
+#include "../gpu/pm4_decode.h"
+#include "../gpu/pm4_recorder.h"
+#include "../gpu/vulkan_draw.h"
 #include "libgnm_queue.h"
 #include "libgnm_regstate.h"
 #include "libgnm_shblob.h"
@@ -14,6 +18,133 @@
 namespace fl::hle {
 namespace {
 std::atomic<unsigned> g_flipCount{0};
+
+// G5: the real-draw renderer (its own Vulkan device; created lazily
+// on the first submit that carries a draw plan).
+fl::gpu::VulkanDrawRenderer* DrawRenderer() {
+    static fl::gpu::VulkanDrawRenderer renderer;
+    static bool inited = false;
+    if (!inited) {
+        inited = true;
+        if (!renderer.Init()) {
+            FL_LOG("[g5-draw] renderer init failed - draws stay "
+                   "counter-executed");
+        }
+    }
+    return renderer.alive() ? &renderer : nullptr;
+}
+
+// Feeds one command buffer (plus one INDIRECT_BUFFER level - the
+// state and the draws nest there) through the frame executor.
+void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
+                       const uint64_t* cbPtrs, const uint32_t* cbSizes,
+                       int count) {
+    if (cbPtrs == nullptr || count <= 0) return;
+    for (int i = 0; i < count; ++i) {
+        const uint64_t cbHost = cbPtrs[i];
+        const uint32_t sizeBytes = cbSizes != nullptr ? cbSizes[i] : 0;
+        if (cbHost == 0 || sizeBytes == 0 || sizeBytes > 0x100000 ||
+            !ReadableRange(cbHost, sizeBytes)) {
+            continue;
+        }
+        const auto* words = reinterpret_cast<const uint32_t*>(cbHost);
+        const size_t n = sizeBytes / sizeof(uint32_t);
+        fl::gpu::Pm4Recorder rec;
+        fl::gpu::Pm4DecodeBuffer(words, n, rec);
+        for (const auto& r : rec.records()) {
+            fl::gpu::Pm4Packet p{};
+            p.header = r.header;
+            p.opcode = r.opcode;
+            p.type = r.type;
+            p.dwords = r.payload.data();
+            p.count = static_cast<uint32_t>(r.payload.size());
+            exec.Packet(p);
+            // One IB level: the draws + state nest there.
+            if (r.opcode == 0x3F && r.payload.size() >= 3) {
+                const uint64_t ib =
+                    static_cast<uint64_t>(r.payload[0]) |
+                    (static_cast<uint64_t>(r.payload[1] & 0xFFu) << 32);
+                const uint32_t ibDwords = r.payload[2] & 0xFFFFu;
+                if (ibDwords == 0 || ibDwords >= 0x40000 ||
+                    !ReadableRange(ib, ibDwords * 4)) {
+                    continue;
+                }
+                fl::gpu::Pm4Recorder ibRec;
+                fl::gpu::Pm4DecodeBuffer(
+                    reinterpret_cast<const uint32_t*>(ib), ibDwords,
+                    ibRec);
+                for (const auto& q : ibRec.records()) {
+                    fl::gpu::Pm4Packet p2{};
+                    p2.header = q.header;
+                    p2.opcode = q.opcode;
+                    p2.type = q.type;
+                    p2.dwords = q.payload.data();
+                    p2.count = static_cast<uint32_t>(q.payload.size());
+                    exec.Packet(p2);
+                }
+            }
+        }
+    }
+}
+
+// G5: executes the plans the frame executor gathered - the movie
+// pair renders into the flip buffer the present path uploads.
+void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
+    auto* renderer = DrawRenderer();
+    if (renderer == nullptr) return;
+    VsStageRegs vs{};
+    PsStageRegs ps{};
+    const bool hasVs = RegStateCurrentVs(&vs);
+    const bool hasPs = RegStateCurrentPs(&ps);
+    if (!hasVs || !hasPs) return;
+    const uint64_t vsAddr = VsProgramAddr(vs);
+    const uint64_t psAddr = PsProgramAddr(ps);
+    for (const auto& plan : exec.plans()) {
+        if (plan.vertexCount == 0) continue;
+        // The sampled surface = the decoded frame (page form).
+        const uint64_t yuvAddr =
+            static_cast<uint64_t>(plan.sampledSurfacePage) << 8;
+        constexpr int kYuvW = 1920;
+        constexpr int kYuvH = 1080;
+        if (yuvAddr < 0x1000000ull ||
+            !ReadableRange(yuvAddr,
+                           static_cast<uint64_t>(kYuvW) * kYuvH * 3 / 2)) {
+            static unsigned skipped = 0;
+            if (skipped++ < 4) {
+                FL_LOG("[g5-draw] plan skipped: surface page %x "
+                       "unreadable",
+                       plan.sampledSurfacePage);
+            }
+            continue;
+        }
+        if (!renderer->PipelineCanaryOk()) {
+            // The driver's compiler is broken in this process context
+            // (measured: the injected-hook ecosystem); the draw path
+            // stays dormant and the flip keeps the counter render.
+            static bool logged = false;
+            if (!logged) {
+                FL_LOG("[g5-draw] renderer dormant (pipeline canary "
+                       "failed) - draws stay counter-executed");
+                logged = true;
+            }
+            break;
+        }
+        const bool ok = renderer->RenderPlan(
+            plan, vsAddr, psAddr,
+            reinterpret_cast<const uint8_t*>(yuvAddr), kYuvW, kYuvH,
+            flipBuf);
+        static unsigned done = 0;
+        if (ok && done++ < 3) {
+            FL_LOG("[g5-draw] RENDERED plan vcount=%u vs=%llx ps=%llx "
+                   "surface=%llx",
+                   plan.vertexCount,
+                   static_cast<unsigned long long>(vsAddr),
+                   static_cast<unsigned long long>(psAddr),
+                   static_cast<unsigned long long>(yuvAddr));
+        }
+        break;  // the first executable plan per flip (the splash quad)
+    }
+}
 }  // namespace
 
 unsigned SubmitFlipCount() { return g_flipCount.load(); }
@@ -47,6 +178,24 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
     fl::hle::GnmExecuteCommandBuffers(
         reinterpret_cast<const uint64_t*>(cbPtrs),
         reinterpret_cast<const uint32_t*>(cbSizes), static_cast<int>(count));
+    // G5: the frame executor consumes the same stream (state + draws),
+    // then the real-draw renderer executes the gathered plans into
+    // the flip buffer the present below uploads.
+    {
+        fl::gpu::FrameExecutor exec;
+        FeedCbsToExecutor(exec,
+                          reinterpret_cast<const uint64_t*>(cbPtrs),
+                          reinterpret_cast<const uint32_t*>(cbSizes),
+                          static_cast<int>(count));
+        const auto& bufsPre =
+            GlobalVideoOutService().Buffers(videoHandle);
+        void* flipBuf = nullptr;
+        if (bufferIndex >= 0 &&
+            bufferIndex < static_cast<int64_t>(bufsPre.size())) {
+            flipBuf = bufsPre[static_cast<size_t>(bufferIndex)];
+        }
+        if (flipBuf != nullptr) ExecuteDrawPlans(exec, flipBuf);
+    }
     // Consume the register-state tracker at the real per-frame draw
     // submit boundary (session 34): whatever the game's SET_*/UPDATE_*
     // state emitter recorded since the last frame is now READ here and

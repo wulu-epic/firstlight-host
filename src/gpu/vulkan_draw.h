@@ -15,7 +15,11 @@
 //   descriptor is absent/unparseable (logged once per process).
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
+#include <thread>
 
 #include "gpu/draw_executor.h"
 #include "gpu/vulkan_loader.h"
@@ -39,6 +43,19 @@ class VulkanDrawRenderer {
   bool RenderPlan(const DrawPlan& plan, uint64_t vsAddr, uint64_t psAddr,
                   const uint8_t* i420, int width, int height,
                   void* outBgra);
+
+  // The pipeline-compile canary: the live process runs the full
+  // compile chain in a disposable child (this same binary with
+  // --g5canary) before ever compiling in-process. Returns false
+  // (dormant) when the child could not build the pipeline - the
+  // driver's compiler faults on this host's injected-hook setup and
+  // the fault would kill the live process (see vulkan_draw_canary.cpp).
+  bool PipelineCanaryOk();
+  bool dormant() const { return dormant_; }
+
+  // The canary child's entry (flboot --g5canary). Returns 0 only
+  // when the whole chain through vkCreateGraphicsPipelines worked.
+  static int CanaryMain();
 
  private:
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
@@ -86,6 +103,7 @@ class VulkanDrawRenderer {
   VkDescriptorSet dset_ = VK_NULL_HANDLE;
   VkPipelineLayout playout_ = VK_NULL_HANDLE;
   VkPipeline pipe_ = VK_NULL_HANDLE;
+  static inline VkPipeline canary_pipe_scratch = VK_NULL_HANDLE;
   VkShaderModule vsMod_ = VK_NULL_HANDLE;
   VkShaderModule psMod_ = VK_NULL_HANDLE;
   uint64_t pipeKey_ = 0;
@@ -94,6 +112,37 @@ class VulkanDrawRenderer {
   bool synthStripLogged_ = false;
   int objWidth_ = 0;
   int objHeight_ = 0;
+
+  // All Vulkan calls run on a dedicated host worker thread: the
+  // submit stub executes in guest context, and the driver's shader
+  // compiler crashed inside nvoglv64 when driven from it (the same
+  // class as the ADR-016 thread-pointer guards). The submit thread
+  // posts a job and waits for the completion.
+  struct Job {
+    DrawPlan plan;
+    uint64_t vsAddr = 0;
+    uint64_t psAddr = 0;
+    const uint8_t* i420 = nullptr;
+    int width = 0;
+    int height = 0;
+    void* outBgra = nullptr;
+    bool ok = false;
+  };
+  void WorkerLoop();
+  bool RenderPlanOnGpu(const DrawPlan& plan, uint64_t vsAddr,
+                       uint64_t psAddr, const uint8_t* i420, int width,
+                       int height, void* outBgra);
+  std::thread worker_;
+  std::mutex jobM_;
+  std::condition_variable jobCv_;
+  std::condition_variable doneCv_;
+  Job job_{};
+  bool jobPosted_ = false;
+  bool jobDone_ = true;
+  std::atomic<bool> workerRun_{false};
+  bool dormant_ = false;
+  bool canaryChecked_ = false;
+  bool canaryOk_ = false;
 };
 
 }  // namespace fl::gpu

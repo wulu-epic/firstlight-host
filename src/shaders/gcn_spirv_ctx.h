@@ -43,7 +43,7 @@ constexpr uint32_t kGlslPackHalf2x16 = 58;
 // Storage classes / decorations / models / modes.
 constexpr uint32_t kStorageInput = 1;
 constexpr uint32_t kStorageOutput = 3;
-constexpr uint32_t kStoragePushConstant = 6;
+constexpr uint32_t kStoragePushConstant = 9;  // 6 = Private (wrong)
 constexpr uint32_t kStorageUniformConstant = 0;
 constexpr uint32_t kStorageFunction = 7;
 constexpr uint32_t kDecBuiltIn = 11;
@@ -81,6 +81,7 @@ struct GcnSpirvCtx {
     };
     enum Kind : uint32_t {
         kOutV4 = 0,
+        kPosV4,  // the vertex Position output: BuiltIn only, no Location
         kInV4,
         kImage,
         kSampler,
@@ -98,6 +99,7 @@ struct GcnSpirvCtx {
 
     // --- allocation phase ---
     uint32_t RegOutV4(uint32_t location);
+    uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
     uint32_t RegInV4(uint32_t location);
     uint32_t RegImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);

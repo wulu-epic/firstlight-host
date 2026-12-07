@@ -93,6 +93,13 @@ void SpirvWriter::OpDecorateLit(uint32_t target, uint32_t deco,
     Op(71, ops, 3);
 }
 
+void SpirvWriter::OpMemberDecorateLit(uint32_t target, uint32_t member,
+                                      uint32_t deco, uint32_t lit) {
+    // OpMemberDecorate (72): target, member, decoration, literal.
+    const uint32_t ops[4] = {target, member, deco, lit};
+    Op(72, ops, 4);
+}
+
 uint32_t SpirvWriter::ExtInstImport(const char* set) {
     const uint32_t id = Id();
     const size_t before = words_.size();
