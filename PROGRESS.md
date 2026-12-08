@@ -1080,6 +1080,38 @@ correctness gap of this class was never in its scope. NEXT: the
 render-path bisection - a probe that ALSO reads back the sampled
 image's upload target (or the vertex/viewport constants) to
 split upload-vs-geometry-vs-shader.
+E115 - (VERDICT, the validation layer, FL_G5_VALIDATE=1) the
+validation layer NAMED the defects: three distinct VUID classes
+(log g5_liveAN.log): (1) VUID-vkCmdDraw-viewType-07752 x1137 -
+EVERY draw: the FS's "in_texbuf" fetch is OpTypeImage Dim=Buffer
+(a GNM texel-buffer fetch, the V# buffer resource class) but the
+renderer binds a VK_IMAGE_VIEW_TYPE_2D - every texel fetch reads
+garbage/zero; (2) VUID-VkGraphicsPipelineCreateInfo-layout-07988
+x3 - the VERTEX stage fetches through the same Set 0/Binding 0
+but the layout's stageFlags = FRAGMENT-only, so the VS's own
+data fetch is also dead; (3) VUID-RuntimeSpirv-OpEntryPoint-08743
+x3 - the FS declares an Input at Location 1 the VS never outputs
+(the UV interpolant class). Reconciliation of the magenta test:
+the render pass loadOp = DONT_CARE (vulkan_draw_init.cpp:152),
+so a magenta clear NEVER paints - the pass runs, the broken VS
+fetch yields no/garbage coverage, and an undefined-start
+attachment reads back black. USER OBSERVATION corroborates: the
+splash IS VISIBLE on screen (presented by the host-bridge
+compositor path, ADR-022/ADR-017) and goes black when the movie
+ends - the engine's own draws contribute nothing visible yet.
+The fix list is concrete: (a) bind Set 0/Binding 0 as
+VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER via a VkBufferView with
+stageFlags VERTEX|FRAGMENT (and resolve what each stage's fetch
+should point at - the descriptor model question: the VS and PS
+fetch through DIFFERENT V# buffers in the game, our translator
+collapsed them onto one binding); (b) export the missing FS
+Location-1 input from the VS translation; (c) revisit the CPU
+I420->BGRA pre-conversion vs letting the engine's own PS do the
+conversion (the G4 ISA walkthrough shows the PS does interp ->
+sample -> per-channel gamma -> pack f16 -> EXP - the PS is the
+converter; feeding it BGRA pre-converted is wrong for the real
+pair). NEXT: TDD the texel-buffer descriptor model, then the VS
+export fix, then re-validate.
 
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 

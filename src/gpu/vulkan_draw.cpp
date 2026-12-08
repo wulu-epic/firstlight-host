@@ -166,6 +166,20 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   // The draw.
   VkClearValue clear{};
   clear.color = {{0.f, 0.f, 0.f, 1.f}};
+  // [g5-clear] E115 discriminator: a magenta clear splits "the draw
+  // covers zero pixels" (readback turns magenta) from "the upload or
+  // readback path is dead" (stays black). FL_G5_CLEARPROBE=1;
+  // revert with investigation 8's instrument batch.
+  {
+    static int s_clearOn = -1;
+    if (s_clearOn < 0) {
+      char b[4] = {};
+      s_clearOn = (GetEnvironmentVariableA("FL_G5_CLEARPROBE", b, 4) > 0)
+                      ? 1
+                      : 0;
+    }
+    if (s_clearOn) clear.color = {{1.f, 0.f, 1.f, 1.f}};
+  }
   VkRenderPassBeginInfo rp{
       VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = pass_;

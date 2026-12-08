@@ -23,6 +23,20 @@ bool VulkanDrawRenderer::Init() {
   ci.pApplicationInfo = &app;
   ci.enabledExtensionCount = 2;
   ci.ppEnabledExtensionNames = iexts;
+  // [g5-validate] E115 probe: run the live draw path under the
+  // Khronos validation layer so silent recording/submit errors name
+  // themselves (FL_G5_VALIDATE=1; revert with investigation 8's
+  // instrument batch).
+  const char* kValLayer = "VK_LAYER_KHRONOS_validation";
+  {
+    char b[4] = {};
+    if (GetEnvironmentVariableA("FL_G5_VALIDATE", b, 4) > 0) {
+      static const char* layers[] = {kValLayer};
+      ci.enabledLayerCount = 1;
+      ci.ppEnabledLayerNames = layers;
+      FL_LOG("[g5-validate] validation layer requested");
+    }
+  }
   const VkResult ciRc = rt_.vkCreateInstance(&ci, nullptr, &instance_);
   if (ciRc != VK_SUCCESS) {
     FL_LOG("[g5-draw] vkCreateInstance rc=%d", static_cast<int>(ciRc));
