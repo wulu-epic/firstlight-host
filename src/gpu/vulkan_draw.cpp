@@ -81,6 +81,25 @@ bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
                                     int width, int height,
                                     void* outBgra) {
   if (!alive() || i420 == nullptr || outBgra == nullptr) return false;
+  // E107 A/B probe (revert with investigation 8): skip recording on
+  // the FIRST N frames (FL_G5_SKIPRECORD=N, counter-executed) to
+  // split a first-use lazy-init miss from cumulative state pollution.
+  {
+    static unsigned skip = [] {
+      char b[8] = {0};
+      return (GetEnvironmentVariableA("FL_G5_SKIPRECORD", b, sizeof b) != 0)
+                 ? static_cast<unsigned>(strtoul(b, nullptr, 10))
+                 : 0u;
+    }();
+    static unsigned done = 0;
+    if (done < skip) {
+      ++done;
+      std::memset(outBgra, 0,
+                  static_cast<size_t>(width) * height * 4);
+      FL_LOG("[g5-skip] frame %u counter-executed", done);
+      return true;
+    }
+  }
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_.plan = plan;
