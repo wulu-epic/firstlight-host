@@ -223,6 +223,40 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   rt_.vkQueueWaitIdle(queue_);
   std::memcpy(outBgra, readMap_,
               static_cast<size_t>(width) * height * 4);
+  // [g5-pixel] E113 acceptance probe: sample the readback for
+  // non-black content (FL_G5_PIXELCHK=1; revert with investigation
+  // 8's instrument batch).
+  {
+    static int s_chkOn = -1;
+    if (s_chkOn < 0) {
+      char b[4] = {};
+      s_chkOn = (GetEnvironmentVariableA("FL_G5_PIXELCHK", b, 4) > 0)
+                    ? 1
+                    : 0;
+    }
+    static unsigned s_n = 0;
+    if (s_chkOn && (++s_n % 30) == 1) {
+      unsigned nonzero = 0, total = 0, ynz = 0, ytot = 0;
+      const uint8_t* px = static_cast<const uint8_t*>(outBgra);
+      for (int y = 0; y < height; y += 16) {
+        for (int x = 0; x < width; x += 16) {
+          const uint8_t* p = px + (static_cast<size_t>(y) * width + x) * 4;
+          if (p[0] | p[1] | p[2]) ++nonzero;
+          ++total;
+        }
+      }
+      if (i420 != nullptr) {
+        for (int yy = 0; yy < height; yy += 16)
+          for (int xx = 0; xx < width; xx += 16)
+            if (i420[static_cast<size_t>(yy) * width + xx] > 16) ++ynz;
+        ytot = ((height + 15) / 16) * ((width + 15) / 16);
+      }
+      std::fprintf(stderr,
+                   "[g5-pixel] n=%u out-nz=%u/%u y-nz=%u/%u "
+                   "first=%02x%02x%02x\n",
+                   s_n, nonzero, total, ynz, ytot, px[2], px[1], px[0]);
+    }
+  }
   return true;
 }
 

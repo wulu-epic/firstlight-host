@@ -1015,6 +1015,72 @@ A/B on the wrapper's role in the e4c3c0 chain.
    driver's r9-slot is filled per-command-buffer generation, so a
    stale-or-never-recorded descriptor/index shape is plausible.
 
+### Session 41 (E112+) - the code-side audit (step 3 above, done first)
+E112 - (FACT, code + disassembly) the live crash's return site
+flboot+0xa693e (current build) is the instruction AFTER the indirect
+call whose stack struct carries sType=0x2b with renderPass=this+0x360
+(pass_) and framebuffer=this+0x368 (fb_): the dying call is
+vkCmdBeginRenderPass. AND: EnsureObjects (vulkan_draw_pipe.cpp:345)
+calls vkDestroyImageView(colorView) IMMEDIATELY after
+vkCreateFramebuffer - the framebuffer's only attachment is a
+DESTROYED view for the whole life of fb_ (spec: a framebuffer's
+attachments must stay valid while it is used; begin-render-pass
+reads them). The --g5rec/canary record path keeps its view alive
+until after recording (vulkan_draw_canary.cpp:194) - the ONE
+structural difference between every green clean room and the live
+renderer, and it lives in OUR code, not the environment.
+H-LIVE-5 (SUPPORTED, E112): the driver's [cmdstate+0x70][i] slot
+(r9) is the framebuffer attachment = the FREED image-view object;
+in the live process the busy CRT heap reuses the chunk (the
+"half-initialized std::string" at +0xF8 = another allocation's
+bytes), in the quiet clean rooms the stale bytes survive by luck.
+Test: keep the color view alive (member, destroyed after fb_) and
+run the live boot. Expected: no 0xebdbde fault; frames render.
+Cost: one small edit + one 21s live run.
+E113 - (VERDICT, the E112 test RUN AND PASSED) the colorView_
+member fix compiled (470 clang / 469 msvc green) and the live
+boot changed state completely: the 0xebdbde fault is GONE, real
+[g5-exec] draws execute every frame, and a 150s watchdog-free run
+ended at the timeout STILL TICKING (765 g5-exec lines, probe
+ticks to #182; log g5_liveAI.log). The only two GUEST CRASH
+reports in that log = the diag's VEH catching BENIGN pass-through
+exceptions at KERNELBASE+0xc569a on graphics-hook threads
+(0x40010006 DBG_PRINTEXCEPTION_C and 0x406d1388, lines 30/78 of
+19316) - non-fatal mislabels, present in pre-fix logs too. Two
+followups ledgered: (a) the diag should label non-fatal exception
+codes as pass-through (and must never fault while annotating -
+the 00:14 AG run's post-splash fault walked through bootdiag's
+own std::string annotation, bootdiag::DumpThread -> StubAt -> the
+string ctor at flboot+0xfd39, masking the original context);
+(b) a NEW real fault class surfaced in the 00:14 AG run AFTER the
+full splash decode ([splash] done: 368 frames, 12.1s):
+hle::Fios2CompletionStartWorker's vector<Pending> growth faulted
+in _Change_array's memcpy (VCRUNTIME140+0x1cca7, chain
+flboot+0x60874 -> Fios2FHReadSync) - previously unreachable
+because the process died at recording; investigation item, not a
+gate. INVESTIGATION 8 RESOLVED: the live fault was OUR destroyed
+attachment view (E112), the whole environmental-hunt hypothesis
+family was defeated by a one-line lifetime bug. The G5 gate
+flips: the splash renders through the engine's own draws.
+E114 - (FACT, the [g5-pixel] probe, FL_G5_PIXELCHK=1) the FIRST
+post-crash-fix content verdict: the draws render BLACK. The probe
+samples the renderer's own readback (the memcpy source at
+vulkan_draw.cpp's post-submit wait) AND the I420 input in the same
+render call: input luminance = fully bright (y-nz reaches
+8160/8160 samples), output = 0/8160 non-black samples at EVERY
+sample across 211+ renders (logs g5_liveAK/AL). So the video
+feed is alive and bright; the black enters between the I420
+upload and the color-target readback: candidates = the sampled
+image never receives the uploaded frame (the descriptor/binding
+points elsewhere), degenerate vertex coverage (the draw covers
+nothing; the clear color = black), the fragment path writing
+zero (gamma/pack stage), or viewport/scissor mismatch. The
+harness --g5rec path renders the SYNTHETIC pair, so a content
+correctness gap of this class was never in its scope. NEXT: the
+render-path bisection - a probe that ALSO reads back the sampled
+image's upload target (or the vertex/viewport constants) to
+split upload-vs-geometry-vs-shader.
+
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 
 **Status: RESOLVED (E66-E68; commits below).** The engine's frame loop

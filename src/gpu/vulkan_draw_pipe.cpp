@@ -245,6 +245,13 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
       rt_.vkDestroyFramebuffer(device_, fb_, nullptr);
       fb_ = VK_NULL_HANDLE;
     }
+    // The framebuffer's attachment view dies only AFTER the
+    // framebuffer (E112: destroying it early = a use-after-free in
+    // the driver's vkCmdBeginRenderPass).
+    if (colorView_ != VK_NULL_HANDLE) {
+      rt_.vkDestroyImageView(device_, colorView_, nullptr);
+      colorView_ = VK_NULL_HANDLE;
+    }
     if (frameView_ != VK_NULL_HANDLE) {
       rt_.vkDestroyImageView(device_, frameView_, nullptr);
       frameView_ = VK_NULL_HANDLE;
@@ -328,22 +335,23 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
   cvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
   cvi.format = VK_FORMAT_B8G8R8A8_UNORM;
   cvi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  VkImageView colorView = VK_NULL_HANDLE;
-  if (rt_.vkCreateImageView(device_, &cvi, nullptr, &colorView) !=
+  if (rt_.vkCreateImageView(device_, &cvi, nullptr, &colorView_) !=
       VK_SUCCESS) {
     return false;
   }
+  // The view must outlive fb_ (a framebuffer's attachments stay valid
+  // for as long as it is used - E112).
   VkFramebufferCreateInfo fbi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
   fbi.renderPass = pass_;
   fbi.attachmentCount = 1;
-  fbi.pAttachments = &colorView;
+  fbi.pAttachments = &colorView_;
   fbi.width = width;
   fbi.height = height;
   fbi.layers = 1;
-  const bool fbOk =
-      rt_.vkCreateFramebuffer(device_, &fbi, nullptr, &fb_) == VK_SUCCESS;
-  rt_.vkDestroyImageView(device_, colorView, nullptr);
-  if (!fbOk) return false;
+  if (rt_.vkCreateFramebuffer(device_, &fbi, nullptr, &fb_) !=
+      VK_SUCCESS) {
+    return false;
+  }
   objWidth_ = width;
   objHeight_ = height;
   return true;

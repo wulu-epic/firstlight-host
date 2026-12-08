@@ -87,6 +87,7 @@ class VulkanDrawRenderer {
 
   VkImage colorImage_ = VK_NULL_HANDLE;
   VkDeviceMemory colorMem_ = VK_NULL_HANDLE;
+  VkImageView colorView_ = VK_NULL_HANDLE;  // fb_'s attachment (E112)
   VkBuffer readBuf_ = VK_NULL_HANDLE;
   VkDeviceMemory readMem_ = VK_NULL_HANDLE;
   void* readMap_ = nullptr;

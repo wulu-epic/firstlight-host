@@ -219,6 +219,8 @@ void VulkanDrawRenderer::Shutdown() {
   if (dsl_ != VK_NULL_HANDLE)
     rt_.vkDestroyDescriptorSetLayout(device_, dsl_, nullptr);
   if (fb_ != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, fb_, nullptr);
+  if (colorView_ != VK_NULL_HANDLE)
+    rt_.vkDestroyImageView(device_, colorView_, nullptr);
   if (pass_ != VK_NULL_HANDLE)
     rt_.vkDestroyRenderPass(device_, pass_, nullptr);
   if (vbufView_ != VK_NULL_HANDLE)
