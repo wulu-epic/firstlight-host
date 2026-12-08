@@ -33,7 +33,8 @@ int32_t FL_SYSV_ABI PxAttrInit(GuestAttrLayout** a) {
 
 int32_t FL_SYSV_ABI PxMutexInit(void* mutex, const int32_t* attrType) {
     if (mutex == nullptr) return EINVAL;
-    if (LoadHandle(mutex) != 0) return EINVAL;
+    // pthread_mutex_init starts the mutex's lifetime in caller-owned storage.
+    // The Havok constructor passes reused storage without clearing the slot.
     const int type = attrType != nullptr ? *attrType : 0;
     auto* m = new HostMutex(type);
     StoreHandle(mutex, RegisterMutex(m));

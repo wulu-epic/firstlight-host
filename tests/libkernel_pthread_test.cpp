@@ -296,15 +296,16 @@ TEST(libposix_mutex_shares_objects_and_trylock) {
     CHECK(init != nullptr);
     CHECK(trylock != nullptr);
 
-    uint8_t mutexObj[64] = {0};
-    CHECK_EQ(init(mutexObj, nullptr), 0);
-    CHECK_EQ(lock(mutexObj), 0);
-    CHECK_EQ(trylock(mutexObj), EBUSY);  // held by this thread (non-recursive)
-    CHECK_EQ(unlock(mutexObj), 0);
-    CHECK_EQ(trylock(mutexObj), 0);
-    CHECK_EQ(unlock(mutexObj), 0);
-    CHECK_EQ(destroy(mutexObj), 0);
-    CHECK_EQ(lock(mutexObj), EINVAL);  // destroyed
+    // Havok initializes its mutex in reused storage and keeps state at +8.
+    uint64_t mutexObj = 0xfeedface12345678ull;
+    CHECK_EQ(init(&mutexObj, nullptr), 0);
+    CHECK_EQ(lock(&mutexObj), 0);
+    CHECK_EQ(trylock(&mutexObj), EBUSY);  // held by this thread (non-recursive)
+    CHECK_EQ(unlock(&mutexObj), 0);
+    CHECK_EQ(trylock(&mutexObj), 0);
+    CHECK_EQ(unlock(&mutexObj), 0);
+    CHECK_EQ(destroy(&mutexObj), 0);
+    CHECK_EQ(lock(&mutexObj), EINVAL);  // destroyed
 }
 
 TEST(libposix_self_join_interop_with_sce) {
