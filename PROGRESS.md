@@ -868,7 +868,19 @@ by running the harness rec mode toward the live shape (repeat
 frames + a second render pass + pipeline rebinds) and dumping ITS
 same-named call if it ever faults; the live remains the oracle
 via the rdi/rbx dumps which are already in the crash report.
-
+E108 - the canary-child factor EXONERATED: the FL_NO_CANARY=1
+bypass (env-gated short-circuit in PipelineCanaryOk, instrument)
+runs the live boot with NO cross-process compile of the pair and
+the fault is byte-identical - the child compile, its separate
+instance/device, and any driver-global cache interaction are not
+contributors. REMAINING live-vs-harness deltas after E93-E108:
+(1) the 1:1 guest granule reservations exist ONLY in the live
+(a whole-VA-space NOACCESS field possibly shaping NVIDIA's
+allocation addresses - MEM_MAPPED-RESERVED-NOACCESS arena in
+E100 fits this); a disable A/B is structurally impossible (the
+non-PIE loader requires exact addresses), leaving either
+state-mapping-shape experiments or the static hunt of the
+slot-initializing call; (2) much higher per-process device work.
 ### Hypotheses
 H-LIVE-1 (DISPROVEN E93/E95): the injected graphics-hook detours
 create/submit entry points and its wrapper contributes to the

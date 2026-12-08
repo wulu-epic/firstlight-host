@@ -286,6 +286,19 @@ bool VulkanDrawRenderer::PipelineCanaryOk() {
     if (canaryChecked_) return canaryOk_;
     canaryChecked_ = true;
     canaryOk_ = false;
+    // E108 A/B probe (revert with investigation 8): FL_NO_CANARY=1
+    // skips the child spawn entirely so the live process's first
+    // in-process compile is the process's FIRST-EVER driver compile
+    // of the pair (no cross-process shader-cache event before it).
+    {
+        char dis[8] = {0};
+        if (GetEnvironmentVariableA("FL_NO_CANARY", dis, sizeof dis) != 0 &&
+            dis[0] == '1') {
+            FL_LOG("[g5-draw] canary bypassed (FL_NO_CANARY=1)");
+            canaryOk_ = true;
+            return true;
+        }
+    }
     // The child = this same binary with --g5canary. The injected-hook
     // environment differs per process the same way for both, so the
     // child's verdict = the live process's fate.
