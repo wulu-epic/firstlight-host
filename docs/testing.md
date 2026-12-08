@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **481 tests (clang) / 480 (MSVC)**
+are documented in the header). Current suite: **482 tests (clang) / 481 (MSVC)**
 (the delta vs the older MSVC count = the new HLE contract tests,
 including L140's direct-memory window, L141's HostFsScope, and the
 E87 FL_G5_DUMPDIR diagnostic; MSVC is second-class per ADR-003 and

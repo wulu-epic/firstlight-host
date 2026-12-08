@@ -132,6 +132,9 @@ fios2 worker's role) delivers it via Fios2PumpCompletions(). The pump
 also runs at the game's clock/fios2 entries. Tests drive the pump
 explicitly (deterministic). Ops still complete at submit (the data is
 copied); only the CALLBACK DELIVERY is deferred.
+The completion queue holds a mutex for enqueue and batch extraction.
+Callbacks run outside that mutex, so a callback can enqueue work for
+the next pump.
 
 **Decision:** The libSceFios2 layer resolves the guest's paths (including
 the PS4 `/app0/...` convention) against a priority list of extracted game

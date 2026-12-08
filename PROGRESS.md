@@ -1459,6 +1459,23 @@ Leave PM4 recording available for G6. The bridge-disabled splash is
 still slow; the instant-GPU pass and time outside submit remain larger
 than Vulkan window presentation. Carry this baseline into G6.
 
+### G6 investigation - first post-splash screen
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+|---|---|---|---|---|---|
+| Boot stops before the movie handoff | G5 acceptance verified splash frames only | Earlier runs recorded a post-splash fault | Bridge-disabled boot through decoder end; track completion, exceptions, and flips | Decoder stalls or process stops before new draw state | One live run |
+| The guest advances but the renderer skips the new draws | The G5 draw path still picks the first readable movie-like plan | Vulkan window presents the movie | Compare post-movie flips, shader address pairs, sampled surface, and render result | Submissions advance while the first unsupported pair or render target appears | Same run |
+| Guest enters its next scene and waits on unfinished host work | Existing post-splash bootdiag and Fios2 follow-ups | No current transition evidence | Correlate first exception or repeating wait with decoder end and submits | New wait or failure precedes visible output | Same run |
+
+| Evidence | Classification | Observation |
+|---|---|---|
+| G6-1 | FACT | G5 closed on the bridge-disabled movie path. Its renderer picks the first executable plan and stages it as a 1920x1080 I420 source. The expected post-splash screen has not been observed in the port. |
+| G6-2 | FACT | The old g5_liveCB crash was in the watchdog's own thread sampler after flip 690. The older g5_liveAG heap fault followed the host splash player, not a proven engine movie handoff. The completion queue has unlocked writes and unlocked batch swaps on distinct threads. Test that queue with synthetic simultaneous producers while the live run proceeds. |
+| G6-3 | SUPPORTED | PS4 reference captures show a title screen distinct from the main menu; the title is the first visual target. Match the actual guest transition before deciding which local draws correspond to it. Reference: https://www.mobygames.com/game/68538/infamous-first-light/screenshots/ |
+| G6-4 | FACT | The synthetic concurrent-enqueue test crashed at fios2_completion_keeps_every_concurrent_enqueue with access violations on two producer threads. The baseline boot is still flipping during playback. Protect all shared queue access and keep callback execution outside the lock. |
+| G6-5 | FACT | Baseline g6-baseline-err.log lines 21215-21217: the guest calls sceVideodecDeleteDecoder during submit 377. No further submits appear. LLDB thread 1 sampled host 0x61bb22 <- 0x2104c9 <- 0x2157d4 <- 0x215381 <- 0x5dc54f. The pinned guest load bias is 0x10000. Byte decode confirms 0x2004c4 calls the rdtsc backoff and 0x2057cf calls 0x200340. The immediate gate is the guest archive wait, before post-splash draw submission. |
+| G6-6 | FACT | The Fios2 concurrent-enqueue regression passes after serializing each queue access. Read-only logs do not yet establish whether it accounts for the separate archive wait in G6. |
+
 ### Planned work
 
 1. **G6, post-splash graphics.** Keep the splash bridge disabled and

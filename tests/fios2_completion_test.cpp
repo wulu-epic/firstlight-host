@@ -1,5 +1,9 @@
 // fios2_completion_test.cpp - the deferred completion contract (ADR-014 rev).
 #include <vector>
+#include <algorithm>
+#include <array>
+#include <barrier>
+#include <thread>
 
 #include "hle/fios2_completion.h"
 #include "hle/fios2_handles.h"
@@ -40,6 +44,34 @@ TEST(fios2_completion_defers_delivery_to_the_pump) {
     // A second pump with an empty queue is a no-op.
     hle::Fios2PumpCompletions();
     CHECK_EQ(Calls().size(), 1u);
+    hle::Fios2CompletionReset();
+}
+
+TEST(fios2_completion_keeps_every_concurrent_enqueue) {
+    hle::Fios2CompletionReset();
+    Calls().clear();
+    constexpr int kWriters = 4;
+    constexpr int kPerWriter = 1024;
+    std::barrier ready(kWriters);
+    std::array<std::thread, kWriters> workers;
+    for (int writer = 0; writer < kWriters; ++writer) {
+        workers[writer] = std::thread([&ready, writer] {
+            ready.arrive_and_wait();
+            for (int i = 0; i < kPerWriter; ++i) {
+                hle::Fios2EnqueueCompletion(&RecordCb, nullptr, 0,
+                                            writer * kPerWriter + i);
+            }
+        });
+    }
+    for (auto& worker : workers) worker.join();
+
+    hle::Fios2PumpCompletions();
+    CHECK_EQ(hle::Fios2PendingCompletions(), 0u);
+    CHECK_EQ(Calls().size(), static_cast<size_t>(kWriters * kPerWriter));
+    std::sort(Calls().begin(), Calls().end());
+    for (int i = 0; i < kWriters * kPerWriter; ++i) {
+        CHECK_EQ(Calls()[i], i);
+    }
     hle::Fios2CompletionReset();
 }
 

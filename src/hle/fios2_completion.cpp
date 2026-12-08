@@ -23,8 +23,7 @@ std::vector<Pending>& Queue() {
     return q;
 }
 
-// The runtime worker's wait primitive (declared here: the enqueue
-// notifies it; the tests leave the worker stopped so the cv is unused).
+// Protects the pending queue and coordinates the runtime worker's wait.
 std::mutex& WorkMutex() {
     static std::mutex m;
     return m;
@@ -47,7 +46,10 @@ bool& Pumping() {
 void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
                             int32_t status) {
     if (cb == nullptr) return;
-    Queue().push_back(Pending{cb, userPtr, op, status});
+    {
+        std::lock_guard<std::mutex> lock(WorkMutex());
+        Queue().push_back(Pending{cb, userPtr, op, status});
+    }
     // Wake the runtime worker (no-op when it is not running - the tests).
     WorkCv().notify_all();
 }
@@ -58,7 +60,10 @@ void Fios2PumpCompletions() {
     // Drain to a local snapshot so a completion that enqueues more work
     // (a chained read, say) delivers in a LATER pump - the async contract.
     std::vector<Pending> batch;
-    batch.swap(Queue());
+    {
+        std::lock_guard<std::mutex> lock(WorkMutex());
+        batch.swap(Queue());
+    }
     for (const Pending& p : batch) {
         // The completion is guest code; the host blocking primitives above
         // may have destroyed the thread pointer (ADR-013). Re-establish
@@ -69,10 +74,16 @@ void Fios2PumpCompletions() {
     Pumping() = false;
 }
 
-size_t Fios2PendingCompletions() { return Queue().size(); }
+size_t Fios2PendingCompletions() {
+    std::lock_guard<std::mutex> lock(WorkMutex());
+    return Queue().size();
+}
 
 void Fios2CompletionReset() {
-    Queue().clear();
+    {
+        std::lock_guard<std::mutex> lock(WorkMutex());
+        Queue().clear();
+    }
     Pumping() = false;
 }
 
