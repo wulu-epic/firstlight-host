@@ -457,3 +457,34 @@ sampled Vulkan images + a host-driven test draw) builds on the Vulkan
 stack directly - our compositor samples the linear I420 and presents;
 the engine's own YUV-input bind mechanism is settled by G4's shader
 ISA decode (the fetch instructions name their user-data slots).
+
+## ADR-023: the first in-process pipeline compile is gated behind a disposable canary child (2026-12-08, L158-L162)
+
+**Status:** Accepted, standing (containment law).
+
+**Context:** the live boot's first inline vkCreateGraphicsPipelines
+of the engine's own translated movie pair segfaulted the whole game
+process inside the NVIDIA driver. Investigation 8 (E85-E111) later
+pinned the fault precisely - the driver dereferences an uninitialized
+slot in its own private-heap command-state while recording a
+state-change render pass - and exonerated every named environmental
+suspect (hooks, implicit layers, the VEH filter, FS-shaped theories,
+the canary child itself, the reservation-field shape). The clean-room
+--g5rec child with the real pair stays green, so the trigger lives in
+a live-only process shape still unidentified.
+
+**Decision:** the renderer NEVER performs its first-time shader
+compilation in the live game process. The first pipeline build in a
+game session first runs the disposable canary child (flboot
+--g5canary, a plain process with no guest loaded) through the full
+translate->validate->pipeline-create chain with the same modules. The
+live in-process compile runs only behind a green child verdict; a
+failing child puts the renderer dormant (draws stay counter-executed)
+instead of risking the game's life. The --g5rec instruments (record
+cycles with the real pair, the reservation-field replay) extend the
+same child for the ongoing investigation.
+
+**Consequences:** a driver bug can cost a fresh process, never the
+game session. The gate is a standing containment law - it stays even
+after investigation 8 resolves, because the failure shape (the buried
+driver fault) made the whole session un-debuggable before it existed.

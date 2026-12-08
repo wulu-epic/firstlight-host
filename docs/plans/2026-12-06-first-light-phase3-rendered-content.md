@@ -105,25 +105,26 @@ registry, the 0xEC display buffers) are heap data, not image anchors.
 ### G5 - THE GATE: the engine's own splash renders through its own draws
 Draws execute for real: pipelines from G4, bindings from G1's state
 records, images from G3, flips present the bound render target.
-**Status (2026-12-07, L158-L159): the draw path is BUILT and LIVE -
-the executor sees the engine's own draws each frame (the real 0x2D
-packets through the frame executor, the movie-pair pipelines
-translated on demand), but the dev host's injected-hook ecosystem
-(OBS graphics-hook implicit layer, the NVIDIA App overlay, LG
-OnScreenControl's global window hook, WindHawk) breaks or kills the
-driver's shader compiler in-process (measured with a Khronos
-reference pair in a clean standalone probe: VK_ERROR_UNKNOWN; the
-live path: an unhandled fault inside the driver's compile thread).
-The renderer therefore gates its first in-process compile behind a
-canary child process (flboot --g5canary) and goes dormant on a
-broken-compiler host - the live game boots clean and keeps the wet
-medium; the real draw gate flips green on a hook-free host.
+**Status (2026-12-08, L158-L162 + investigation 8 E85-E111): the
+draw path is BUILT; the earlier hook-ecosystem blame is RETIRED.
+The translation of the engine's own movie pair is CLEAN (the -13
+verdict was the probe's own header-stripping fixture, rescinded at
+L161; the seven SPIR-V writer defects were fixed, L162; the real
+pair validates under the Khronos spirv-val and the canary child
+compiles GREEN repeatedly). The renderer gates its first in-process
+compile behind the disposable canary child (flboot --g5canary,
+ADR-023). The CURRENT gate is investigation 8: the live boot still
+faults 0xc0000005 inside the driver (an uninitialized private-heap
+slot, pinned statically) while every clean-room variant - including
+the new in-flboot --g5rec child with the real pair, record cycles,
+and the reservation-field replay - stays green. Full evidence
+ledger: PROGRESS.md investigation 8 block. Next: the relocated-
+child commit-geometry replay, then the guest-call-sequence audit.
 **Acceptance:**
 - [ ] The splash quad is visible in the window, textured with decoded
       pixels, via the engine's own draw path (not the host bridge).
-      (Implemented + wired; BLOCKED on this dev host by the
-      pipeline-compiler environment issue above - unblock by
-      disabling the injected hooks and rerun.)
+      (Implemented + wired; BLOCKED on investigation 8 - the live
+      process's driver fault, see PROGRESS.md; NOT the hooks.)
 - [x] A full 150s run: 0 crashes, flips advance, the frame loop stays
       in the steady splash-playing state. (The live run survives the
       canary-dormant path end to end; the first draw sees the movie
@@ -244,3 +245,13 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   is DONE: both modules driver-accepted, the surface covered, the
   cache in. G5's first item: the SGPR/user-data binding (the PS's
   s0 threshold + s44 reads currently OpUndef).
+- **2026-12-08 (G5 + investigation 8):** the G5 status rewritten to the
+  E85-E111 ledger state: the hook-ecosystem blame RETIRED (the -13
+  blocker was the probe's own fixture, L161; the seven SPIR-V writer
+  defects fixed, L162; the canary gate green, ADR-023). The live fault
+  = the driver reading an uninitialized private-heap slot (pinned
+  statically); hooks/layers/VEH/FS/canary/reservation-shape all
+  exonerated by A/B; the --g5rec in-flboot clean room stays green with
+  the real pair + record cycles + field replay. Next: the
+  commit-geometry replay from a relocated child, then the
+  guest-call-sequence audit. Suite 470 clang / 469 msvc.
