@@ -105,7 +105,14 @@ packets render the movie through the translated GCN shaders and Vulkan
 presenter with the host splash bridge disabled. The packed MRT export,
 Position Y correction, and aspect-fit upload produce an upright full
 frame in the window. The initial pipeline compile retains the canary
-gate (ADR-023). G6 starts at the first post-splash screen.
+gate (ADR-023). G6 is DONE (2026-12-08, G6-20..G6-29): the
+movie-to-menu transition completes and the post-splash legal card
+and Sucker Punch logo card render fully recognizable at 1920x1080
+through the engine path (ADR-024 for the kernel-boundary handle
+validation that got the guest past the poisoned event-flag crash).
+G7 starts at the post-logo world load (garbage ef handles from the
+guest's own container + one crash at guest 0x305d39 executing
+unmapped memory).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

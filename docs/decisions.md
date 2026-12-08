@@ -492,3 +492,33 @@ same child for the ongoing investigation.
 game session. The gate is a standing containment law - it stays even
 after investigation 8 resolves, because the failure shape (the buried
 driver fault) made the whole session un-debuggable before it existed.
+
+## ADR-024: kernel-boundary stubs validate handles and return errors (2026-12-08, G6-24..G6-29)
+
+**Status:** Accepted, standing (kernel-contract law).
+
+**Context:** the live boot crashed inside EventFlag::Set's std::mutex
+lock with the flag pointer sitting in flboot's own read-only NID-name
+string blob (g6_pump12 L3935). The guest had passed a .rdata literal
+as an sceKernelSetEventFlag handle; the stubs dereferenced blindly.
+After the handle guard landed, the guest kept passing NEW garbage
+handles from the same call site (evolving values: heap pointer, more
+.rdata literals, 0x80000003, 0x837C) and kept running - the real
+kernel's behavior (an invalid id is an ERROR, not a crash) is also
+the diagnostic that exposes the guest-side defect.
+
+**Decision:** every kernel-boundary stub that takes an object handle
+validates the handle before use and returns the appropriate error
+(kErrorEinval / kErrorEsrch) for a non-member. Validation is exact
+membership in the live-object registry the create/delete stubs
+maintain (g_efTable for event flags), not an OS heuristic - a
+VirtualQuery/GetModuleHandleEx plausibility check crashed the test
+process and is retired. Rejections log a bounded, rate-capped REJECTED
+line and never crash.
+
+**Consequences:** a guest passing garbage becomes guest-visible
+kernel errors (which the guest's own error paths may swallow or act
+on), the host stays alive, and the REJECTED lines double as the
+trace of where the guest's handle source goes bad. New kernel
+objects (semaphores, mutexes, condvars, ...) inherit the same law:
+create registers, delete unregisters, users validate.

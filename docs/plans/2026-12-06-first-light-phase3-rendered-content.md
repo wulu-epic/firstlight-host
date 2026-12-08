@@ -120,7 +120,7 @@ canary remains in place (ADR-023).
 - [x] The bridge-disabled boot remained responsive past 150 seconds.
       The 177-second check counted 232 submit-and-flips (E137).
 
-### G6 - The first post-splash screen renders
+### G6 - The first post-splash screen renders — DONE (2026-12-08, G6-20..G6-29)
 
 Capture the first submissions after movie decode ends with the bridge
 disabled. Identify the expected screen and trace its shaders, render
@@ -130,7 +130,34 @@ as the capture identifies them.
 
 **Acceptance:** the first expected post-splash screen is recognizable
 through the engine Vulkan path, with flip activity continuing after
-the movie ends.
+the movie ends. **MET:** the movie-to-menu transition completes (the
+frame-gated guest pump, the host park wake, and the kernel-boundary
+event-flag handle guard, G6-20..G6-27); the "Sony Computer
+Entertainment presents" legal card and the Sucker Punch logo card
+render fully recognizable at 1920x1080 through the engine path
+(BMP captures at flips 128/320, g6_pump17), with flip activity
+continuing (n=352+ in the 600s run).
+
+### G7 - The post-logo world load holds together
+
+Past the logo cards the guest enters the world-load path and starts
+passing GARBAGE event-flag handles again (evolving values from the
+same SET shim RA: heap ptr -> .rdata family -> 0x80000003 -> 0x837C;
+9 REJECTED in the 180s smoke run), then crashed at guest 0x305d39
+executing unmapped memory (access=read 0x26DA; cross-heap
+bgfx-family calls in the rsp window). The guard converts what was a
+host crash into guest-visible errors, which exposed the guest-side
+defect: the ef-handle SOURCE is corrupt (a list/descriptor walk),
+or a control block the guest builds from delivered completions is
+being clobbered.
+
+**Acceptance:** the post-logo load runs 600s with zero GUEST CRASH,
+and the first interactive menu screen renders.
+
+First items: pin the crash recurrence (g6_smoke.log is one sample),
+capture the guest ret chain + rsp window at 0x305d39, and trace the
+guest's ef-handle container (what writes the pointers the SET stubs
+receive) with a bounded probe.
 
 ## Standing constraints (unchanged from the repo rules)
 
@@ -250,3 +277,12 @@ the movie ends.
   bright input; the validation layer named the three defects
   (texel-buffer descriptor model, VS stageFlags, missing VS
   export). The next-actions list moved to PROGRESS.md's E115 row.
+- **2026-12-08 (session 42):** G6 DONE (G6-20..G6-29). The
+  movie-to-menu transition completed: the frame-gated guest pump
+  (frame tick = primary, HLE entries = backup), the host park wake,
+  the fault-free SafeRead diag readers, and the kernel-boundary
+  event-flag handle guard (ADR-024). The SCE presents card and the
+  Sucker Punch logo card render 1920x1080 through the engine path.
+  G7 opened: the post-logo world load passes NEW garbage ef
+  handles (the guest-side source) and crashed at guest 0x305d39
+  once (g6_smoke.log); suite 496 clang.
