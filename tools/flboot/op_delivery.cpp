@@ -8,6 +8,7 @@
 #include <windows.h>
 #endif
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -86,7 +87,7 @@ bool ReadU32(uint64_t host, uint32_t* out) {
 
 namespace {
 
-bool RetireCompletedMusicSlot(uint64_t loadBias, uint64_t subRequest) {
+bool RetireCompletedArchiveSlot(uint64_t loadBias, uint64_t subRequest) {
     if (subRequest == 0) return false;
     constexpr uint64_t kRecycledTypeAndResult = 0xffff0000ffffffffull;
     uint64_t typeAndResult = 0;
@@ -103,7 +104,7 @@ bool RetireCompletedMusicSlot(uint64_t loadBias, uint64_t subRequest) {
     const auto unlock = reinterpret_cast<MutexFn>(0xa690b0ull + loadBias);
     if (lock(guard) != 0) return false;
 
-    // The warm-boot kick changes the active music request's discriminator
+    // The warm-boot kick changes the active request's discriminator
     // to pending before native retirement (0x1ff180). The recycled record
     // can then remain in the active array for channel 1, class 2. Reproduce
     // the native sole-entry accounting under the archive mutex.
@@ -124,7 +125,6 @@ bool RetireCompletedMusicSlot(uint64_t loadBias, uint64_t subRequest) {
         *reinterpret_cast<uint64_t*>(session + 0x290) = 0x0000007e00000000ull;
     }
     unlock(guard);
-    if (retired) std::fprintf(stderr, "fl: [archive-ops] retired stale music queue slot\n");
     return retired;
 }
 
@@ -139,8 +139,14 @@ using KickFn = void (FL_SYSV_ABI*)(uint64_t);
 void DeliverPendingOps(uint64_t loadBias) {
     static int delivered = 0;
     static int gapLogs = 0;
-    static uint64_t musicSubRequest = 0;
-    if (RetireCompletedMusicSlot(loadBias, musicSubRequest)) musicSubRequest = 0;
+    static std::array<uint64_t, 6> completedSubRequests{};
+    for (size_t slot = 0; slot < completedSubRequests.size(); ++slot) {
+        if (RetireCompletedArchiveSlot(loadBias, completedSubRequests[slot])) {
+            completedSubRequests[slot] = 0;
+            std::fprintf(stderr, "fl: [archive-ops] retired stale queue entry for loader slot %zu\n",
+                         slot);
+        }
+    }
     const uint64_t loaderHost = 0x806db90ull + loadBias;
     const uint64_t kickHost = 0x9e110ull + loadBias;
     // The class-0x12 workload item at [loader + 0x128]: the loader's 2->3 gate
@@ -455,8 +461,7 @@ void DeliverPendingOps(uint64_t loadBias) {
             KickCtx ctx{};
             ctx.futexObj = 0xfae148ull + 0x1000ull;
             ctx.flag = 1;
-            if (slot == 0 && act.relPath.ends_with("/music_a.psarc"))
-                musicSubRequest = item + 0x60;
+            completedSubRequests[slot] = item + 0x60;
             // The sub-request's +0x38/+0x3c pair encodes pending chunk-events
             // vs the CLOSED (drained) end-state (cnt=0, gen=-1) - the exact
             // state the engine's unstarted slots show and the one
