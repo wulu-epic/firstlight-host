@@ -107,16 +107,19 @@ cached translations) and the renderer gates its in-process pipeline
 compile behind a disposable canary child (flboot --g5canary), which
 now passes repeatedly (L162; the -13 blocker was the probe's own
 header-stripping fixture, L161 - the host was never broken). The
-REMAINING gap (investigation 8, E85-E111): the live fault = the
-NVIDIA driver dereferencing an uninitialized slot in its OWN
-private-heap cmd-state (rax = [cmdstate+0x70][idx] = the baked
-0x0000000F00000000 sentinel; pinned statically at nvoglv64
-0xebdbde); FS-tear theories are DEAD (fs=0 is the x64 Windows
-default, E103), and hooks/layers/VEH/canary-child/reservation-
-shape are exonerated by controlled A/Bs (E92-E111). The --g5rec
-in-flboot clean room (real pair + record cycles + field replay,
-E111) stays green; the commit-geometry replay requires
-relocating the child exe out of the low VAs (the next action).
+REMAINING gap (investigation 9, E114-E115): the engine's own
+draws render BLACK despite bright I420 input (measured by the
+[g5-pixel] readback probe). The Khronos validation layer named
+the defects: the movie shader's texel-buffer fetch (OpTypeImage
+Dim=Buffer, the GNM V# class) is bound a 2D image view; the VS
+fetches through the same Set 0/Binding 0 with FRAGMENT-only
+stageFlags; the FS reads a Location-1 input the VS never exports.
+Investigation 8 (the live boot's driver fault) RESOLVED at
+E112-E113: the bug was ours - the framebuffer's attachment view
+destroyed immediately after vkCreateFramebuffer; the game now
+runs indefinitely with draws executing every frame. The splash
+the user SEES goes through the host-bridge compositor (ADR-022);
+the G5 acceptance needs the engine's own draws to produce it.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

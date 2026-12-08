@@ -2,41 +2,47 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 (session 40 close - investigation 8
-  reshaped by a platform fact. ELIMINATED (accumulated E85-E111):
-  the translated content, the threads, the surface, the injected
-  OBS graphics-hook layer (layer-level AND disassembly-level
-  A/Bs), the whole implicit-layer ecosystem, the wrfsbase
-  bystander, the crash filter's VEH shapes, the canary child
-  cross-process compile (FL_NO_CANARY byte-identical), the
-  reservation-field SHAPE (5.3GB replayed green), and - the pivot
-  - THE ENTIRE FS-BASE THEORY FAMILY (E103: fs=0 is the x64
-  Windows platform default for host threads; a plain CreateThread
-  child reads FS=0 at birth in the clean harness; the worker is
-  born fs=0 live; the crash report's fsbase line measured the
-  DEFAULT all along). PINNED Tier-A (E104-E106): the fault = the
-  driver loading rax from ITS OWN private-heap slot (r9 =
-  [cmdstate+0x70][index]) whose bytes are the baked
-  0x0000000F00000000 pattern (a HALF-INITIALIZED slot), reached
-  only when a fast-path compare misses (a state-change recording
-  path). The standalone harness is STRUCTURALLY capped: it cannot
-  replay the live commit geometry (487 spanning-commit vs its own
-  exe footprint on the low VAs) - so the shape-matched clean room
-  moved INSIDE flboot: the new --g5rec mode (E111) runs the FULL
-  record chain with the REAL dumped pair (FL_G5_REC_VS/PS),
-  N frames (FL_G5_REC[BF?_FRAMES]), and the live reservation
-  field replay (FL_G5_FIELDTRACE) - and stays GREEN at 16 frames.
-  The group's top two suspects left: the guest's committed
-  content at the live VAs (driver dereferences through the 1:1
-  map) and the true guest workloads. NEXT ACTION (E111 tail):
-  relocate the --g5rec child's load bias out of the low VAs so
-  BOTH reserve AND commit geometry replay faithfully; if that
-  fully-shaped child stays green, the hunt moves into the
-  guest-side call sequence for whoever shapes the
-  [cmdstate+0x70][i] slot. Tests 470 clang / 469 msvc. An E84
-  standalone finding: the MSVC fl_tests process exits 3 AFTER its
-  full pass (pre-existing, reproduced on a pristine tree) -
-  followup.
+- **Last updated:** 2026-12-08 (session 41 close -
+  INVESTIGATION 8 RESOLVED (E112-E113): the stronger-model handoff
+  found the bug in OUR code - EnsureObjects destroyed the
+  fb's only attachment image view immediately after
+  vkCreateFramebuffer (spec: attachments stay valid while used;
+  the live crash's return site = vkCmdBeginRenderPass, pinned by
+  the sType=0x2b disassembly match); the fix = colorView_ as a
+  member destroyed after fb_; the live test PASSED (the old
+  nvoglv64+0xebdbde fault GONE, [g5-exec] draws every frame, a
+  150s watchdog-free run still ticking at timeout with 765
+  draws). The user SEES the splash on screen - presented by the
+  host-bridge compositor (ADR-022 path); it blacks out when the
+  movie ends. THE NEW GATE = investigation 9: the engine's own
+  draws render BLACK with bright I420 input (E114: out-nz
+  0/8160 vs y-nz 8160/8160), and E115's validation run NAMED the
+  three defects: (1) every texel fetch dead (the shader's
+  OpTypeImage Dim=Buffer texel-buffer fetch vs our 2D image-view
+  binding, x1137 draws); (2) the VERTEX stage fetches through the
+  same Set 0/Binding 0 but the stageFlags = FRAGMENT-only; (3)
+  the FS declares a Location-1 input the VS never exports. The
+  magenta-clear discriminator stayed black because loadOp =
+  DONT_CARE never paints (understood). The fix list: bind the
+  texel-buffer descriptor properly (VkBufferView,
+  VERTEX|FRAGMENT stageFlags; texBufBinding=2 is already the
+  translator-side contract at vulkan_draw_pipe.cpp:47 +
+  canary:355 - the renderer must honor it; the VS and PS fetch
+  through DIFFERENT V# buffers in the game and our translator
+  collapsed them onto one binding - the descriptor-model design
+  question), export the missing VS output, revisit the CPU
+  I420->BGRA pre-conversion (the PS itself does
+  interp->fetch->gamma->pack f16->EXP per the G4 walkthrough -
+  the shader is the converter; feeding pre-converted BGRA is
+  wrong for the real pair). Also ledgered: the bootdiag must
+  label benign pass-through exceptions (0x40010006 etc.) and
+  never fault while annotating (its own std::string annotation
+  faulted while reporting, flboot+0xfd39, masking an original
+  context); the fios2 CompletionStartWorker vector<Pending>
+  growth fault (AG run, real, previously unreachable) = an open
+  item. Tests 470 clang / 469 msvc. An E84 standalone finding:
+  the MSVC fl_tests process exits 3 AFTER its full pass
+  (pre-existing, reproduced on a pristine tree) - followup.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the

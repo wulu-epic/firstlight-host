@@ -105,26 +105,28 @@ registry, the 0xEC display buffers) are heap data, not image anchors.
 ### G5 - THE GATE: the engine's own splash renders through its own draws
 Draws execute for real: pipelines from G4, bindings from G1's state
 records, images from G3, flips present the bound render target.
-**Status (2026-12-08, L158-L162 + investigation 8 E85-E111): the
-draw path is BUILT; the earlier hook-ecosystem blame is RETIRED.
-The translation of the engine's own movie pair is CLEAN (the -13
-verdict was the probe's own header-stripping fixture, rescinded at
-L161; the seven SPIR-V writer defects were fixed, L162; the real
-pair validates under the Khronos spirv-val and the canary child
-compiles GREEN repeatedly). The renderer gates its first in-process
-compile behind the disposable canary child (flboot --g5canary,
-ADR-023). The CURRENT gate is investigation 8: the live boot still
-faults 0xc0000005 inside the driver (an uninitialized private-heap
-slot, pinned statically) while every clean-room variant - including
-the new in-flboot --g5rec child with the real pair, record cycles,
-and the reservation-field replay - stays green. Full evidence
-ledger: PROGRESS.md investigation 8 block. Next: the relocated-
-child commit-geometry replay, then the guest-call-sequence audit.
+**Status (2026-12-08, session 41 - investigation 8 RESOLVED,
+investigation 9 OPEN): the draw path is BUILT and live; the
+crash gate is CLOSED. The live boot's driver fault was OUR
+lifetime bug - EnsureObjects destroyed the framebuffer's only
+attachment image view right after vkCreateFramebuffer (E112);
+with the fix the game runs indefinitely and the engine's own
+draws execute every frame (E113: a 150s watchdog-free run still
+ticking, 765 draw frames). The renderer gates its first in-
+process compile behind the disposable canary child (flboot
+--g5canary, ADR-023). The CURRENT gate is investigation 9 (E114-
+E115): the engine's own draws render BLACK with bright I420
+input; the validation run named the three defects (texel-buffer
+fetch bound as a 2D image view / VS fetch mis-flagged
+FRAGMENT-only / missing VS output for the FS's Location-1
+input). The splash the user SEES goes through the host-bridge
+compositor; the acceptance below needs the engine's own path.
+Full evidence ledger: PROGRESS.md investigation 8 + 9 blocks.
 **Acceptance:**
 - [ ] The splash quad is visible in the window, textured with decoded
       pixels, via the engine's own draw path (not the host bridge).
-      (Implemented + wired; BLOCKED on investigation 8 - the live
-      process's driver fault, see PROGRESS.md; NOT the hooks.)
+      (Implemented + wired; BLOCKED on investigation 9 - the
+      black-render defects, see PROGRESS.md; the crash is fixed.)
 - [x] A full 150s run: 0 crashes, flips advance, the frame loop stays
       in the steady splash-playing state. (The live run survives the
       canary-dormant path end to end; the first draw sees the movie
@@ -255,3 +257,9 @@ leaves the splash. Expect new walls; decode them per the standing loop.
   the real pair + record cycles + field replay. Next: the
   commit-geometry replay from a relocated child, then the
   guest-call-sequence audit. Suite 470 clang / 469 msvc.
+- **2026-12-08 (later, session 41):** investigation 8 RESOLVED (the
+  framebuffer attachment-view lifetime bug, E112-E113) and
+  investigation 9 opened: the engine's own draws render black with
+  bright input; the validation layer named the three defects
+  (texel-buffer descriptor model, VS stageFlags, missing VS
+  export). The next-actions list moved to PROGRESS.md's E115 row.
