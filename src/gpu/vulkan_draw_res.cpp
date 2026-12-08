@@ -15,17 +15,26 @@ namespace {
 constexpr uint32_t kNoMem = 0xffffffffu;
 }  // namespace
 
-uint32_t VulkanDrawRenderer::FindMem(uint32_t typeBits,
-                                     uint32_t want) const {
-  VkPhysicalDeviceMemoryProperties mem{};
-  rt_.vkGetPhysicalDeviceMemoryProperties(phys_, &mem);
-  for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-    if ((typeBits & (1u << i)) != 0 &&
-        (mem.memoryTypes[i].propertyFlags & want) == want) {
-      return i;
-    }
+uint32_t FindDrawMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
+                            uint32_t typeBits, VkMemoryPropertyFlags required,
+                            VkMemoryPropertyFlags preferred) {
+  uint32_t fallback = kNoMem;
+  for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+    const auto flags = memory.memoryTypes[i].propertyFlags;
+    if ((typeBits & (1u << i)) == 0 || (flags & required) != required)
+      continue;
+    if ((flags & preferred) == preferred) return i;
+    if (fallback == kNoMem) fallback = i;
   }
-  return kNoMem;
+  return fallback;
+}
+
+uint32_t VulkanDrawRenderer::FindMem(uint32_t typeBits,
+                                     VkMemoryPropertyFlags required,
+                                     VkMemoryPropertyFlags preferred) const {
+  VkPhysicalDeviceMemoryProperties memory{};
+  rt_.vkGetPhysicalDeviceMemoryProperties(phys_, &memory);
+  return FindDrawMemoryType(memory, typeBits, required, preferred);
 }
 
 bool VulkanDrawRenderer::AllocImage(uint32_t w, uint32_t h, uint32_t usage,
@@ -62,7 +71,8 @@ bool VulkanDrawRenderer::AllocImage(uint32_t w, uint32_t h, uint32_t usage,
 
 bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
                                      VkBuffer* buf, VkDeviceMemory* mem,
-                                     void** map) {
+                                     void** map,
+                                     VkMemoryPropertyFlags preferred) {
   VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   bi.size = bytes;
   bi.usage = usage;
@@ -74,7 +84,7 @@ bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
   rt_.vkGetBufferMemoryRequirements(device_, *buf, &req);
   uint32_t want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  uint32_t type = FindMem(req.memoryTypeBits, want);
+  uint32_t type = FindMem(req.memoryTypeBits, want, preferred);
   if (type == kNoMem) return false;
   VkMemoryAllocateInfo mi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   mi.allocationSize = req.size;

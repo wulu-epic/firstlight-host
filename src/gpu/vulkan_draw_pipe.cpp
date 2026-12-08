@@ -339,7 +339,8 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
   }
   if (!AllocBuffer(bgraBytes,
                    VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                   &readBuf_, &readMem_, &readMap_)) {
+                   &readBuf_, &readMem_, &readMap_,
+                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
     return false;
   }
   stageBytes_ = bgraBytes;

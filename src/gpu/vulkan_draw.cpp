@@ -164,6 +164,12 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   rt_.vkCmdCopyImageToBuffer(cmd_, colorImage_,
                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                              readBuf_, 1, &rb);
+  VkMemoryBarrier toHost{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  rt_.vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost,
+                            0, nullptr, 0, nullptr);
   if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
@@ -171,7 +177,7 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   if (rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
     return false;
   }
-  rt_.vkQueueWaitIdle(queue_);
+  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
   std::memcpy(outBgra, readMap_,
               static_cast<size_t>(width) * height * 4);
   return true;

@@ -66,6 +66,8 @@ packets -> command processor interprets (DCB draw / CCB state / ACB compute)
 The G5 movie draw renders into the registered flip buffer. The Vulkan
 presenter fits that BGRA frame to the current swapchain extent while
 preserving its aspect ratio.
+The draw renderer prefers host-cached coherent memory for the CPU
+readback and falls back to another compatible coherent type.
 
 ## Invariants
 

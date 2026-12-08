@@ -244,6 +244,7 @@ add_executable(fl_tests
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
   tests/vulkan_draw_matrix_test.cpp
+  tests/vulkan_draw_res_test.cpp
   tests/gcn_decode_test.cpp
   tests/gcn_inst_test.cpp
   tests/gcn_names_test.cpp

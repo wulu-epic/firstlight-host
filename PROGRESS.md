@@ -1437,6 +1437,30 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
+### G5 frame-rate investigation before G6
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+|---|---|---|---|---|---|
+| Unoptimized CPU work | Ninja has no optimization flags; the movie converts each 1080p frame on CPU | No per-stage times yet | Compare the same movie workload with and without /O2; time conversion and frame cadence | Conversion falls substantially with /O2 | One build pair |
+| Synchronous GPU work | Draw and presenter each wait for their queue | No per-stage times yet | Time GPU submission and wait separately from staging and software work | GPU wait accounts for the dominant interval | One timing run |
+| The engine spends most of the frame outside submit | Prior 177-second sample includes startup and has no frame intervals | No submit intervals or timings yet | Compare successive submit starts with time spent inside submit and successful presents | A gap persists even if render is fast | Same timing run |
+
+| Evidence | Classification | Observation |
+|---|---|---|
+| G5-P1 | FACT | G5 acceptance observed 232 submit-and-flips in 177 seconds including startup. Current build-clang Ninja C++ flags contain no optimization. Neither observation isolates a steady-state bottleneck. |
+| G5-P2 | FACT | Timed unoptimized frames 20-30: 529-705 ms between submits, 121-144 ms in instant-GPU, 35-36 ms in draw-plan decode, 70-74 ms in render dispatch, including 23-26 ms of conversion, and 8-12 ms in the separate window present call. Large time remains outside submit. |
+| G5-P3 | FACT | Early /O2 frames cut conversion from about 23 ms to about 4 ms, while frames 5-10 remain much slower than real time. Inspection found diagnostic RecordGnmStream runs a separate decode and allocations on every counter walk, including ring kicks. Test with only that diagnostic disabled. |
+| G5-P4 | FACT | Matched frames 20-70: median five-frame submit interval was 483 ms unoptimized, 424 ms with /O2, and 441 ms unoptimized with PM4 recording disabled. Disabling the recorder also substantially improved frames 5-10; the steady gain alone is modest. Readback consistently took 24-25 ms. Try cached coherent memory for readback independently while retaining recording. |
+| G5-P5 | FACT | Same unoptimized build settings and diagnostic recording, with cached coherent readback: median CPU copy 25.23 -> 1.26 ms, draw dispatch 71.58 -> 49.61 ms, submit interval 483 -> 451 ms over frames 20-70. First four flip hashes match and the full publisher title is visible in the Vulkan window. |
+| G5-P6 | FACT | Optimized build with cached readback, frames 40-70: median submit interval 380 ms, instant-GPU 101 ms, draw dispatch 21 ms, CPU readback 0.94 ms, and window present 7 ms. The unoptimized baseline for the same window was 430 ms between submits. The remaining time lies mainly in command handling and between submissions. |
+
+Keep the cached coherent readback preference and its coherent fallback.
+Leave PM4 recording available for G6. The bridge-disabled splash is
+still slow; the instant-GPU pass and time outside submit remain larger
+than Vulkan window presentation. Carry this baseline into G6.
+
+### Planned work
+
 1. **G6, post-splash graphics.** Keep the splash bridge disabled and
    capture the first command buffers after the final movie decode. Pin
    the expected first visible screen, resolve its shader and render-target
@@ -2548,6 +2572,12 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+- **2026-12-08 (G5 performance pass):** timed bridge-disabled playback
+  before G6. Cached coherent readback cuts the median CPU copy from
+  25.23 ms to 1.26 ms on the RTX 4060. The window still shows the full
+  publisher title. Clang-cl and MSVC CTest are green (481 / 480 tests).
+  G6 remains the first post-splash screen.
 
 - **2026-12-08 (G5 verified):** added packed half-float MRT color
   export, Vulkan Position Y correction, swapchain aspect fit, and

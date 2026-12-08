@@ -26,6 +26,12 @@
 
 namespace fl::gpu {
 
+// Select an allowed type with all required bits, preferring one that
+// also has all the preferred bits. UINT32_MAX means no usable type.
+uint32_t FindDrawMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
+                            uint32_t typeBits, VkMemoryPropertyFlags required,
+                            VkMemoryPropertyFlags preferred = 0);
+
 class VulkanDrawRenderer {
  public:
   ~VulkanDrawRenderer();
@@ -65,11 +71,13 @@ class VulkanDrawRenderer {
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr);
   bool UpdateDescriptors();
   bool EnsureVbuf(const DrawPlan& plan);
-  uint32_t FindMem(uint32_t typeBits, uint32_t want) const;
+  uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
+                   VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, uint32_t usage, VkImage* img,
                   VkDeviceMemory* mem);
   bool AllocBuffer(size_t bytes, uint32_t usage, VkBuffer* buf,
-                   VkDeviceMemory* mem, void** map);
+                   VkDeviceMemory* mem, void** map,
+                   VkMemoryPropertyFlags preferred = 0);
 
   VulkanRt rt_;
   VkInstance instance_ = VK_NULL_HANDLE;
