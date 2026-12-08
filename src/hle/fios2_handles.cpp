@@ -1,8 +1,16 @@
 #include "hle/fios2_handles.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <limits>
 #include <map>
+#include <mutex>
 #include <string>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 
 #include "base/log.h"
 #include "hle/fios2_core.h"
@@ -31,8 +39,10 @@ std::map<Fios2Op, OpRecord>& Ops() {
 }
 
 Fios2Op g_nextOp = 1;
+std::mutex g_opMutex;
 
 Fios2Op MakeOp(int32_t error, int64_t actualCount) {
+    std::lock_guard lock(g_opMutex);
     const Fios2Op op = g_nextOp++;
     Ops()[op] = OpRecord{error, actualCount};
     return op;
@@ -50,13 +60,25 @@ struct Completion {
     Fios2Op op = 0;
     int64_t Done(int64_t rc, int64_t count = 0) const {
         const int32_t status = rc < 0 ? static_cast<int32_t>(rc) : 0;
-        if (op != 0) Ops()[op] = OpRecord{status, status == 0 ? count : 0};
+        if (op != 0) {
+            std::lock_guard lock(g_opMutex);
+            Ops()[op] = OpRecord{status, status == 0 ? count : 0};
+        }
         Fios2FireCallback(attr, op, status);
         return rc;
     }
 };
 
 std::FILE*& Slot(Fios2Fh fh) { return Table()[fh]; }
+
+int64_t UnixNanoseconds(FILETIME time) {
+    const uint64_t ticks = (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
+    if (ticks == 0) return 0;
+    constexpr int64_t kUnixEpoch = 116444736000000000LL;
+    constexpr uint64_t kEarliest = kUnixEpoch + std::numeric_limits<int64_t>::min() / 100;
+    constexpr uint64_t kLatest = kUnixEpoch + std::numeric_limits<int64_t>::max() / 100;
+    return (static_cast<int64_t>(std::clamp(ticks, kEarliest, kLatest)) - kUnixEpoch) * 100;
+}
 
 }  // namespace
 
@@ -76,8 +98,9 @@ void Fios2HandlesReset() {
         if (f != nullptr) std::fclose(f);
     }
     Table().clear();
-    Ops().clear();
     g_nextFh = 1;
+    std::lock_guard lock(g_opMutex);
+    Ops().clear();
     g_nextOp = 1;
 }
 
@@ -185,6 +208,34 @@ Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh) {
     return op;
 }
 
+Fios2Op Fios2SubmitStat(const void* attr, const char* path, Fios2Stat* output) {
+    constexpr auto kStatNotFound = static_cast<int32_t>(0x80820005u);
+    constexpr auto kStatInvalid = static_cast<int32_t>(0x80820006u);
+    std::string resolved;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    int32_t status = 0;
+    if (path == nullptr || output == nullptr) {
+        status = kStatInvalid;
+    } else if (!Fios2GetMount().Resolve(path, &resolved, nullptr) ||
+               !GetFileAttributesExW(std::filesystem::path(resolved).c_str(),
+                                     GetFileExInfoStandard, &data)) {
+        status = kStatNotFound;
+    } else {
+        const bool writable = (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) == 0;
+        Fios2Stat info{};
+        info.size = (uint64_t{data.nFileSizeHigh} << 32) | data.nFileSizeLow;
+        info.accessedNs = UnixNanoseconds(data.ftLastAccessTime);
+        info.modifiedNs = UnixNanoseconds(data.ftLastWriteTime);
+        info.createdNs = UnixNanoseconds(data.ftCreationTime);
+        info.flags = writable ? 6u : 2u;  // Fios readability and writability
+        info.mode = writable ? 0100666 : 0100444;
+        *output = info;
+    }
+    const Fios2Op op = MakeOp(status, 0);
+    Fios2FireCallback(attr, op, status);
+    return op;
+}
+
 // sceFiosFHPread is attr-first 5-arg WITH a callback (pinned at the
 // game's own call site 0x20488a: lea rdi,[rsp+0x40] = the attr;
 // esi=[r8+0x78] = the fh; rdx = the buffer; rcx = the size; r8 = the
@@ -220,17 +271,20 @@ Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
 
 int32_t Fios2OpWait(Fios2Op op) {
     // synchronous completion: every op is already done
+    std::lock_guard lock(g_opMutex);
     auto it = Ops().find(op);
     if (it == Ops().end()) return kFiosErrorEinval;
     return it->second.error;
 }
 
 int32_t Fios2OpDelete(Fios2Op op) {
+    std::lock_guard lock(g_opMutex);
     Ops().erase(op);
     return 0;
 }
 
 int64_t Fios2OpGetActualCount(Fios2Op op) {
+    std::lock_guard lock(g_opMutex);
     auto it = Ops().find(op);
     if (it == Ops().end()) return kFiosErrorEinval;
     return it->second.actualCount;

@@ -84,6 +84,52 @@ bool ReadU32(uint64_t host, uint32_t* out) {
     return true;
 }
 
+namespace {
+
+bool RetireCompletedMusicSlot(uint64_t loadBias, uint64_t subRequest) {
+    if (subRequest == 0) return false;
+    constexpr uint64_t kRecycledTypeAndResult = 0xffff0000ffffffffull;
+    uint64_t typeAndResult = 0;
+    if (!ReadU64(subRequest + 0x48, &typeAndResult) ||
+        typeAndResult != kRecycledTypeAndResult) return false;
+
+    const uint64_t guard = 0xfae148ull + loadBias;
+    const uint64_t session = guard + 0x10;
+    uint32_t guardState = 0;
+    if (!ReadU32(guard + 0xc, &guardState) || (guardState & 0xff) == 0 ||
+        !fl::host::EnsureThreadPointer()) return false;
+    using MutexFn = int32_t (FL_SYSV_ABI*)(uint64_t);
+    const auto lock = reinterpret_cast<MutexFn>(0xa690a0ull + loadBias);
+    const auto unlock = reinterpret_cast<MutexFn>(0xa690b0ull + loadBias);
+    if (lock(guard) != 0) return false;
+
+    // The warm-boot kick changes the active music request's discriminator
+    // to pending before native retirement (0x1ff180). The recycled record
+    // can then remain in the active array for channel 1, class 2. Reproduce
+    // the native sole-entry accounting under the archive mutex.
+    uint64_t active = 0, status = 0, totals = 0;
+    uint32_t depth = 0, channelCount = 0, classCount = 0;
+    const bool retired =
+        ReadU32(guard + 8, &depth) && depth == 0 &&
+        ReadU64(session + 0x248, &active) && active == subRequest &&
+        ReadU32(session + 0x278, &channelCount) && channelCount == 1 &&
+        ReadU32(session + 0x288, &classCount) && classCount == 1 &&
+        ReadU64(session + 0x290, &totals) && static_cast<uint32_t>(totals) == 1 &&
+        ReadU64(subRequest + 0x40, &status) && status == UINT64_MAX &&
+        ReadU64(subRequest + 0x48, &typeAndResult) &&
+        typeAndResult == kRecycledTypeAndResult;
+    if (retired) {
+        *reinterpret_cast<uint32_t*>(session + 0x278) = 0;
+        *reinterpret_cast<uint32_t*>(session + 0x288) = 0;
+        *reinterpret_cast<uint64_t*>(session + 0x290) = 0x0000007e00000000ull;
+    }
+    unlock(guard);
+    if (retired) std::fprintf(stderr, "fl: [archive-ops] retired stale music queue slot\n");
+    return retired;
+}
+
+}  // namespace
+
 // (src/hle/archive_ops), PROVE the psarc really reads (data-quality gate),
 // then deliver the ENGINE's own completion: sub-request counter (item+0x98)
 // plus the bless+step kick (FUN_0009e110) - so the cascade (LAB_00532f10 ->
@@ -93,6 +139,8 @@ using KickFn = void (FL_SYSV_ABI*)(uint64_t);
 void DeliverPendingOps(uint64_t loadBias) {
     static int delivered = 0;
     static int gapLogs = 0;
+    static uint64_t musicSubRequest = 0;
+    if (RetireCompletedMusicSlot(loadBias, musicSubRequest)) musicSubRequest = 0;
     const uint64_t loaderHost = 0x806db90ull + loadBias;
     const uint64_t kickHost = 0x9e110ull + loadBias;
     // The class-0x12 workload item at [loader + 0x128]: the loader's 2->3 gate
@@ -407,6 +455,8 @@ void DeliverPendingOps(uint64_t loadBias) {
             KickCtx ctx{};
             ctx.futexObj = 0xfae148ull + 0x1000ull;
             ctx.flag = 1;
+            if (slot == 0 && act.relPath.ends_with("/music_a.psarc"))
+                musicSubRequest = item + 0x60;
             // The sub-request's +0x38/+0x3c pair encodes pending chunk-events
             // vs the CLOSED (drained) end-state (cnt=0, gen=-1) - the exact
             // state the engine's unstarted slots show and the one

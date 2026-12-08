@@ -23,6 +23,7 @@ int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh, Fios2Op op = 0);
 Fios2Op Fios2SubmitOpen(const void* attr, Fios2Fh* outFh, const char* path,
                         const void* params);
 Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh);
+Fios2Op Fios2SubmitStat(const void* attr, const char* path, Fios2Stat* output);
 Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
                          int32_t size, int64_t offset);
 

@@ -54,6 +54,19 @@ struct Fios2OpenParams {
     uint32_t pad = 0;
 };
 
+// The shipped libSceFios2's Stat submits 0x50 bytes (0x54d0). Its
+// StatSync conversion (0xb030) also pins field offsets and Unix ns.
+struct Fios2Stat {
+    uint64_t size = 0;
+    int64_t accessedNs = 0;
+    int64_t modifiedNs = 0;
+    int64_t createdNs = 0;
+    uint32_t flags = 0;
+    uint32_t reserved[9]{};
+    uint64_t mode = 0;
+};
+static_assert(sizeof(Fios2Stat) == 0x50);
+
 // Fios2 errors are 0x80020000 | FreeBSD errno (same family as
 // src/hle/kernel_errors.h; refined from prx constants if the game's
 // error handling disagrees).

@@ -20,6 +20,7 @@
 //
 // Without this fire the game's workload state machines never advance
 // (the boot's asset stage drains forever) — see PROGRESS.md session 19.
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -104,6 +105,50 @@ TEST(fios2_callback_fires_on_open_success) {
     // host garbage and the handler records it as an op error (session
     // 21: the shader workload aborted on a stack fragment).
     CHECK_EQ(g_rec.code, 0);
+}
+
+TEST(fios2_stat_import_returns_metadata_and_defers_completion) {
+    Fixture fx;
+    fl::nids::Registry reg;
+    fl::hle::InstallLibFios2(&reg);
+    using StatFn = fl::hle::Fios2Op(FL_SYSV_ABI*)(const void*, const char*, void*);
+    const auto stat = reinterpret_cast<StatFn>(
+        reg.Resolve({"libSceFios2", "libSceFios2", fl::nids::NidValue("sceFiosStat")}));
+    CHECK(stat != nullptr);
+    if (!stat) return;
+    struct {
+        uint64_t fields[10]{};
+        uint64_t canary = 0xfeedface;
+    } output;
+    const auto attr = fx.Attr();
+    const auto op = stat(&attr, "/app0/art/x.bin", &output);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(op), 0);
+    CHECK_EQ(output.fields[0], 11u);
+    CHECK(output.fields[2] > 0);
+    CHECK_EQ(output.canary, 0xfeedfaceu);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.opHandle, op);
+    CHECK_EQ(g_rec.event, 1);
+    CHECK_EQ(g_rec.code, 0);
+
+    const uint64_t initialModified = output.fields[2];
+    const auto path = fx.dir / "art" / "x.bin";
+    const auto initialTime = std::filesystem::last_write_time(path);
+    std::filesystem::last_write_time(path, initialTime + std::chrono::seconds{10});
+    stat(nullptr, "/app0/art/x.bin", &output);
+    CHECK_EQ(output.fields[2] - initialModified, 10'000'000'000ull);
+
+    const auto missing = stat(&attr, "/app0/art/missing.bin", &output);
+    CHECK(missing > 0);
+    CHECK_EQ(g_rec.calls, 1);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 2);
+    CHECK_EQ(g_rec.opHandle, missing);
+    CHECK_EQ(static_cast<uint32_t>(g_rec.code), 0x80820005u);
+    CHECK_EQ(fl::hle::Fios2OpWait(missing), g_rec.code);
 }
 
 TEST(fios2_callback_fires_on_open_error_with_status) {
