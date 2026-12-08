@@ -55,6 +55,149 @@ uint32_t DecodeInto(const uint32_t* code, uint32_t dwords,
     return n;
 }
 
+// E111 (--g5rec, instrumentation - revert with investigation 8):
+// the full per-frame record+submit cycle in the canary-child-shaped
+// plain process, on the SAME pipeline it just created. Green = the
+// fault is not reachable outside the live process shape.
+bool G5RecordCycle(const VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
+                   VkPipeline pipe, VkPipelineLayout playout,
+                   VkRenderPass pass) {
+    VkQueue queue = VK_NULL_HANDLE;
+    rt.vkGetDeviceQueue(device, 0, 0, &queue);
+    VkCommandPoolCreateInfo pci{
+        VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    VkCommandPool pool = VK_NULL_HANDLE;
+    if (rt.vkCreateCommandPool(device, &pci, nullptr, &pool) !=
+        VK_SUCCESS) {
+        FL_LOG("[g5-rec] pool failed");
+        return false;
+    }
+    VkCommandBufferAllocateInfo cbi{
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cbi.commandPool = pool;
+    cbi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbi.commandBufferCount = 1;
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    if (rt.vkAllocateCommandBuffers(device, &cbi, &cb) != VK_SUCCESS) {
+        FL_LOG("[g5-rec] alloc failed");
+        return false;
+    }
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = {960, 540, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VkImage img = VK_NULL_HANDLE;
+    if (rt.vkCreateImage(device, &ici, nullptr, &img) != VK_SUCCESS) {
+        FL_LOG("[g5-rec] image failed");
+        return false;
+    }
+    VkMemoryRequirements mrq{};
+    rt.vkGetImageMemoryRequirements(device, img, &mrq);
+    VkPhysicalDeviceMemoryProperties mp{};
+    rt.vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+    uint32_t mt = 0;
+    for (uint32_t m = 0; m < mp.memoryTypeCount; ++m) {
+        if ((mp.memoryTypes[m].propertyFlags &
+             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+            mt = m;
+            break;
+        }
+    }
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = mrq.size;
+    mai.memoryTypeIndex = mt;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (rt.vkAllocateMemory(device, &mai, nullptr, &mem) != VK_SUCCESS) {
+        FL_LOG("[g5-rec] mem failed");
+        return false;
+    }
+    rt.vkBindImageMemory(device, img, mem, 0);
+    VkImageViewCreateInfo vici{
+        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vici.image = img;
+    vici.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    vici.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vici.subresourceRange.levelCount = 1;
+    vici.subresourceRange.layerCount = 1;
+    VkImageView view = VK_NULL_HANDLE;
+    if (rt.vkCreateImageView(device, &vici, nullptr, &view) !=
+        VK_SUCCESS) {
+        FL_LOG("[g5-rec] view failed");
+        return false;
+    }
+    VkFramebufferCreateInfo fbi{
+        VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fbi.renderPass = pass;
+    fbi.attachmentCount = 1;
+    fbi.pAttachments = &view;
+    fbi.width = 960;
+    fbi.height = 540;
+    fbi.layers = 1;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    if (rt.vkCreateFramebuffer(device, &fbi, nullptr, &fb) !=
+        VK_SUCCESS) {
+        FL_LOG("[g5-rec] fb failed");
+        return false;
+    }
+    FL_LOG("[g5-rec] objects ok");
+    char fb2[8] = {0};
+    unsigned frames = 8;
+    if (GetEnvironmentVariableA("FL_G5_REC_FRAMES", fb2, sizeof fb2)) {
+        frames = strtoul(fb2, nullptr, 10);
+        if (frames == 0 || frames > 4096) frames = 8;
+    }
+    for (unsigned f = 0; f < frames; ++f) {
+        rt.vkResetCommandBuffer(cb, 0);
+        VkCommandBufferBeginInfo bi{
+            VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        if (rt.vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
+            FL_LOG("[g5-rec] begin failed");
+            return false;
+        }
+        VkClearValue clr{};
+        VkRenderPassBeginInfo rbi{
+            VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rbi.renderPass = pass;
+        rbi.framebuffer = fb;
+        rbi.renderArea.extent = {960, 540};
+        rbi.clearValueCount = 1;
+        rbi.pClearValues = &clr;
+        rt.vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        rt.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        (void)playout;
+        VkViewport vp{0.f, 0.f, 960.f, 540.f, 0.f, 1.f};
+        VkRect2D sc{{0, 0}, {960, 540}};
+        rt.vkCmdSetViewport(cb, 0, 1, &vp);
+        rt.vkCmdSetScissor(cb, 0, 1, &sc);
+        rt.vkCmdDraw(cb, 3, 1, 0, 0);
+        rt.vkCmdEndRenderPass(cb);
+        if (rt.vkEndCommandBuffer(cb) != VK_SUCCESS) {
+            FL_LOG("[g5-rec] end failed");
+            return false;
+        }
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cb;
+        VkResult qrc = rt.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+        FL_LOG("[g5-rec] f%u submit rc=%d", f, static_cast<int>(qrc));
+        rt.vkQueueWaitIdle(queue);
+    }
+    FL_LOG("[g5-rec] all frames done");
+    rt.vkDestroyFramebuffer(device, fb, nullptr);
+    rt.vkDestroyImageView(device, view, nullptr);
+    rt.vkFreeMemory(device, mem, nullptr);
+    rt.vkDestroyImage(device, img, nullptr);
+    rt.vkDestroyCommandPool(device, pool, nullptr);
+    return true;
+}
+
 }  // namespace
 
 // The canary child's main (flboot --g5canary). Returns 0 only when
@@ -64,6 +207,73 @@ int VulkanDrawRenderer::CanaryMain() {
     if (!rt.Load()) {
         FL_LOG("[g5-canary] runtime absent");
         return 1;
+    }
+    // E111 (--g5rec, revert with investigation 8): replay the LIVE
+    // process's reservation+commit trace BEFORE any Vulkan work, so
+    // the VA field shape matches the live process (the machine's own
+    // spanning-commit semantics, per granule).
+    {
+        char tr[8] = {0};
+        if (GetEnvironmentVariableA("FL_G5_FIELDTRACE", tr,
+                                    sizeof tr) != 0 &&
+            tr[0] == '1') {
+            FILE* fp = fopen("C:\\Users\\cente\\AppData\\Local\\Temp\\"
+                             "g5_dm_trace.txt",
+                             "r");
+            unsigned long long nr = 0, nc = 0, nfail = 0;
+            if (fp != nullptr) {
+                char line[128];
+                while (fgets(line, sizeof line, fp) != nullptr) {
+                    unsigned long long a = 0, sz = 0;
+                    if (line[0] == 'R') {
+                        if (sscanf(line + 2, "%llx %llx", &a, &sz) == 2) {
+                            void* p = VirtualAlloc(
+                                reinterpret_cast<void*>(a),
+                                static_cast<SIZE_T>(sz), MEM_RESERVE,
+                                PAGE_NOACCESS);
+                            if (p != nullptr)
+                                ++nr;
+                            else
+                                ++nfail;
+                        }
+                    } else if (line[0] == 'C') {
+                        if (sscanf(line + 2, "%llx %llx", &a, &sz) == 2) {
+                            // per-granule reserve+commit, exactly like
+                            // the machine's AllocHostAt
+                            const unsigned long long g0 =
+                                a & ~0xFFFFull;
+                            const unsigned long long ge = a + sz;
+                            bool ok = true;
+                            for (unsigned long long g = g0; g < ge && ok;
+                                 g += 0x10000) {
+                                unsigned long long lo =
+                                    g > a ? g : a;
+                                unsigned long long hi =
+                                    (g + 0x10000) < ge ? (g + 0x10000)
+                                                       : ge;
+                                void* p = VirtualAlloc(
+                                    reinterpret_cast<void*>(lo),
+                                    static_cast<SIZE_T>(hi - lo),
+                                    MEM_RESERVE | MEM_COMMIT,
+                                    PAGE_READWRITE);
+                                if (p == nullptr) ok = false;
+                            }
+                            if (ok) {
+                                ++nc;
+                            } else {
+                                ++nfail;
+                            }
+                        }
+                    }
+                }
+                fclose(fp);
+                FL_LOG("[g5-rec-field] reserves=%llu commits=%llu "
+                       "fail=%llu",
+                       nr, nc, nfail);
+            } else {
+                FL_LOG("[g5-rec-field] no trace file");
+            }
+        }
     }
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_1;
@@ -104,17 +314,53 @@ int VulkanDrawRenderer::CanaryMain() {
         FL_LOG("[g5-canary] device failed");
         return 1;
     }
-    // Translate the synthetic pair.
+    // Translate the synthetic pair. (--g5rec may override with the
+    // REAL dumped modules via FL_G5_REC_VS / FL_G5_REC_PS.)
     fl::shaders::GcnInst isa[32];
     std::vector<uint32_t> vsWords, psWords;
-    const uint32_t vn = DecodeInto(kCanaryVs, 7, isa);
+    char recVs[MAX_PATH] = {0};
+    char recPs[MAX_PATH] = {0};
+    const bool useRealPair =
+        GetEnvironmentVariableA("FL_G5_REC_VS", recVs, sizeof recVs) !=
+            0 &&
+        strncmp(recVs, "", 1) != 0 &&
+        GetEnvironmentVariableA("FL_G5_REC_PS", recPs, sizeof recPs) !=
+            0 &&
+        strncmp(recPs, "", 1) != 0;
+    if (useRealPair) {
+        auto loadSpv = [](const char* path, std::vector<uint32_t>& w) {
+            FILE* fp = fopen(path, "rb");
+            if (fp == nullptr) return false;
+            fseek(fp, 0, SEEK_END);
+            long bytes = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            w.resize(static_cast<size_t>(bytes) / 4);
+            size_t got = fread(w.data(), 4, w.size(), fp);
+            fclose(fp);
+            return w.size() >= 5 && w[0] == 0x07230203u &&
+                   got == w.size();
+        };
+        if (!loadSpv(recVs, vsWords) || !loadSpv(recPs, psWords)) {
+            FL_LOG("[g5-canary] real-pair files unreadable");
+            rt.vkDestroyDevice(device, nullptr);
+            rt.vkDestroyInstance(instance, nullptr);
+            return 1;
+        }
+        FL_LOG("[g5-canary] real pair vs=%u w ps=%u w", vsWords.size(),
+               psWords.size());
+    }
+    const uint32_t vn =
+        useRealPair ? 0u : DecodeInto(kCanaryVs, 7, isa);
     fl::shaders::VsSpirvIntr vsIface{};
     vsIface.texBufBinding = 2;
     const bool vsOk =
+        useRealPair ||
         fl::shaders::TranslateVsToSpirv(isa, vn, vsIface, &vsWords);
-    const uint32_t pn = DecodeInto(kCanaryPs, 5, isa);
+    const uint32_t pn =
+        useRealPair ? 0u : DecodeInto(kCanaryPs, 5, isa);
     fl::shaders::GcnSpirvIntr psIface{};
     const bool psOk =
+        useRealPair ||
         fl::shaders::TranslatePsToSpirv(isa, pn, psIface, &psWords);
     if (!vsOk || !psOk) {
         FL_LOG("[g5-canary] translate failed");
@@ -248,6 +494,18 @@ int VulkanDrawRenderer::CanaryMain() {
                 device, VK_NULL_HANDLE, 1, &pi, nullptr,
                 &canary_pipe_scratch);
             if (rc == VK_SUCCESS && canary_pipe_scratch != VK_NULL_HANDLE) {
+                // E111 (--g5rec): FL_G5_REC=1 -> the record cycle on
+                // the just-built pipeline, then the child reports.
+                char rec[8] = {0};
+                if (GetEnvironmentVariableA("FL_G5_REC", rec, sizeof rec) !=
+                        0 &&
+                    rec[0] == '1') {
+                    const bool recOk =
+                        G5RecordCycle(rt, device, devs[0],
+                                      canary_pipe_scratch, playout,
+                                      pass);
+                    FL_LOG("[g5-rec] cycle rc=%d", recOk ? 1 : 0);
+                }
                 rt.vkDestroyPipeline(device, canary_pipe_scratch, nullptr);
             }
             canary_pipe_scratch = VK_NULL_HANDLE;

@@ -925,6 +925,31 @@ did NOT reproduce (our reserves are MEM_PRIVATE); if the rec
 mode reproduces the fault after the field replay, next bisect is
 per-granule habitat pruning; if not, the mover is the loader's
 SECTION/image machinery itself.
+E111 - the --g5rec child mode (instrumentation, revert with the
+investigation close): flboot --g5canary now (a) optionally loads
+the REAL dumped pair via FL_G5_REC_VS/FL_G5_REC_PS (spv files),
+(b) optionally runs the FULL per-frame record+submit cycle on the
+pipeline it just built (FL_G5_REC, FL_G5_REC_FRAMES), and (c)
+optionally replays the live reservation trace BEFORE Vulkan init
+(FL_G5_FIELDTRACE, reserves replayed 84872/5.3GB; the commit
+geometry remains structurally unreplayable - the child's own exe
+occupies the low VAs). RESULTS: real pair + 8-cycle record =
+GREEN; real pair + 16 cycles + the 5.3GB NOACCESS reservation
+field = GREEN. The canary-shaped child process (the same binary,
+the same hook kills, the same driver-cache state) does NOT fault
+with the reservation field present. The surviving differential:
+(1) the guest code's own committed content at the exact VAs
+(image spans at 0x10000..0xeac000, 0x80000000-bridge etc.) -
+the game's page patterns/data the DRIVER dereferences directly
+through the 1:1 map, (2) the true guest workloads (descriptors,
+bufferWrites, streams), or (3) process shape aspects the child
+cannot wear. NEXT: run --g5rec from an flboot.exe relocated
+ABOVE the guest's commit spans so the child's own footprint
+vacates the low VAs and BOTH reserve AND commit geometry replay
+faithfully; if a fully field+commit-shaped child is still green,
+the live fault needs the guest's executable dynamics, and the
+hunt moves to the guest-side call sequence (which guest packet or
+HLE call shapes the slot the driver consumes).
 ### Hypotheses
 H-LIVE-1 (DISPROVEN E93/E95): the injected graphics-hook detours
 create/submit entry points and its wrapper contributes to the
