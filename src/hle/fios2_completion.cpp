@@ -104,8 +104,127 @@ void Fios2CompletionStartWorker() {
                 WorkCv().wait_for(lock, std::chrono::milliseconds(2));
             }
             if (Fios2PendingCompletions() > 0) Fios2PumpCompletions();
+            // G6-25: while the guest is parked (frames not flowing),
+            // fire the pure host-side registry wake so the engine's
+            // parked workers wake up and drive their own pump loop.
+            RunHostWakeHookIfParked();
+            // G6-21 NOTE: the worker must NOT run the op-delivery pump
+            // hook. DeliverPendingOps calls guest code (the advance
+            // FUN_00386e90 family) and this host thread has NO recorded
+            // guest TCB - EnsureThreadPointer returns false here and the
+            // guest code ran with FS.base = 0 (the g6_pump6 crash at
+            // guest 0x3870e3, the attach fn's TLS read). Guest-code
+            // pumps stay on guest threads (the HLE entries + the tick
+            // probe). The parked-load cadence question is G6-21's open
+            // remainder, to be solved on a guest thread.
         }
     }).detach();
+}
+
+namespace {
+// G6-20: the registered non-frame op-delivery hook + the GLOBAL pump
+// guard. The hook is the flboot engine-op delivery; completions are
+// deliberately NOT part of this tick (the session-28 contract - see
+// the header).
+// The guard is process-global (not thread_local): DeliverPendingOps's
+// delivery state is single-instance and the guest's threads call the
+// back-off entries CONCURRENTLY (the g6_pump.log fsbase=0 crash came
+// from two guest threads racing the delivery). A busy pump SKIPS (the
+// next tick delivers); a skipping tick never blocks the caller.
+std::atomic<void (*)()> g_pumpHook{nullptr};
+std::atomic<int> g_pumping{0};
+// G6-21: the throttle. The HLE entries fire CONSTANTLY during normal
+// playback (the movie flip loop's cond churn), and each delivery is
+// heavy (fprintfs + guest-code calls) - unthrottled, the flip loop
+// crawled from 120s to >240s for two flips (g6_pump5). Default 8ms
+// (<=125 pumps/s); 0 disables (the tests).
+std::atomic<int64_t> g_throttleMs{8};
+std::atomic<long long> g_lastPumpTick{INT64_MIN / 2};
+// G6-21b: the FRAME GATE. The frame tick probe is the primary pump (it
+// delivered fine for 384 movie flips pre-G6-20); the HLE-entry pump is
+// the BACKUP for the parked-frame-loop windows only. Without the gate
+// the backup pumps inside the movie flip loop's own cond churn and the
+// delivery's cost lands in every frame (the tick probe fired 3x in
+// 240s = the frame loop crawled). Window default 100ms: a tick within
+// the window means frames are flowing, so the HLE entries skip; 0
+// disables (the tests).
+std::atomic<long long> g_lastFrameMs{INT64_MIN / 2};
+std::atomic<long long> g_frameGateMs{100};
+// G6-25: the HOST-side park wake. When frames are parked the guest
+// threads stop re-entering HLE (they sit INSIDE stubs), so both the
+// tick probe and the HLE backup pump go silent and nothing wakes the
+// engine's registry workers. The fios2 completion worker's 2ms loop
+// fires this hook - a PURE host-side registry signal (lock/signal/
+// unlock on the engine's registry futex, no guest code, no pump) - so
+// the parked workers wake and run their OWN engine pump loop on their
+// own guest threads.
+std::atomic<void (*)()> g_hostWakeHook{nullptr};
+
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+
+void SetGuestPumpHook(void (*hook)()) {
+    g_pumpHook.store(hook);
+}
+
+void SetGuestPumpThrottleMs(int64_t ms) {
+    g_throttleMs.store(ms);
+}
+
+void SetFrameGateMs(long long ms) {
+    g_frameGateMs.store(ms);
+}
+
+void NoteFrameTick() {
+    g_lastFrameMs.store(NowMs(), std::memory_order_relaxed);
+}
+
+bool FramesFlowingRecently() {
+    const long long gate = g_frameGateMs.load();
+    if (gate <= 0) return true;  // gate disabled: assume flowing
+    return NowMs() - g_lastFrameMs.load(std::memory_order_relaxed) < gate;
+}
+
+void SetHostWakeHook(void (*hook)()) {
+    g_hostWakeHook.store(hook);
+}
+
+void RunHostWakeHookIfParked() {
+    void (*hook)() = g_hostWakeHook.load();
+    if (hook == nullptr) return;
+    if (FramesFlowingRecently()) return;  // the frame loop drives itself
+    hook();
+}
+
+void GuestPumpTick() {
+    void (*hook)() = g_pumpHook.load();
+    if (hook == nullptr) return;
+    // The frame gate: when engine frames are flowing, the frame tick
+    // probe owns the delivery cadence and the HLE backup stays silent.
+    const long long gate = g_frameGateMs.load();
+    if (gate > 0 &&
+        NowMs() - g_lastFrameMs.load(std::memory_order_relaxed) < gate) {
+        return;
+    }
+    if (g_pumping.load() != 0) return;  // another guest thread is pumping
+    const int64_t throttle = g_throttleMs.load();
+    if (throttle > 0) {
+        const long long now = NowMs();
+        long long last = g_lastPumpTick.load(std::memory_order_relaxed);
+        if (now - last < throttle) return;  // within the window: skip
+        if (!g_lastPumpTick.compare_exchange_strong(last, now))
+            return;  // another thread claimed this window
+    }
+    int want = 0;
+    if (!g_pumping.compare_exchange_strong(want, 1)) return;
+    // No try/catch: the build runs exceptions-disabled. The hook is the
+    // flboot delivery (a printf/read/write walk); it does not throw.
+    hook();
+    g_pumping.store(0);
 }
 
 }  // namespace fl::hle

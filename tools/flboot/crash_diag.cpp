@@ -14,6 +14,7 @@
 #include "nids/nid_db.h"
 #include "nids/nid_derive.h"
 #include "nids/import_registry.h"
+#include "safe_read.h"
 
 namespace fl::bootdiag {
 #ifdef _WIN32
@@ -95,6 +96,20 @@ static std::string DescribeAddr(uint64_t addr) {
 // matching the faulting address against the registry.
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
     CONTEXT* c = ex->ContextRecord;  // handlers may adjust the context
+    // BENIGN PASS-THROUGHS (E113/E114): Windows debugger services raise
+    // DBG_PRINTEXCEPTION_C (0x4001000a), DBG_PRINTEXCEPTION_WIDE_C
+    // (0x40010006) and the thread-name exception (0x406d1388) on every
+    // printf/thread churn; the diag's report machinery walked stacks for
+    // each one, interleaved hundreds of dump blocks into the run log and
+    // drowned the game evidence (g6_pump3). They are not faults and not
+    // ours: hand them straight back to the OS dispatch.
+    {
+        const unsigned long code = ex->ExceptionRecord->ExceptionCode;
+        if (code == 0x4001000aul || code == 0x40010006ul ||
+            code == 0x406d1388ul) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
     const char* stub = "?";
     std::string stubInfo;
     char modulePath[MAX_PATH] = "?";
@@ -306,19 +321,33 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         const auto* w = reinterpret_cast<const uint64_t*>(
             (c->Rsp - 0x20) & ~7ull);
         for (int i = 0; i < 40; ++i) {
+            uint64_t v = 0;
+            if (!fl::bootdiag::SafeReadU64(
+                    reinterpret_cast<uint64_t>(w + i), &v)) {
+                break;  // past the region end: stop (E113/G6-24)
+            }
             std::fprintf(stderr, " %016llx",
-                         static_cast<unsigned long long>(w[i]));
+                         static_cast<unsigned long long>(v));
         }
     }
     std::fprintf(stderr, "\nflboot: stack slots:");
     for (int i = 0; i < 24; ++i) {
+        uint64_t v = 0;
+        if (!fl::bootdiag::SafeReadU64(
+                reinterpret_cast<uint64_t>(slot + i), &v)) {
+            break;
+        }
         std::fprintf(stderr, " %016llx[%s]",
-                     static_cast<unsigned long long>(slot[i]),
-                     DescribeAddr(slot[i]).c_str());
+                     static_cast<unsigned long long>(v),
+                     DescribeAddr(v).c_str());
     }
     std::fprintf(stderr, "\nflboot: guest rets:");
     for (int i = 0; i < 200; ++i) {
-        const uint64_t v = slot[i];
+        uint64_t v = 0;
+        if (!fl::bootdiag::SafeReadU64(
+                reinterpret_cast<uint64_t>(slot + i), &v)) {
+            break;
+        }
         if (v >= 0x20000 && v < 0x9000000) {
             std::fprintf(stderr, " %016llx(+%d)",
                          static_cast<unsigned long long>(v - g_loadBias), i);

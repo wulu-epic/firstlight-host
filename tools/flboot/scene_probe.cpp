@@ -13,9 +13,11 @@
 #include "op_delivery.h"
 #include "scene_probe.h"
 #include "thread_dump.h"
+#include "hle/fios2_completion.h"
 #include "hle/guest_sync.h"
 #include <string>
 #include "base/sysv.h"
+#include "host/tp.h"
 
 namespace fl::sceneprobe {
 namespace {
@@ -97,7 +99,12 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                               // may land ON or AFTER the int3 byte)
         const uint64_t obj = c->Rdi;
         const bool full = !isTick && !isSample || (isTick && g_tickHits == 0);
-        if (isTick) { ++g_tickHits; fl::opdeliver::DeliverPendingOps(g_probeBias); }
+        if (isTick) {
+            ++g_tickHits;
+            fl::hle::NoteFrameTick();  // frames are flowing: the backup
+                                       // pump stays silent (G6-21b)
+            fl::opdeliver::DeliverPendingOps(g_probeBias);
+        }
         if (isSample) {
             ++p.sampleHits;
             if (p.sampleHits <= 24) {
@@ -917,6 +924,34 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
 }  // namespace
 
 void PlantSceneProbes(uint64_t loadBias) {
+    // G6-20: register the non-frame delivery pump (the guest-thread HLE
+    // back-off entries call GuestPumpTick; the hook runs the same
+    // DeliverPendingOps the tick probe runs, on the same bias).
+    static const uint64_t s_bias = loadBias;
+    fl::hle::SetGuestPumpHook([]() {
+        // The pump runs on ANY guest thread inside an HLE back-off
+        // entry; host waitable transitions clobber wrfsbase FS.base
+        // asynchronously (host/tp.h), and the delivery's host std calls
+        // (fprintf/locale) fault with fsbase=0 when it is gone
+        // (g6_pump.log/g6_pump4.log MSVCP140 crash class).
+        fl::host::EnsureThreadPointer();
+        fl::opdeliver::DeliverPendingOps(s_bias);
+    });
+    // G6-25: the HOST-side park wake. When the frame loop and every
+    // guest thread are parked INSIDE stubs (g6_pump11: no HLE re-entries
+    // at all), nothing pumps and nothing wakes. The fios2 worker's 2ms
+    // loop calls this hook while parked: a pure registry lock/signal/
+    // unlock (the engine pump's own wake branch, no guest code), so the
+    // parked registry workers wake and drive the engine's pump on their
+    // own guest threads.
+    fl::hle::SetHostWakeHook([]() {
+        using LockFn = void (FL_SYSV_ABI*)(uint64_t);
+        using WakeFn = void (FL_SYSV_ABI*)(uint64_t);
+        const uint64_t registryHost = 0x1f60d10ull + s_bias;
+        reinterpret_cast<LockFn>(0xa690a0ull + s_bias)(registryHost + 0x70);
+        reinterpret_cast<WakeFn>(0xa69050ull + s_bias)(registryHost + 0x78);
+        reinterpret_cast<LockFn>(0xa690b0ull + s_bias)(registryHost + 0x70);
+    });
     struct { const char* name; uint64_t guest; } want[] = {
         {"tick FUN_005c9c20", 0x5c9c20ull},
         {"getter FUN_005c9670", 0x5c9670ull},

@@ -50,4 +50,54 @@ void Fios2CompletionReset();
 // Fios2PumpCompletions() explicitly (deterministic). Idempotent.
 void Fios2CompletionStartWorker();
 
+// G6-20: the NON-FRAME op-delivery trigger. The engine's archive-op
+// delivery (flboot's DeliverPendingOps) must run on a guest thread (it
+// calls guest code), and its only trigger was the frame-loop tick probe
+// - which goes quiet exactly when the frame loop parks waiting for such
+// a delivery. The guest-thread HLE back-off entries (sleep, cond wait)
+// call GuestPumpTick() so deliveries keep landing while parked. The
+// ticks are THROTTLED (SetGuestPumpThrottleMs, default 8ms) because
+// the delivery is heavy and the back-off entries fire constantly
+// during normal playback.
+//
+// CONTRACT: only the registered HOOK runs here - completions are NEVER
+// pumped from HLE stubs (the session-28 delivery contract: the engine's
+// fios2 op-registry lock dance assumes non-nested use; inline pumping
+// wedged the state-9 boot). The pump guard is PROCESS-GLOBAL and
+// non-blocking: a guest thread entering a tick while another guest
+// thread is mid-pump SKIPS (its next tick delivers) - the g6_pump.log
+// crash proved concurrent guest threads race the single-instance
+// delivery state. Null hook (the test default and any pre-registration
+// window) is a no-op.
+void SetGuestPumpHook(void (*hook)());
+void GuestPumpTick();
+// The minimum wall-clock gap between delivered ticks (0 disables the
+// throttle). The delivery is heavy (fprintfs + guest-code calls) and
+// the back-off entries fire constantly during normal playback; the
+// default 8ms keeps the flip loop's cond churn from dragging the
+// delivery into every frame. Tests pass 0 for deterministic ticks.
+void SetGuestPumpThrottleMs(long long ms);
+// G6-21b: the FRAME GATE. The frame tick probe is the PRIMARY pump; the
+// HLE-entry pump is the backup for the parked-frame-loop windows only
+// (without the gate the backup pumps inside the movie flip loop's own
+// cond churn and the tick probe fired 3x in 240s). The frame tick path
+// calls NoteFrameTick(); a GuestPumpTick within the gate window (0
+// disables, for the tests) skips, so the delivery never runs inside a
+// flowing frame loop.
+void NoteFrameTick();
+void SetFrameGateMs(long long ms);
+// True while the frame tick is inside the gate window (or the gate is
+// disabled). The host worker reads this to decide whether the guest
+// needs an external wake (G6-25).
+bool FramesFlowingRecently();
+// G6-25: the HOST-side park wake. Registered by flboot with the engine
+// registry lock/wake/unlock trio (pure host registry signal - NO guest
+// code, no pump); the fios2 completion worker fires it from its 2ms
+// loop ONLY while frames are parked, so the parked registry workers
+// wake and run the engine's own pump loop on their own guest threads.
+void SetHostWakeHook(void (*hook)());
+// Fires the wake hook iff frames are NOT flowing (parked) and a hook is
+// installed. Safe to call from any host thread.
+void RunHostWakeHookIfParked();
+
 }  // namespace fl::hle

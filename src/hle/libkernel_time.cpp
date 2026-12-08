@@ -10,6 +10,11 @@
 namespace fl::hle {
 
 int32_t FL_SYSV_ABI sceKernelUsleep(uint32_t usec) {
+    // G6-20: the back-off entry is a delivery pump point - the engine's
+    // frame loop parks on these sleeps while waiting for an archive
+    // completion, and the parked thread must keep the op-delivery
+    // trigger alive. Completions deliberately not pumped (session-28).
+    GuestPumpTick();
     std::this_thread::sleep_for(std::chrono::microseconds(usec));
     return 0;
 }

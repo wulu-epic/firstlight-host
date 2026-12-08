@@ -26,6 +26,67 @@ struct SyncFixture {
 
 }  // namespace
 
+// G6-26: kernel-handle validation. The real kernel returns an error for a
+// bogus event-flag id; our stubs deref blindly, and the guest eventually
+// passed a pointer INTO flboot's own .rdata (g6_pump12 L3935: image RVA
+// 0xE7FBC, a one-char string literal) -> EventFlag::Set's SRW acquire
+// faulted on the read-only page. The stubs must reject non-plausible
+// handles.
+TEST(libkernel_ef_bogus_handle_returns_error_not_crash) {
+    SyncFixture f;
+    using SetFn = uint32_t (FL_SYSV_ABI*)(void*, uint64_t);
+    auto set = FLV1<SetFn>(f.reg.Resolve(Key("sceKernelSetEventFlag")));
+    using WaitFn = uint32_t (FL_SYSV_ABI*)(void*, uint64_t, uint32_t,
+                                           uint64_t*, const uint32_t*);
+    auto wait = FLV1<WaitFn>(f.reg.Resolve(Key("sceKernelWaitEventFlag")));
+    using DelFn = uint32_t (FL_SYSV_ABI*)(void*);
+    auto del = FLV1<DelFn>(f.reg.Resolve(Key("sceKernelDeleteEventFlag")));
+    CHECK(set != nullptr && wait != nullptr && del != nullptr);
+    // A .rdata string literal: committed, read-only, inside this image.
+    static const char* kRodata = "not an event flag";
+    std::fprintf(stderr,
+                 "g6-26 dbg: set=%p kRodata=%p self~%p\n",
+                 reinterpret_cast<const void*>(set),
+                 reinterpret_cast<const void*>(kRodata),
+                 reinterpret_cast<const void*>(&kRodata));
+    std::fprintf(stderr, "g6-26 step1\n");
+    const uint32_t r1 = set(const_cast<char*>(kRodata), 1);
+    std::fprintf(stderr, "g6-26 step1b r1=0x%x\n", r1);
+    CHECK_EQ(r1, 0x80020016u);
+    uint64_t result = 0;
+    std::fprintf(stderr, "g6-26 step2\n");
+    CHECK_EQ(wait(const_cast<char*>(kRodata), 1, 0x02, &result, nullptr),
+             0x80020016u);
+    std::fprintf(stderr, "g6-26 step3\n");
+    CHECK_EQ(del(const_cast<char*>(kRodata)), 0x80020016u);
+    // A dangling pointer into freed/never-committed space.
+    std::fprintf(stderr, "g6-26 step4\n");
+    CHECK_EQ(set(reinterpret_cast<void*>(0x300000000000ull), 1), 0x80020016u);
+    std::fprintf(stderr, "g6-26 step5\n");
+}
+
+TEST(libkernel_ef_valid_handle_still_works_after_guard) {
+    SyncFixture f;
+    using CreateFn = uint32_t (FL_SYSV_ABI*)(void**, const char*, uint32_t,
+                                             uint64_t, const void*);
+    auto create = FLV1<CreateFn>(f.reg.Resolve(Key("sceKernelCreateEventFlag")));
+    using SetFn = uint32_t (FL_SYSV_ABI*)(void*, uint64_t);
+    auto set = FLV1<SetFn>(f.reg.Resolve(Key("sceKernelSetEventFlag")));
+    using WaitFn = uint32_t (FL_SYSV_ABI*)(void*, uint64_t, uint32_t,
+                                           uint64_t*, const uint32_t*);
+    auto wait = FLV1<WaitFn>(f.reg.Resolve(Key("sceKernelWaitEventFlag")));
+    void* flag = nullptr;
+    const uint32_t rc = create(&flag, "g6-26", 0, 0, nullptr);
+    std::fprintf(stderr, "g6-26 dbg2: create=%p rc=0x%x flag=%p\n",
+                 reinterpret_cast<const void*>(create), rc, flag);
+    CHECK_EQ(rc, 0u);
+    CHECK(flag != nullptr);
+    CHECK_EQ(set(flag, 1), 0u);
+    uint64_t result = 0;
+    CHECK_EQ(wait(flag, 1, 0x02, &result, nullptr), 0u);
+    CHECK_EQ(result, 0x1u);
+}
+
 TEST(libkernel_sema_counting_and_timeouts) {
     SyncFixture f;
     using CreateFn = uint32_t (FL_SYSV_ABI*)(void**, const char*, uint32_t, int32_t, int32_t, const void*);

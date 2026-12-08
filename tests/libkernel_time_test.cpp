@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <thread>
 
 #include "hle/kernel_errors.h"
+#include "hle/fios2_completion.h"
 #include "hle/libkernel_time.h"
 #include "nids/nid_derive.h"
 #include "test_harness.h"
@@ -66,6 +68,114 @@ TEST(libkernel_time_registers_resolvable_stubs) {
     // Unregistered keys stay unresolved (ADR-006).
     CHECK(reg.Resolve({"libkernel", "libkernel", fl::nids::NidValue("sceKernelNope")}) ==
           nullptr);
+}
+
+// G6-20: the non-frame delivery pump. The engine's frame loop stops
+// flipping while it waits for an archive completion, so the tick-probe
+// delivery trigger goes quiet exactly when a delivery is needed. The
+// guest-thread HLE entries (sleep/cond back-off) are the pump points:
+// GuestPumpTick fires the registered hook once per tick and is safe
+// with no hook, and a re-entering hook (guest code the hook itself
+// calls a sleep entry again) must not recurse. NOTE (session-28
+// contract): completions are NEVER pumped here - only the external
+// engine-op hook runs.
+TEST(guest_pump_tick_null_hook_is_noop) {
+    fl::hle::SetGuestPumpHook(nullptr);
+    fl::hle::SetGuestPumpThrottleMs(0);
+    fl::hle::GuestPumpTick();  // no hook installed: must not crash
+}
+
+TEST(guest_pump_tick_fires_once_and_guards_reentry) {
+    static int calls = 0;
+    static int inside = 0;
+    fl::hle::SetGuestPumpThrottleMs(0);  // deterministic ticks
+    fl::hle::SetGuestPumpHook([]() {
+        ++calls;
+        if (inside != 0) return;
+        inside = 1;
+        fl::hle::GuestPumpTick();  // the re-entering nested tick
+    });
+    calls = 0;
+    inside = 0;
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 1);  // the nested tick must not recurse into the hook
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 2);  // a later tick fires again (guard is per-tick)
+    inside = 0;
+    fl::hle::SetGuestPumpHook(nullptr);
+}
+
+TEST(sceKernelUsleep_pumps_guest_entry) {
+    static int calls = 0;
+    calls = 0;
+    fl::hle::SetGuestPumpThrottleMs(0);  // deterministic ticks
+    fl::hle::SetGuestPumpHook([]() { ++calls; });
+    CHECK_EQ(fl::hle::sceKernelUsleep(0), 0);
+    CHECK_EQ(calls, 1);
+    fl::hle::SetGuestPumpHook(nullptr);
+}
+
+TEST(guest_pump_throttle_skips_within_window) {
+    static int calls = 0;
+    calls = 0;
+    fl::hle::SetGuestPumpThrottleMs(10000);  // 10s window: second skips
+    fl::hle::SetGuestPumpHook([]() { ++calls; });
+    fl::hle::GuestPumpTick();
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 1);  // the second tick landed inside the window
+    fl::hle::SetGuestPumpThrottleMs(0);  // restore for later ticks
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 2);
+    fl::hle::SetGuestPumpHook(nullptr);
+}
+
+TEST(guest_pump_frame_gate_skips_when_frames_flow) {
+    static int calls = 0;
+    calls = 0;
+    fl::hle::SetGuestPumpThrottleMs(0);
+    fl::hle::SetFrameGateMs(10000);  // 10s gate: a recent frame tick silences
+    fl::hle::SetGuestPumpHook([]() { ++calls; });
+    fl::hle::NoteFrameTick();
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 0);  // frames are flowing: the backup stays silent
+    fl::hle::SetFrameGateMs(0);  // the gate disabled: the tick pumps again
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 1);
+    fl::hle::SetGuestPumpHook(nullptr);
+}
+
+// G6-25: the frame-state getter the host worker reads to decide whether
+// to fire the pure host-side park wake. No hook here - just the gate
+// state transition driven by NoteFrameTick.
+TEST(frames_flowing_recently_tracks_frame_tick) {
+    fl::hle::SetFrameGateMs(50);
+    fl::hle::NoteFrameTick();
+    CHECK(fl::hle::FramesFlowingRecently());  // within the 50ms window
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK_FALSE(fl::hle::FramesFlowingRecently());  // the window passed
+    fl::hle::NoteFrameTick();
+    CHECK(fl::hle::FramesFlowingRecently());
+    fl::hle::SetFrameGateMs(0);  // restore the default for later tests
+}
+
+TEST(host_wake_hook_stores_and_clears) {
+    static int calls = 0;
+    calls = 0;
+    fl::hle::SetHostWakeHook([]() { ++calls; });
+    fl::hle::SetFrameGateMs(50);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // parked
+    fl::hle::RunHostWakeHookIfParked();
+    CHECK_EQ(calls, 1);
+    fl::hle::NoteFrameTick();  // frames flowing now
+    fl::hle::RunHostWakeHookIfParked();  // flowing: must NOT fire
+    CHECK_EQ(calls, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));  // parked
+    fl::hle::RunHostWakeHookIfParked();  // parked again: fires
+    CHECK_EQ(calls, 2);
+    fl::hle::SetHostWakeHook(nullptr);
+    fl::hle::RunHostWakeHookIfParked();  // null hook: no crash
+    CHECK_EQ(calls, 2);
+    fl::hle::SetFrameGateMs(0);  // restore the default for later tests
 }
 
 }  // namespace

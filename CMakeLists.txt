@@ -187,6 +187,7 @@ add_executable(fl_tests
   tests/libc_math_test.cpp
   tests/host_tp_test.cpp
   tests/crash_guard_test.cpp
+  tests/safe_read_test.cpp
   tests/tls_template_test.cpp
   tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
@@ -260,7 +261,7 @@ add_executable(fl_tests
   tests/media_ffmpeg_test.cpp
 )
 target_link_libraries(fl_tests PRIVATE fl_host)
-target_include_directories(fl_tests PRIVATE tests)
+target_include_directories(fl_tests PRIVATE tests tools/flboot)
 add_executable(flinspect
   tools/flinspect/main.cpp
 )

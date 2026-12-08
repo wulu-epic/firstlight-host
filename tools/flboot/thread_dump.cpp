@@ -10,6 +10,7 @@
 
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
+#include "safe_read.h"
 
 namespace fl::bootdiag {
 namespace {
@@ -29,15 +30,10 @@ std::string StubAt(const fl::nids::Registry* reg, uint64_t addr) {
 }
 
 // POD-only (no unwinding): __try is legal here under clang-cl.
-bool SafeReadSlots(uint64_t rsp, uint64_t* out, int n) {
-    __try {
-        const auto* slots = reinterpret_cast<const uint64_t*>(rsp);
-        for (int i = 0; i < n; ++i) out[i] = slots[i];
-        return true;
-    } __except (1) {
-        return false;
-    }
-}
+// G6-24: SafeReadSlots/SafeReadU64 moved to tools/flboot/safe_read.h
+// (ReadProcessMemory-based, fault-free) - the SEH version's vectorized
+// copy killed the process when the read fault nested inside exception
+// dispatch (g6_pump9).
 
 // Guest code range (non-PIE image at kLoadBias=0x10000 + entry code).
 constexpr uint64_t kGuestLo = 0x11000;
@@ -58,14 +54,7 @@ constexpr uint64_t kWaitSpinHi = 0x61bc00;
 constexpr uint64_t kNalScanLo = 0x30f5e0;
 constexpr uint64_t kNalScanHi = 0x30f680;
 
-bool SafeReadU64(uint64_t addr, uint64_t* out) {
-    __try {
-        *out = *reinterpret_cast<const uint64_t*>(addr);
-        return true;
-    } __except (1) {
-        return false;
-    }
-}
+// G6-24: moved to tools/flboot/safe_read.h.
 
 void DumpThread(HANDLE th, DWORD tid) {
     if (tid == GetCurrentThreadId()) {
