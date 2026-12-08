@@ -901,6 +901,30 @@ workloads. Next: replay COMMITS as well (the C lines) in the gran
 mode so the committed-vs-reserved geometry matches byte-for-byte;
 if still green, the remaining space is the real guest content
 (the game's own allocations' page patterns) or work-scale.
+E110 - the exact commit-geometry replay is STRUCTURALLY
+IMPOSSIBLE in the standalone harness: every live commit replay
+fails winerr=487 (the spanning-commit rule from address_space.cpp
+- a MEM_COMMIT must lie within one reserved region; the harness's
+own exe footprint breaks the low-VA granule chain: 2084 reserves
+lost, then all 9 commit ranges - including the 1.1GB guest image
+span at 0x80000000 - cannot commit). Established with direct
+python VirtualAlloc probes: the SAME addresses commit fine in a
+fresh process, so it is the harness's own footprint, not system
+commit charge. CONCLUSION: the standalone harness can NEVER wear
+the live shape; the right vehicle for a shape-matched clean room
+is a NEW FLBOOT MODE (--g5rec) - the same binary, a plain
+child-like process (no guest load), which FIRST replays the live
+reservation+commit trace (the g5_dm_trace.txt file, with
+per-granule commits like AllocHostAt does) and THEN runs the
+full record chain with the REAL pair; that process can also be
+combined with the canary child event (FL_NO_CANARY off) to test
+the last live-only interaction. The believed-mechanism review:
+E100's fault arena was MEM_MAPPED+RESERVE+NOACCESS - a
+SECTION-backed view left uncommitted - which the granule replay
+did NOT reproduce (our reserves are MEM_PRIVATE); if the rec
+mode reproduces the fault after the field replay, next bisect is
+per-granule habitat pruning; if not, the mover is the loader's
+SECTION/image machinery itself.
 ### Hypotheses
 H-LIVE-1 (DISPROVEN E93/E95): the injected graphics-hook detours
 create/submit entry points and its wrapper contributes to the
