@@ -2,29 +2,41 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 (session 39 close - investigation 8
-  advanced to a leading hypothesis. ELIMINATED: the injected OBS
-  graphics-hook layer (E93: the loader-level kill switch DISABLE_VULKAN_OBS_CAPTURE leaves the ORIGINAL byte signature; the
-  mechanism itself was SOLVED - the Vulkan loader's implicit-layer
-  registry, no injector process, E92), the whole implicit-layer
-  ecosystem (E95), the wrfsbase bystander factor (E96), command
-  recording itself (E99: the clean harness runs the FULL per-frame
-  record+submit cycle green 3/3 with the REAL pair), and the crash
-  filter's VEH shapes (E101). PINNED Tier-A: the live fault fires
-  from RenderPlanOnGpu's command-recording calls (E97: the sType=43
-  RenderPassBeginInfo disassembly match), the driver dies on its
-  OWN mem-mapped/reserved/NOACCESS 267MB arena (E100 access-range
-  dump), and THE MEASURED ROOT LEAD: the draw worker's FS base is
-  ZERO from its FIRST recording step (E102: per-step rdfsbase
-  probes; Wa-nobody in our tree writes FS=0). The leading
-  hypothesis = the worker is born from a guest-context (Init()
-  runs on the guest submit thread whose FS = guest TCB via
-  SpawnedWithTls, src/loader/tls_template.cpp:29) and lands with a
-  torn FS. NEXT: the birth discriminator probe + the harness
-  repro (spawn a thread from inside a wrfsbase'd thread). Tests
-  470 clang. An E84 standalone finding: the MSVC fl_tests process
-  exits 3 AFTER its full pass (pre-existing, reproduced on a
-  pristine tree) - followup.
+- **Last updated:** 2026-12-08 (session 40 close - investigation 8
+  reshaped by a platform fact. ELIMINATED (accumulated E85-E111):
+  the translated content, the threads, the surface, the injected
+  OBS graphics-hook layer (layer-level AND disassembly-level
+  A/Bs), the whole implicit-layer ecosystem, the wrfsbase
+  bystander, the crash filter's VEH shapes, the canary child
+  cross-process compile (FL_NO_CANARY byte-identical), the
+  reservation-field SHAPE (5.3GB replayed green), and - the pivot
+  - THE ENTIRE FS-BASE THEORY FAMILY (E103: fs=0 is the x64
+  Windows platform default for host threads; a plain CreateThread
+  child reads FS=0 at birth in the clean harness; the worker is
+  born fs=0 live; the crash report's fsbase line measured the
+  DEFAULT all along). PINNED Tier-A (E104-E106): the fault = the
+  driver loading rax from ITS OWN private-heap slot (r9 =
+  [cmdstate+0x70][index]) whose bytes are the baked
+  0x0000000F00000000 pattern (a HALF-INITIALIZED slot), reached
+  only when a fast-path compare misses (a state-change recording
+  path). The standalone harness is STRUCTURALLY capped: it cannot
+  replay the live commit geometry (487 spanning-commit vs its own
+  exe footprint on the low VAs) - so the shape-matched clean room
+  moved INSIDE flboot: the new --g5rec mode (E111) runs the FULL
+  record chain with the REAL dumped pair (FL_G5_REC_VS/PS),
+  N frames (FL_G5_REC[BF?_FRAMES]), and the live reservation
+  field replay (FL_G5_FIELDTRACE) - and stays GREEN at 16 frames.
+  The group's top two suspects left: the guest's committed
+  content at the live VAs (driver dereferences through the 1:1
+  map) and the true guest workloads. NEXT ACTION (E111 tail):
+  relocate the --g5rec child's load bias out of the low VAs so
+  BOTH reserve AND commit geometry replay faithfully; if that
+  fully-shaped child stays green, the hunt moves into the
+  guest-side call sequence for whoever shapes the
+  [cmdstate+0x70][i] slot. Tests 470 clang / 469 msvc. An E84
+  standalone finding: the MSVC fl_tests process exits 3 AFTER its
+  full pass (pre-existing, reproduced on a pristine tree) -
+  followup.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -981,30 +993,27 @@ frame. Discriminator: dump the driver object on the FIRST frame
 BEFORE any fault (what its healthy shape is), plus the hook-off
 A/B on the wrapper's role in the e4c3c0 chain.
 
-### Next discriminating steps (post-E106)
-1. NAME THE MISSED STEP: the sentinel-shaped slot (E106) says a
-   lazy-generation step that normally precedes the 0xebdb70 call
-   never ran in the live process. Compare what the CLEAN harness
-   "rec" path does around its CmdBeginRenderPass (which handles
-   exist on ITS cmd-state+0x70 slots) vs the live: dump rbx/r9
-   slots in the harness via a one-shot EXCEPTION-neutral probe is
-   impossible (no fault there) - instead map the driver's entry
-   chain from the static side: what writes [cmdstate+0x70] slots
-   (find the writer function of the +0x70 array via the
-   cross-references in the disassembly) and which Vulkan call it
-   belongs to; then diff OUR CALL SEQUENCE against the spec order
-   (e.g. a missing vkAcquireNext/khr同步?? no - more likely: the
-   SECOND frame / a NEW render pass variation or the first use of
-   a slot that the live run reaches once but the harness never
-   does).
-2. TEST WITH A HIGHER-DEPTH HARNESS: the harness rec mode runs
-   ONE pass/frame on one framebuffer. Extend it toward the live
-   shape (repeated frames on the same pool - the 256th-frame
-   probe pattern of E98 - plus a SECOND distinct render pass) to
-   attempt the sentinel state out-of-process.
-3. If the harness reproduces: bisect the driver-visible call
-   sequence delta (each of our calls re-checked against the
-   spec's non-obvious obligations).
+### Next discriminating steps (post-E111)
+1. LOCATE-MATCHED child: rebuild/link an flboot.exe variant whose
+   load base sits ABOVE the guest's commit spans (the kLoadBias
+   control or a relink), so --g5rec with FL_G5_FIELDTRACE can
+   replay BOTH the reserve AND commit geometry faithfully (the
+   low-VA C lines no longer collide with the child's own exe) -
+   the last structural gap between the child and the live shape.
+   Run it with the real pair + 16 frames: green = the live fault
+   requires the guest's executable dynamics; fault = bisect the
+   commit regions one span at a time.
+2. Guest-content probe: if the matched child is green, capture
+   WHICH guest VA ranges the faulting driver call reads/writes
+   (the crash diag already prints the fault access; add a
+   1:1-translate classification) and cross-reference those pages
+   with what the game wrote there last (the pm4/submit history).
+3. Guest-call-sequence audit: diff the live RenderPlanOnGpu call
+   order vs the spec's obligations around CmdBeginRenderPass
+   (attachment layout transitions on the 2nd use of a framebuffer,
+   descriptor-set liveness, pipeline layout compatibility) - the
+   driver's r9-slot is filled per-command-buffer generation, so a
+   stale-or-never-recorded descriptor/index shape is plausible.
 
 ## RESOLVED (session 31) - INVESTIGATION 4: the post-draw spin
 

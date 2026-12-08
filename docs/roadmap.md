@@ -107,15 +107,16 @@ cached translations) and the renderer gates its in-process pipeline
 compile behind a disposable canary child (flboot --g5canary), which
 now passes repeatedly (L162; the -13 blocker was the probe's own
 header-stripping fixture, L161 - the host was never broken). The
-REMAINING gap (investigation 8, E85-E102): the LIVE draw worker
-runs with FS base 0 from its FIRST recording step (measured per-
-step, E102) and the driver faults on its own mem-mapped arena
-(E100); recording itself, the injected OBS/Steam/EOS hook layers,
-the wrfsbase bystander, and the crash filter's VEH are all
-exonerated as triggers (E93/E95/E96/E99/E101) - the fault site is
-RenderPlanOnGpu's recording calls (E97, Tier-A pin). Next: the
-worker-birth discriminator (Init() runs on a guest-context thread;
-tls_template.cpp:29 leaves spawned threads on the GUEST TCB).
+REMAINING gap (investigation 8, E85-E111): the live fault = the
+NVIDIA driver dereferencing an uninitialized slot in its OWN
+private-heap cmd-state (rax = [cmdstate+0x70][idx] = the baked
+0x0000000F00000000 sentinel; pinned statically at nvoglv64
+0xebdbde); FS-tear theories are DEAD (fs=0 is the x64 Windows
+default, E103), and hooks/layers/VEH/canary-child/reservation-
+shape are exonerated by controlled A/Bs (E92-E111). The --g5rec
+in-flboot clean room (real pair + record cycles + field replay,
+E111) stays green; the commit-geometry replay requires
+relocating the child exe out of the low VAs (the next action).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);
