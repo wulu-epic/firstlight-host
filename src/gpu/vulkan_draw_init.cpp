@@ -8,6 +8,8 @@
 
 namespace fl::gpu {
 
+VulkanDrawRenderer::~VulkanDrawRenderer() { Shutdown(); }
+
 bool VulkanDrawRenderer::Init() {
   if (!rt_.Load()) {
     FL_LOG("[g5-draw] runtime not loadable");
@@ -149,7 +151,8 @@ bool VulkanDrawRenderer::Init() {
   VkAttachmentDescription att{};
   att.format = VK_FORMAT_B8G8R8A8_UNORM;
   att.samples = VK_SAMPLE_COUNT_1_BIT;
-  att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  // Uncovered portions of partial draws start with defined black pixels.
+  att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -218,7 +221,10 @@ bool VulkanDrawRenderer::Init() {
 void VulkanDrawRenderer::Shutdown() {
   if (device_ == VK_NULL_HANDLE) return;
   if (worker_.joinable()) {
-    workerRun_ = false;
+    {
+      std::lock_guard<std::mutex> lock(jobM_);
+      workerRun_ = false;
+    }
     jobCv_.notify_all();
     worker_.join();
   }
@@ -226,8 +232,7 @@ void VulkanDrawRenderer::Shutdown() {
   if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
   if (playout_ != VK_NULL_HANDLE)
     rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);
-  if (dset_ != VK_NULL_HANDLE && dpool_ != VK_NULL_HANDLE)
-    rt_.vkFreeDescriptorSets(device_, dpool_, 1, &dset_);
+  // Destroying the pool releases its descriptor set.
   if (dpool_ != VK_NULL_HANDLE)
     rt_.vkDestroyDescriptorPool(device_, dpool_, nullptr);
   if (dsl_ != VK_NULL_HANDLE)

@@ -131,26 +131,42 @@ void DumpPgmHit(const fl::gpu::Pm4Recorder::Record& r) {
 // calls (not PM4), so this is where the SGPR values flow past.
 void DumpShBurst(const fl::gpu::Pm4Recorder::Record& r) {
     struct Sig { uint32_t base; uint32_t n; };
-    static Sig seen[64] = {};
+    // E121 probe: the boot-time flood was 1-dword bursts and filled the
+    // 64-sig cap before any FRAME-time shape (n>=2) appeared - the
+    // user-data carrier question never got a line. Log multi-dword
+    // bursts only, deduped, bigger cap.
+    static Sig seen[160] = {};
     static unsigned logged = 0;
-    if (logged >= 64) return;
+    // E124 probe: the ud windows need their VALUES (the rel-12+ window
+    // content changes per frame while its shape stays constant). Every
+    // burst with base < 0x60 is logged whole; other shapes stay
+    // signature-deduped. Both bounded by the line cap.
     if (r.payload.empty()) return;
     const uint32_t base = r.payload[0];
     const uint32_t n = static_cast<uint32_t>(r.payload.size() - 1);
-    for (unsigned k = 0; k < logged; ++k) {
-        if (seen[k].base == base && seen[k].n == n) return;
+    const bool lowBase = r.opcode == 0x76 && base < 0x60 && n >= 1;
+    if (n < 2 && !lowBase) {
+        return;  // the boot-time single-dword flood, still skipped
     }
-    if (logged < 64) {
+    if (!lowBase) {
+        for (unsigned k = 0; k < logged; ++k) {
+            if (seen[k].base == base && seen[k].n == n) return;
+        }
+    }
+    // lowBase burst log whole EVERY time (values change per frame);
+    // the line cap bounds the total either way.
+    if (logged >= 160) return;
+    if (!lowBase && logged < 160) {
         seen[logged].base = base;
         seen[logged].n = n;
-        ++logged;
     }
+    ++logged;
     static const char* kStageHint[] = {
         "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?", "ps-ud?",
         "ps-ud?", "ps-ud?",
         "ps-pgm/ri", "ps-pgm/ri", "ps-rsrc", "ps-rsrc"};
     FL_LOG("[g5-ud] %s base=%u n=%u:",
-           r.opcode == 0x76 ? "CTX" : "SH", base, n);
+           r.opcode == 0x76 ? "SH" : "CTX", base, n);
     for (uint32_t i = 0; i + 1 < r.payload.size(); ++i) {
         const uint32_t v = r.payload[i + 1];
         const uint32_t rel = base + i;
@@ -182,7 +198,7 @@ void DumpShBurst(const fl::gpu::Pm4Recorder::Record& r) {
 void DumpRtAndWrites(const fl::gpu::Pm4Recorder::Record& r) {
     static unsigned cbLogged = 0;
     static unsigned wdLogged = 0;
-    if (r.opcode == 0x76 && r.payload.size() > 1 &&
+    if (r.opcode == 0x69 && r.payload.size() > 1 &&
         r.payload[0] == 0x318u && cbLogged < 8) {
         ++cbLogged;
         FL_LOG("[g5-rt] CB0-SETUP n=%u:", r.payload.size() - 1);
@@ -190,9 +206,10 @@ void DumpRtAndWrites(const fl::gpu::Pm4Recorder::Record& r) {
             FL_LOG("[g5-rt]   cb[%zu] = %08x", i - 1, r.payload[i]);
         }
     }
-    if (r.opcode == 0x40 && r.payload.size() > 1 && wdLogged < 12) {
+    if (r.opcode == 0x37 && r.payload.size() > 1 && wdLogged < 12) {
         ++wdLogged;
-        // WRITE_DATA: d0 = ctrl (src/dst select), then addr(s)/values.
+        // WRITE_DATA (0x37): d0 = ctrl (src/dst select), then addr(s)/
+        // values. The pre-E127 probes watched 0x40 = COPY_DATA.
         FL_LOG("[g5-rt] WRITE_DATA ctrl=%08x n=%u first=%08x %08x %08x",
                r.payload[0], r.payload.size() - 1,
                r.payload.size() > 1 ? r.payload[1] : 0,
@@ -226,7 +243,7 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
     for (const auto& r : frameRec.records()) {
         RecordIntoGlobal(r);
         ScanSurfaceRefs(r);
-        if (r.opcode == 0x69) {
+        if (r.opcode == 0x76) {
             DumpShBurst(r);
             DumpPgmHit(r);
         }
@@ -290,7 +307,7 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
             const auto& q = ibRec.records()[j];
             RecordIntoGlobal(q);
             ScanSurfaceRefs(q);
-            if (q.opcode == 0x69) {
+            if (q.opcode == 0x76) {
                 DumpShBurst(q);
                 DumpPgmHit(q);
             }

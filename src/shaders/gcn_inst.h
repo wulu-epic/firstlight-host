@@ -66,6 +66,7 @@ struct GcnInst {
     // EXP: the export target and enabled-component mask.
     uint32_t expTarget;
     uint32_t expEn;
+    bool expCompressed;
     bool expDone;
     // MUBUF/MTBUF/MIMG: the buffer offset / offen / idxen.
     uint32_t bufOffset;

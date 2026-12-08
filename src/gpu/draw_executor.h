@@ -1,17 +1,21 @@
 // G5 slice 2: the frame-executor seam. The decoded PM4 stream feeds a
-// STATE MODEL (the user-data slots, the sampled surface, the display
-// base) plus one DrawPlan per DRAW_INDEX_AUTO - the state snapshot at
+// STATE MODEL (the user-data slots, the sampled surface, the MRT base)
+// plus one DrawPlan per DRAW_INDEX_AUTO - the state snapshot at
 // the draw moment. The Vulkan executor plugs into this model (the
 // instant-GPU counter executor runs BESIDE it, unchanged).
 //
-// Register laws (E-G5.1/E-G5.2/E-G5.4, all live-measured):
-//   SET_SH_REG      rel+0x2C00 = absolute SH reg. PS user data =
-//   rel 0x00..0x07, VS user data = rel 0x40..0x47, the display-base
-//   law = rel 0x318 (0x2F18). Values that name a surface are in
-//   256B-page form (addr >> 8).
-//   SET_CONTEXT_REG rel+0xA000 = absolute context reg. Rel 0x0C
-//   carries the sampled surface base (the decoder frame) in page
-//   form. Rel 0x318 = CB_COLOR0_BASE (the MRT base, page form).
+// Register laws (E127, the AMD PM4 opcode table + the gfx8 SPI map,
+// cross-checked against shadPS4's AmdGpu::PM4ItOpcode and SetShReg
+// call sites; replaces the E-G5.1/E-G5.2 laws that measured through
+// the swapped 0x69/0x76 map):
+//   SET_SH_REG (0x76) rel+0x2C00 = absolute SH reg. PS user data =
+//   rel 0x0C..0x1B (ud_PS_0..15; ud 0..3 = the T#, 4..7 = the S#),
+//   VS user data = rel 0x4C..0x5B (ud_VS_0..3 = the V#). PGM_LO_VS =
+//   rel 0x48, PGM_LO_PS = rel 0x08. Values that name a surface are
+//   in 256B-page form (addr >> 8).
+//   SET_CONTEXT_REG (0x69) rel+0xA000 = absolute context reg. Rel
+//   0x318 = CB_COLOR0_BASE (the MRT base, page form).
+//   The sampled surface = ud_PS_0 (SH rel 0x0C), the T# base.
 //   DRAW_INDEX_AUTO (0x2D): payload {index_count, draw_initiator=2}.
 // Synthetic fixtures only (ADR-005) - the laws above are the fixture's
 // shape source, no game data.
@@ -28,11 +32,10 @@ namespace fl::gpu {
 struct DrawPlan {
     uint32_t vertexCount = 0;
     uint32_t drawInitiator = 0;
-    uint32_t userDataPs[8] = {};   // SH rel 0x00..0x07 at draw time
-    uint32_t userDataVs[8] = {};   // SH rel 0x40..0x47 at draw time
-    uint32_t sampledSurfacePage = 0;  // CTX rel 0x0C (the YUV frame)
+    uint32_t userDataPs[8] = {};   // SH rel 0x0C..0x13 at draw time
+    uint32_t userDataVs[8] = {};   // SH rel 0x4C..0x53 at draw time
+    uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
-    uint32_t displayBasePage = 0;     // SH rel 0x318 (0x2F18 law)
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = none)
 };
 

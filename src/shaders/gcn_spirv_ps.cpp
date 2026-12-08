@@ -2,6 +2,9 @@
 // Straight-line only; see gcn_spirv_ctx.h for the shared machinery
 // and the number provenance. The PS handles the VINTRP/MIMG/EXP
 // (MRT) side and falls through to the shared value ops.
+// input_attr_cap is the derived attr bound (max used attr + 1): a
+// bound check, not a declaration count (EmitPsOne declares exactly
+// the used attrs).
 
 #include "shaders/gcn_spirv.h"
 
@@ -21,7 +24,12 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     case static_cast<uint32_t>(InstEncoding::SOPP):
     case static_cast<uint32_t>(InstEncoding::SOPK):
     case static_cast<uint32_t>(InstEncoding::SOP2):
-        return true;  // the scalar stream - no-ops in a straight line
+        // The scalar stream: s_mov_b32 defines constants the compare
+        // chain reads back (the module threshold = 0.004789 in the
+        // movie PS); anything else just invalidates the tracked dst
+        // (E130). The ud-aliased s0..s7 stay ud-loads until a move.
+        c.EmitScalarOp(inst);
+        return true;
     case static_cast<uint32_t>(InstEncoding::VOP3):
     case static_cast<uint32_t>(InstEncoding::VOP3P):
         // Canonicalize the unified space onto the 32-bit shapes.
@@ -42,10 +50,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     case static_cast<uint32_t>(InstEncoding::VINTRP): {
         // p1/p2 = the varying load (a properly declared Vulkan input
         // interpolates where the GCN param space did).
-        if (inst.vintrpAttr >= inputAttrCount ||
-            inst.vintrpAttr >= 8) {
-            return false;
-        }
+        if (inst.vintrpAttr >= 8) return false;
         const uint32_t var = inputVars[inst.vintrpAttr];
         if (var == 0) return false;
         const uint32_t loaded = c.Load(var, c.tV4);
@@ -71,7 +76,11 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         const uint32_t resOps[2] = {si, uv};
         const uint32_t res =
             c.w.EmitOp(c.tV4, kOpImageSampleImplicitLod, resOps, 2);
-        const uint32_t dmask = (inst.hex >> 16) & 0xFu;
+        // E130: dmask = bits [11:8] (gem5 Gcn3ISA InFmt_MIMG / CLRX
+        // GcnInstrsMimg), NOT [19:16] - the movie sample reads 0xf7
+        // through this field and the old shift returned 0, skipping
+        // every component store (the discarded-sample black).
+        const uint32_t dmask = (inst.hex >> 8) & 0xFu;
         for (uint32_t comp = 0; comp < 4; ++comp) {
             if ((dmask & (1u << comp)) == 0) continue;
             const uint32_t ex[2] = {res, comp};
@@ -82,14 +91,30 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     }
     case static_cast<uint32_t>(InstEncoding::EXP): {
         if (inst.expTarget > 7) return true;  // POS/params: not the PS
-        uint32_t built[4] = {0, 0, 0, 0};
-        for (uint32_t comp = 0; comp < 4; ++comp) {
-            if ((inst.expEn & (1u << comp)) == 0) {
-                built[comp] = c.w.ConstF32(c.tF32, 0.0f);
-                continue;
+        const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
+        uint32_t built[4] = {zero, zero, zero, zero};
+        if (inst.expCompressed) {
+            // GCN3 Table 11.1: EN bits 0 and 2 enable the packed
+            // VSRC0 RG and VSRC1 BA pairs respectively.
+            for (uint32_t pair = 0; pair < 2; ++pair) {
+                const uint32_t first = pair * 2;
+                if ((inst.expEn & (1u << first)) == 0) continue;
+                const uint32_t packed = c.SrcU32(inst, pair, &ok);
+                if (!ok) return false;
+                const uint32_t unpacked =
+                    c.ExtInst1(c.tV2, kGlslUnpackHalf2x16, packed);
+                for (uint32_t lane = 0; lane < 2; ++lane) {
+                    const uint32_t extract[2] = {unpacked, lane};
+                    built[first + lane] =
+                        c.w.EmitOp(c.tF32, kOpCompositeExtract, extract, 2);
+                }
             }
-            built[comp] = c.SrcF32(inst, comp, &ok);
-            if (!ok) return false;
+        } else {
+            for (uint32_t comp = 0; comp < 4; ++comp) {
+                if ((inst.expEn & (1u << comp)) == 0) continue;
+                built[comp] = c.SrcF32(inst, comp, &ok);
+                if (!ok) return false;
+            }
         }
         const uint32_t vecOps[4] = {built[0], built[1], built[2], built[3]};
         const uint32_t vec =
@@ -108,12 +133,25 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
                         std::vector<uint32_t>* out) {
     if (insts == nullptr || out == nullptr) return false;
+    // The declared vertex inputs = the VINTRP attributes the stream
+    // actually reads (E117: the movie PS interpolates attr 0 only; a
+    // fixed 2-attr declaration declared a Location 1 the VS never
+    // exports and the Khronos layer flags it on every pipeline).
+    uint32_t usedAttrs = 0;  // max used attr index + 1
+    bool attrUsed[8] = {};
+    for (uint32_t i = 0; i < count; ++i) {
+        if (insts[i].encoding != InstEncoding::VINTRP) continue;
+        const uint32_t attr = insts[i].vintrpAttr;
+        if (attr >= 8) return false;
+        attrUsed[attr] = true;
+        if (attr + 1 > usedAttrs) usedAttrs = attr + 1;
+    }
     GcnSpirvCtx c;
     c.model = kModelFragment;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     uint32_t inputVars[8] = {};
-    for (uint32_t a = 0; a < iface.inputAttrCount && a < 8; ++a) {
-        inputVars[a] = c.RegInV4(a);
+    for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
+        if (attrUsed[a]) inputVars[a] = c.RegInV4(a);
     }
     const uint32_t imgVar = c.RegImage(iface.samplerSet,
                                        iface.samplerBinding);
@@ -125,7 +163,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.EmitGlobals();
     c.BeginFunction();
     for (uint32_t i = 0; i < count; ++i) {
-        if (!EmitPsOne(c, insts[i], inputVars, iface.inputAttrCount,
+        if (!EmitPsOne(c, insts[i], inputVars, usedAttrs,
                        imgVar, sampVar, outVar)) {
             return false;
         }

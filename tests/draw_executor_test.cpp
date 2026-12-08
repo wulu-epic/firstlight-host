@@ -1,6 +1,8 @@
 // G5 slice 2: the frame executor's state model. The fixtures encode
-// the live-measured register laws (E-G5.1..E-G5.4) with synthetic
-// values - no game data.
+// the live-measured register laws (E127: the PM4 opcode law is the
+// AMD/shadPS4 map - IT_SET_SH_REG = 0x76, IT_SET_CONTEXT_REG = 0x69,
+// SH rel = abs-0x2C00, CTX rel = abs-0xA000) with synthetic values -
+// no game data.
 #include "gpu/draw_executor.h"
 #include "gpu/pm4_decode.h"
 #include "gpu/pm4_recorder.h"
@@ -13,6 +15,7 @@
 using fl::gpu::DrawPlan;
 using fl::gpu::FrameExecutor;
 using fl::gpu::Pm4DecodeBuffer;
+using fl::gpu::Pm4OpcodeName;
 using fl::gpu::Pm4Recorder;
 
 namespace {
@@ -21,17 +24,18 @@ uint32_t Type3Header(uint32_t count, uint32_t opcode) {
     return 0xC0000000u | (count << 16) | (opcode << 8);
 }
 
-// SET_SH_REG burst: {relBase, values...} (count = #values).
+// SET_SH_REG burst (op 0x76): {relBase, values...} (count = #values).
 void SetSh(std::vector<uint32_t>& cb, uint32_t relBase,
            std::vector<uint32_t> values) {
-    cb.push_back(Type3Header(static_cast<uint32_t>(values.size()), 0x69));
+    cb.push_back(Type3Header(static_cast<uint32_t>(values.size()), 0x76));
     cb.push_back(relBase);
     for (uint32_t v : values) cb.push_back(v);
 }
 
+// SET_CONTEXT_REG burst (op 0x69): {relBase, values...}.
 void SetContext(std::vector<uint32_t>& cb, uint32_t relBase,
                 std::vector<uint32_t> values) {
-    cb.push_back(Type3Header(static_cast<uint32_t>(values.size()), 0x76));
+    cb.push_back(Type3Header(static_cast<uint32_t>(values.size()), 0x69));
     cb.push_back(relBase);
     for (uint32_t v : values) cb.push_back(v);
 }
@@ -43,20 +47,9 @@ void DrawIndexAuto(std::vector<uint32_t>& cb, uint32_t indexCount) {
     cb.push_back(2);
 }
 
-}  // namespace
-
-TEST(draw_executor_user_data_lands_in_the_stage_slots) {
-    // The live shapes: PS slots = SH rel 0..7 (s0 = the compare
-    // threshold), VS slots = SH rel 0x40..0x47.
-    std::vector<uint32_t> cb;
-    SetSh(cb, 0, {0x00000000, 0x11111111});
-    SetSh(cb, 5, {0x00ebd400});
-    SetSh(cb, 0x40, {0x12345678});
-    SetSh(cb, 0x47, {0x87654321});
-    Pm4Recorder rec;
-    CHECK_EQ(Pm4DecodeBuffer(cb.data(), cb.size(), rec),
-             static_cast<int>(cb.size() / 3));
-    FrameExecutor exec;
+void Run(const std::vector<uint32_t>& cb, FrameExecutor& exec,
+         Pm4Recorder& rec) {
+    Pm4DecodeBuffer(cb.data(), cb.size(), rec);
     for (const auto& r : rec.records()) {
         fl::gpu::Pm4Packet p{};
         p.header = r.header;
@@ -66,10 +59,27 @@ TEST(draw_executor_user_data_lands_in_the_stage_slots) {
         p.count = static_cast<uint32_t>(r.payload.size());
         exec.Packet(p);
     }
-    CHECK_EQ(exec.state().userDataPs[0], 0x00000000u);
-    CHECK_EQ(exec.state().userDataPs[1], 0x11111111u);
-    CHECK_EQ(exec.state().userDataPs[5], 0x00ebd400u);
-    CHECK_EQ(exec.state().userDataVs[0], 0x12345678u);
+}
+
+}  // namespace
+
+TEST(draw_executor_user_data_lands_in_the_stage_slots) {
+    // E127 law: PS user data = SH rel 0x0C..0x13 (ud_PS_0..7; 0..3 =
+    // the T#, 4..7 = the S#), VS user data = SH rel 0x4C..0x53. The
+    // SET_SH opcode = 0x76 (AMD PM4 / shadPS4 enum).
+    std::vector<uint32_t> cb;
+    SetSh(cb, 0x0C, {0x01799e77u, 0x001d0c41u});
+    SetSh(cb, 0x10, {0xa0000003u, 0x20000001u, 0x00eb2000u, 0x00ebb000u});
+    SetSh(cb, 0x4C, {0xc8e9a190u});
+    SetSh(cb, 0x53, {0x87654321u});
+    Pm4Recorder rec;
+    FrameExecutor exec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.state().userDataPs[0], 0x01799e77u);
+    CHECK_EQ(exec.state().userDataPs[1], 0x001d0c41u);
+    CHECK_EQ(exec.state().userDataPs[4], 0xa0000003u);
+    CHECK_EQ(exec.state().userDataPs[7], 0x00ebb000u);
+    CHECK_EQ(exec.state().userDataVs[0], 0xc8e9a190u);
     CHECK_EQ(exec.state().userDataVs[7], 0x87654321u);
     CHECK_TRUE(exec.plans().empty());
 }
@@ -78,37 +88,40 @@ TEST(draw_executor_draw_snapshots_the_state) {
     // State, then a draw, then MORE state, then another draw: each
     // plan must hold the state AT ITS draw (no cross-talk).
     std::vector<uint32_t> cb;
-    SetSh(cb, 0, {0x00000000});
-    SetContext(cb, 0x0C, {0x00d10000});   // the sampled surface (page)
-    SetContext(cb, 0x318, {0x00ebd700});  // the MRT base (page)
-    SetSh(cb, 0x318, {0x00ec5680});       // the display base (page)
+    SetSh(cb, 0x0C, {0x00d10000});        // ud_PS_0 = the T# base (page)
+    SetContext(cb, 0x318, {0x00ebd700});  // CB_COLOR0_BASE (the MRT)
     DrawIndexAuto(cb, 4);
-    SetContext(cb, 0x0C, {0x00d14000});   // the frame-2 surface
+    SetSh(cb, 0x0C, {0x00d14000});        // the frame-2 T# base
     DrawIndexAuto(cb, 3);
     Pm4Recorder rec;
-    Pm4DecodeBuffer(cb.data(), cb.size(), rec);
     FrameExecutor exec;
-    for (const auto& r : rec.records()) {
-        fl::gpu::Pm4Packet p{};
-        p.header = r.header;
-        p.opcode = r.opcode;
-        p.type = r.type;
-        p.dwords = r.payload.data();
-        p.count = static_cast<uint32_t>(r.payload.size());
-        exec.Packet(p);
-    }
+    Run(cb, exec, rec);
     CHECK_EQ(exec.plans().size(), static_cast<size_t>(2));
     const DrawPlan& d0 = exec.plans()[0];
     CHECK_EQ(d0.vertexCount, 4u);
     CHECK_EQ(d0.drawInitiator, 2u);
     CHECK_EQ(d0.sampledSurfacePage, 0x00d10000u);
     CHECK_EQ(d0.mrtBasePage, 0x00ebd700u);
-    CHECK_EQ(d0.displayBasePage, 0x00ec5680u);
-    CHECK_EQ(d0.userDataPs[0], 0x00000000u);
+    CHECK_EQ(d0.userDataPs[0], 0x00d10000u);
     const DrawPlan& d1 = exec.plans()[1];
     CHECK_EQ(d1.vertexCount, 3u);
     CHECK_EQ(d1.sampledSurfacePage, 0x00d14000u);
     CHECK_EQ(d1.mrtBasePage, 0x00ebd700u);
+}
+
+TEST(draw_executor_set_context_op_writes_ctx_state_only) {
+    // The op-0x69 burst is a CONTEXT write: rel 0x318 = CB_COLOR0_BASE.
+    // It must NOT land in any user-data slot (rel 0x0C/0x4C of the SH
+    // family is a different register file).
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x0C, {0xdeadbeefu});
+    SetContext(cb, 0x318, {0x00ebd700u});
+    Pm4Recorder rec;
+    FrameExecutor exec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.state().mrtBasePage, 0x00ebd700u);
+    CHECK_EQ(exec.state().userDataPs[0], 0u);
+    CHECK_EQ(exec.state().userDataVs[0], 0u);
 }
 
 TEST(draw_executor_draw_packet_decodes_and_names) {
@@ -130,20 +143,11 @@ TEST(draw_executor_draw_packet_decodes_and_names) {
 
 TEST(draw_executor_reset_clears_everything) {
     std::vector<uint32_t> cb;
-    SetSh(cb, 0, {0x42});
+    SetSh(cb, 0x0C, {0x42});
     DrawIndexAuto(cb, 4);
     Pm4Recorder rec;
-    Pm4DecodeBuffer(cb.data(), cb.size(), rec);
     FrameExecutor exec;
-    for (const auto& r : rec.records()) {
-        fl::gpu::Pm4Packet p{};
-        p.header = r.header;
-        p.opcode = r.opcode;
-        p.type = r.type;
-        p.dwords = r.payload.data();
-        p.count = static_cast<uint32_t>(r.payload.size());
-        exec.Packet(p);
-    }
+    Run(cb, exec, rec);
     CHECK_EQ(exec.plans().size(), static_cast<size_t>(1));
     exec.Reset();
     CHECK_TRUE(exec.plans().empty());

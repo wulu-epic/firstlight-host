@@ -27,6 +27,7 @@ constexpr uint16_t kOpTypeArray = 28;
 constexpr uint16_t kOpTypeStruct = 30;
 constexpr uint16_t kOpCompositeExtract = 81;
 constexpr uint16_t kOpBitcast = 124;
+constexpr uint16_t kOpFNegate = 127;
 constexpr uint16_t kOpFMul = 133;
 constexpr uint16_t kOpIAdd = 128;
 constexpr uint16_t kOpSampledImage = 86;
@@ -45,6 +46,7 @@ constexpr uint32_t kGlslExp2 = 29;
 constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
 constexpr uint32_t kGlslPackHalf2x16 = 58;
+constexpr uint32_t kGlslUnpackHalf2x16 = 62;
 // Storage classes / decorations / models / modes.
 constexpr uint32_t kStorageInput = 1;
 constexpr uint32_t kStorageOutput = 3;
@@ -100,6 +102,8 @@ struct GcnSpirvCtx {
     };
     std::vector<Global> globals;
     uint32_t vVars[32] = {};
+    uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
+    uint32_t sConstSet[104] = {};  // 0 = unknown, 1 = sConst[code] valid
     uint32_t vccVar = 0;
     uint32_t userDataVar = 0;      // the push-constant struct variable
     uint32_t userDataStageBase = 0;  // 0 = PS half, 8 = VS half
@@ -139,7 +143,15 @@ struct GcnSpirvCtx {
     // An SGPR read through the user-data push constants: s0..s7 =
     // the stage's user-data slots (the SPIR-V block), anything else
     // (system/undefined SGPRs, e.g. the s44 junk read) = OpUndef.
+    // EXCEPTION (E130): a scalar the program itself defined - the
+    // movie PS's s_mov_b32 s0, 0.004789 threshold - reads back the
+    // constant, not the ud slot (the MOVIE moves OVERWRITE the ud-
+    // aliased s0 with a plain literal the ud never held).
     uint32_t SgprF32(uint32_t code);
+    // The scalar-stream note (E130): tracks s_mov_b32 constant moves
+    // in sConst[] (bits), invalidates on everything else. No SPIR-V
+    // emitted - straight-line scalars only feed later reads.
+    void EmitScalarOp(const GcnInst& inst);
     uint32_t SrcU32(const GcnInst& inst, uint32_t k, bool* ok);
     uint32_t ExtInst1(uint32_t type, uint32_t instr, uint32_t a);
     uint32_t ExtInst3(uint32_t type, uint32_t instr, uint32_t a, uint32_t b,

@@ -3,6 +3,7 @@
 // color.  Split from vulkan_swapchain.cpp for the file-size ceiling.
 // Layout transitions use explicit barriers; FIFO pacing is guest-driven.
 #include "vulkan_swapchain.h"
+#include "gpu/present_scale.h"
 
 #if defined(_WIN32)
 #include "../base/log.h"
@@ -141,30 +142,23 @@ bool VulkanSwapchain::PresentBgra(const void* pixels, int width, int height) {
       device_ == VK_NULL_HANDLE || swapchain_ == VK_NULL_HANDLE) {
     return false;
   }
-  if (!EnsureStaging(static_cast<size_t>(width) * height * 4)) {
-    return false;
-  }
-  if (static_cast<uint32_t>(width) != extent_.width ||
-      static_cast<uint32_t>(height) != extent_.height) {
-    // Surface resized (or the frame is letterboxed differently): the
-    // honest G2 answer is the copy with the frame's own extent into the
-    // swapchain image's top-left corner; true scaling is G5 work.
-    static VkExtent2D lastLogged = {0, 0};
-    if (lastLogged.width != extent_.width ||
-        lastLogged.height != extent_.height) {
-      lastLogged = extent_;
-      FL_LOG("[g2-vk] frame %dx%d vs extent %ux%u (copying top-left)",
-             width, height, extent_.width, extent_.height);
-    }
-  }
-  std::memcpy(stagingMap_, pixels, static_cast<size_t>(width) * height * 4);
+  // One staging allocation and command buffer serve all frames.
+  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
+  const auto stage = [&] {
+    const size_t bytes = size_t{extent_.width} * extent_.height * 4;
+    if (bytes == 0 || !EnsureStaging(bytes)) return false;
+    ScaleBgraToFit(pixels, width, height, stagingMap_, extent_.width,
+                   extent_.height);
+    return true;
+  };
+  if (!stage()) return false;
   uint32_t index = 0;
   VkResult acq = rt_.vkAcquireNextImageKHR(device_, swapchain_, 1000000000,
                                            acquireSem_, VK_NULL_HANDLE,
                                            &index);
   if (acq == VK_ERROR_OUT_OF_DATE_KHR || acq == VK_SUBOPTIMAL_KHR ||
       acq == VK_TIMEOUT) {
-    if (!RecreateSwapchain()) return false;
+    if (!RecreateSwapchain() || !stage()) return false;
     acq = rt_.vkAcquireNextImageKHR(device_, swapchain_, 1000000000,
                                     acquireSem_, VK_NULL_HANDLE, &index);
   }
@@ -188,21 +182,10 @@ bool VulkanSwapchain::PresentBgra(const void* pixels, int width, int height) {
   }
   RecordBarrier(rt_, cmd_, image, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  // Top-left copy with clipping: VkBufferImageCopy does NOT clip - a
-  // copy extent larger than the image page-faults the GPU and the
-  // device-lost surfaces at the NEXT submit (measured, g226-g230: the
-  // 1920x1080 frame copied into the stale 1262x673 swapchain image).
-  // bufferRowLength/bufferImageHeight keep the source pitch at the full
-  // frame while the destination extent is clipped.
-  const uint32_t fw = static_cast<uint32_t>(width);
-  const uint32_t fh = static_cast<uint32_t>(height);
-  const uint32_t copyW = fw < extent_.width ? fw : extent_.width;
-  const uint32_t copyH = fh < extent_.height ? fh : extent_.height;
+  // Staging matches the acquired surface extent, including letterbox bars.
   VkBufferImageCopy copy{};
-  copy.bufferRowLength = static_cast<uint32_t>(width);
-  copy.bufferImageHeight = static_cast<uint32_t>(height);
   copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  copy.imageExtent = {copyW, copyH, 1};
+  copy.imageExtent = {extent_.width, extent_.height, 1};
   rt_.vkCmdCopyBufferToImage(cmd_, stagingBuf_, image,
                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
   RecordBarrier(rt_, cmd_, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

@@ -100,26 +100,12 @@ grammar-driven structural validation, and are ACCEPTED by the real
 NVIDIA driver (vkCreateShaderModule = VK_SUCCESS); the translated
 SPIR-V is cached per (shader hash, layout). The remaining gap = the
 YUV->BGRA composite (G3's sampled image + the SGPR/user-data
-bindings). G5 (2026-12-07/08, L158-L162): the engine's own draws execute
-through the frame executor (the real 0x2D packets, the state-fed
-user data/surfaces, the movie-pair pipelines assembled from the
-cached translations) and the renderer gates its in-process pipeline
-compile behind a disposable canary child (flboot --g5canary), which
-now passes repeatedly (L162; the -13 blocker was the probe's own
-header-stripping fixture, L161 - the host was never broken). The
-REMAINING gap (investigation 9, E114-E115): the engine's own
-draws render BLACK despite bright I420 input (measured by the
-[g5-pixel] readback probe). The Khronos validation layer named
-the defects: the movie shader's texel-buffer fetch (OpTypeImage
-Dim=Buffer, the GNM V# class) is bound a 2D image view; the VS
-fetches through the same Set 0/Binding 0 with FRAGMENT-only
-stageFlags; the FS reads a Location-1 input the VS never exports.
-Investigation 8 (the live boot's driver fault) RESOLVED at
-E112-E113: the bug was ours - the framebuffer's attachment view
-destroyed immediately after vkCreateFramebuffer; the game now
-runs indefinitely with draws executing every frame. The splash
-the user SEES goes through the host-bridge compositor (ADR-022);
-the G5 acceptance needs the engine's own draws to produce it.
+bindings). G5 is verified (2026-12-08, E127-E137). The engine's draw
+packets render the movie through the translated GCN shaders and Vulkan
+presenter with the host splash bridge disabled. The packed MRT export,
+Position Y correction, and aspect-fit upload produce an upright full
+frame in the window. The initial pipeline compile retains the canary
+gate (ADR-023). G6 starts at the first post-splash screen.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

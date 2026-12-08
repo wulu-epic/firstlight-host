@@ -63,6 +63,9 @@ chain and skipped a required engine phase (PROGRESS.md session 26).
 packets -> command processor interprets (DCB draw / CCB state / ACB compute)
 -> Vulkan calls (runtime-loaded loader; the measured runtime is
 1.4-class); GCN shader binaries -> SPIR-V on first sight (cached).
+The G5 movie draw renders into the registered flip buffer. The Vulkan
+presenter fits that BGRA frame to the current swapchain extent while
+preserving its aspect ratio.
 
 ## Invariants
 

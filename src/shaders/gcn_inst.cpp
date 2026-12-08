@@ -209,11 +209,19 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
             const uint64_t hex = inst.hex;
             inst.expEn = Extract64(hex, 3, 0);
             inst.expTarget = Extract64(hex, 9, 4);
+            inst.expCompressed = Extract64(hex, 10, 10) != 0;
             inst.expDone = Extract64(hex, 11, 11) != 0;
-            inst.src[0] = Src(Extract64(hex, 39, 32));
-            inst.src[1] = Src(Extract64(hex, 47, 40));
-            inst.src[2] = Src(Extract64(hex, 55, 48));
-            inst.src[3] = Src(Extract64(hex, 63, 56));
+            // E129: the EXP sources = VGPR indices (8-bit fields, the
+            // full 0..255 range) - the encoding has no inline constants
+            // or SGPRs in these slots. The generic Src() classifier
+            // mapped codes 0..103 to ScalarGpr, so POS0's sources
+            // v1..v4 became "s1..s4" and the translator emitted the
+            // ud slots (the push constants) as the Position - the
+            // degenerate-point black render (investigation 9).
+            inst.src[0] = SrcV(Extract64(hex, 39, 32));
+            inst.src[1] = SrcV(Extract64(hex, 47, 40));
+            inst.src[2] = SrcV(Extract64(hex, 55, 48));
+            inst.src[3] = SrcV(Extract64(hex, 63, 56));
             inst.srcCount = 4;
             break;
         }

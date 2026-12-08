@@ -92,7 +92,9 @@ void ShaderCache::Insert(const ShaderKey& key,
 }
 
 bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
-                     std::vector<uint32_t>* out, ShaderCache* cache) {
+                     std::vector<uint32_t>* out, ShaderCache* cache,
+                     const VsSpirvIntr* vsIface,
+                     const GcnSpirvIntr* psIface) {
     static ShaderCache processCache;
     if (cache == nullptr) cache = &processCache;
     if (isa == nullptr || out == nullptr || count == 0 || count >= 64) {
@@ -107,14 +109,31 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         prog.push_back(static_cast<uint32_t>(isa[i].hex & 0xFFFFFFFFu));
         prog.push_back(isa[i].lengthDwords);
     }
+    // The interface is part of the key: the caller-chosen bindings
+    // decorate the emitted module, so an interface shape change must
+    // not serve a stale module (E116).
+    uint64_t ifaceHash = 0;
+    if (!isPs && vsIface != nullptr) {
+        ifaceHash = Mix(Mix(Mix(ifaceHash, vsIface->texBufSet),
+                            vsIface->texBufBinding),
+                        vsIface->param0Location);
+    } else if (isPs && psIface != nullptr) {
+        ifaceHash = Mix(Mix(ifaceHash, psIface->samplerSet),
+                        psIface->samplerBinding);
+        ifaceHash = Mix(ifaceHash, psIface->outputLocation);
+    }
     ShaderKey key{ShaderHash(prog.data(), prog.size()),
-                  LayoutHash(isa, count)};
+                  LayoutHash(isa, count) ^ ifaceHash};
     if (cache->Lookup(key, out)) {
         return true;
     }
+    GcnSpirvIntr pi{};
+    if (isPs && psIface != nullptr) pi = *psIface;
+    VsSpirvIntr vi{};
+    if (!isPs && vsIface != nullptr) vi = *vsIface;
     const bool translated =
-        isPs ? TranslatePsToSpirv(isa, count, GcnSpirvIntr{}, out)
-             : TranslateVsToSpirv(isa, count, VsSpirvIntr{}, out);
+        isPs ? TranslatePsToSpirv(isa, count, pi, out)
+             : TranslateVsToSpirv(isa, count, vi, out);
     if (translated) {
         cache->Insert(key, *out);
         // TEMPORARY E87 probe (revert after the live diagnosis): dump

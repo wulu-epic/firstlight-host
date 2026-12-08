@@ -47,6 +47,13 @@ uint32_t GcnSpirvCtx::ExtInst3(uint32_t type, uint32_t instr, uint32_t a,
 }
 
 uint32_t GcnSpirvCtx::SgprF32(uint32_t code) {
+    // E130: a scalar the program itself defined reads back the
+    // tracked constant (the movie threshold), not the ud slot.
+    if (code < 104 && sConstSet[code]) {
+        float f = 0.0f;
+        std::memcpy(&f, &sConst[code], 4);
+        return w.ConstF32(tF32, f);
+    }
     if (userDataVar == 0 || code >= 8) return UndefF32();
     // AccessChain: the struct member 0 (the float[16]), then the
     // slot index = the stage base + the SGPR code. Result type =
@@ -131,6 +138,51 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
     default:
         *ok = true;
         return w.EmitOp(tU32, kOpUndef, nullptr, 0);
+    }
+}
+
+void GcnSpirvCtx::EmitScalarOp(const GcnInst& inst) {
+    const uint32_t dst = inst.dstCount > 0 && inst.dst[0].field ==
+                                     OperandField::ScalarGpr
+                             ? inst.dst[0].code
+                             : 0xFFFFFFFFu;
+    if (inst.encoding == InstEncoding::SOP1 && inst.opcode == 3) {
+        // s_mov_b32 sD, SSRC0: track literal / float-immediate /
+        // scalar-copy sources; anything else = unknown.
+        bool set = false;
+        uint32_t v = 0;
+        const Operand& s = inst.src[0];
+        switch (s.field) {
+        case OperandField::LiteralConst:
+            set = inst.hasLiteral;
+            v = inst.literalDword;
+            break;
+        case OperandField::ScalarGpr:
+            set = s.code < 104 && sConstSet[s.code] != 0;
+            v = s.code < 104 ? sConst[s.code] : 0;
+            break;
+        case OperandField::ConstZero: set = true; v = 0u; break;
+        case OperandField::ConstFloatPos0_5: set = true; v = 0x3F000000u; break;
+        case OperandField::ConstFloatNeg0_5: set = true; v = 0xBF000000u; break;
+        case OperandField::ConstFloatPos1_0: set = true; v = 0x3F800000u; break;
+        case OperandField::ConstFloatNeg1_0: set = true; v = 0xBF800000u; break;
+        case OperandField::ConstFloatPos2_0: set = true; v = 0x40000000u; break;
+        case OperandField::ConstFloatNeg2_0: set = true; v = 0xC0000000u; break;
+        case OperandField::ConstFloatPos4_0: set = true; v = 0x40800000u; break;
+        case OperandField::ConstFloatNeg4_0: set = true; v = 0xC0800000u; break;
+        default: break;
+        }
+        if (dst < 104) {
+            sConst[dst] = v;
+            sConstSet[dst] = set;
+        }
+        return;
+    }
+    // Any other scalar op with a scalar dst invalidates the track.
+    if (dst < 104 && (inst.encoding == InstEncoding::SOP1 ||
+                      inst.encoding == InstEncoding::SOP2 ||
+                      inst.encoding == InstEncoding::SOPK)) {
+        sConstSet[dst] = 0;
     }
 }
 

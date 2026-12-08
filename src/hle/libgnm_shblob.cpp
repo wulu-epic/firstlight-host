@@ -144,7 +144,9 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
 // level walk to s_endpgm), without the logging. Returns false outside
 // the movie subset. The renderer's pipeline builder consumes this.
 bool TranslateProgram(uint64_t addr, bool isPs,
-                      std::vector<uint32_t>* out) {
+                      std::vector<uint32_t>* out,
+                      const fl::shaders::VsSpirvIntr* vsIface,
+                      const fl::shaders::GcnSpirvIntr* psIface) {
     if (out == nullptr || !fl::hle::ReadableRange(addr, 8192)) {
         return false;
     }
@@ -172,7 +174,8 @@ bool TranslateProgram(uint64_t addr, bool isPs,
         d += inst.lengthDwords;
     }
     if (isaCount == 0 || isaCount >= 64) return false;
-    return fl::shaders::TranslateCached(isa, isaCount, isPs, out);
+    return fl::shaders::TranslateCached(isa, isaCount, isPs, out,
+                                        nullptr, vsIface, psIface);
 }
 
 bool DecodeVsStageRegs(const uint32_t* words, VsStageRegs* out) {

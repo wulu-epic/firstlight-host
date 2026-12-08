@@ -5,6 +5,7 @@
 #include "gpu/vulkan_draw.h"
 
 #include "../base/log.h"
+#include "../hle/libgnm_queue.h"
 #include "../hle/libgnm_shblob.h"
 #include "shaders/gcn_spirv.h"
 
@@ -42,12 +43,16 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
     psMod_ = VK_NULL_HANDLE;
   }
   // Translate both stages from the engine's own programs (the cached
-  // path). The VS's tbuffer rides set 0 binding 2 (0/1 = the PS pair).
+  // path). The interface reaches the emitted module (E116: the VS's
+  // tbuffer rides set 0 binding 2 - the layout's VERTEX texel-buffer
+  // binding; 0/1 = the PS image/sampler pair; the PS's declared
+  // inputs derive from its own VINTRP stream, E117).
   fl::shaders::VsSpirvIntr vsIface{};
   vsIface.texBufBinding = 2;
   vsIface.param0Location = 0;
   std::vector<uint32_t> vsWords, psWords;
-  const bool vsOk = fl::hle::TranslateProgram(vsAddr, false, &vsWords);
+  const bool vsOk =
+      fl::hle::TranslateProgram(vsAddr, false, &vsWords, &vsIface);
   FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
          vsWords.size());
   const bool psOk = fl::hle::TranslateProgram(psAddr, true, &psWords);
@@ -139,23 +144,31 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
 }
 
 bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan) {
-  // The V# descriptor rides the VS user-data slots (E-G5.2): dword 0
-  // = the base in 256B pages, dword 2 = num_records (bytes). When it
-  // does not parse, the synthetic strip stands in (logged once).
-  const uint64_t base =
-      static_cast<uint64_t>(plan.userDataVs[0]) << 8;
+  // The V# descriptor rides the VS user-data slots (E127: SH rel
+  // 0x4C..0x4F = ud_VS_0..3). The gfx8 buffer-descriptor law (the
+  // real stream's measured V# {c8e9a190, 00100000, 9, 20077fac}):
+  // dword0 = the base FULL byte address (the direct-map region),
+  // dword1 = {base_hi [7:0], stride [29:16]}, dword2 = num_records.
+  // When it does not parse, the synthetic strip stands in (logged
+  // once).
+  const uint64_t base = plan.userDataVs[0];
+  const uint32_t stride = (plan.userDataVs[1] >> 16) & 0x3FFFu;
   const uint32_t records = plan.userDataVs[2];
+  const uint64_t bytes64 = stride != 0
+                               ? static_cast<uint64_t>(records) * stride
+                               : 0ull;
   const uint8_t* src = nullptr;
   size_t bytes = sizeof(kSynthStrip);
-  if (plan.userDataVs[0] >= 0x10000u && base >= 0x1000000ull &&
-      base <= 0x1c4000000ull && records >= 16 && records <= 65536) {
+  if (base >= 0x1000000ull && base <= 0xffffffffull && stride >= 16 &&
+      records >= 4 && bytes64 <= 65536ull &&
+      fl::hle::ReadableRange(base, bytes64)) {
     src = reinterpret_cast<const uint8_t*>(base);
-    bytes = records;
+    bytes = static_cast<size_t>(bytes64);
   } else if (!synthStripLogged_) {
     synthStripLogged_ = true;
-    FL_LOG("[g5-draw] KNOWN-DIFF v# unparseable (ud0=%x ud2=%x) - the "
-           "synthetic strip stands in",
-           plan.userDataVs[0], records);
+    FL_LOG("[g5-draw] KNOWN-DIFF v# unparseable (ud0=%x ud1=%x ud2=%x) - "
+           "the synthetic strip stands in",
+           plan.userDataVs[0], plan.userDataVs[1], records);
   }
   if (vbuf_ == VK_NULL_HANDLE) {
     if (!AllocBuffer(65536,

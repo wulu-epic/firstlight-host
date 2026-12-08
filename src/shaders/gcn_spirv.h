@@ -10,9 +10,12 @@
 namespace fl::shaders {
 
 // The movie-quad PS translation interface (the fixed Vulkan surface;
-// the descriptor/varying mapping comes from the host's state).
+// the descriptor mapping comes from the host's state). The declared
+// vertex inputs DERIVE from the stream: exactly the VINTRP attribute
+// indices the program actually reads become Input variables at
+// Locations 0..n-1 (the old fixed inputAttrCount=2 declared a
+// Location 1 the VS never exports - VUID-08743, investigation 9).
 struct GcnSpirvIntr {
-    uint32_t inputAttrCount = 2;  // VINTRP attrs -> Location 0..n-1
     uint32_t samplerSet = 0;      // the image/sampler descriptor set
     uint32_t samplerBinding = 0;  // image = b, sampler = b + 1
     uint32_t outputLocation = 0;  // MRT0

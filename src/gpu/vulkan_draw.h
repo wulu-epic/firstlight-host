@@ -28,6 +28,8 @@ namespace fl::gpu {
 
 class VulkanDrawRenderer {
  public:
+  ~VulkanDrawRenderer();
+
   // Builds its own instance/device/queue (no surface). Returns false
   // (with the reason logged) on any failure - the caller then skips
   // the real-draw path and the flip stays the counter executor's.

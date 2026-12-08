@@ -102,48 +102,35 @@ registry, the 0xEC display buffers) are heap data, not image anchors.
       binding (which SGPRs map to what) is G5's first item, fed
       from G1's state records.
 
-### G5 - THE GATE: the engine's own splash renders through its own draws
-Draws execute for real: pipelines from G4, bindings from G1's state
-records, images from G3, flips present the bound render target.
-**Status (2026-12-08, session 41 - investigation 8 RESOLVED,
-investigation 9 OPEN): the draw path is BUILT and live; the
-crash gate is CLOSED. The live boot's driver fault was OUR
-lifetime bug - EnsureObjects destroyed the framebuffer's only
-attachment image view right after vkCreateFramebuffer (E112);
-with the fix the game runs indefinitely and the engine's own
-draws execute every frame (E113: a 150s watchdog-free run still
-ticking, 765 draw frames). The renderer gates its first in-
-process compile behind the disposable canary child (flboot
---g5canary, ADR-023). The CURRENT gate is investigation 9 (E114-
-E115): the engine's own draws render BLACK with bright I420
-input; the validation run named the three defects (texel-buffer
-fetch bound as a 2D image view / VS fetch mis-flagged
-FRAGMENT-only / missing VS output for the FS's Location-1
-input). The splash the user SEES goes through the host-bridge
-compositor; the acceptance below needs the engine's own path.
-Full evidence ledger: PROGRESS.md investigation 8 + 9 blocks.
-**Acceptance:**
-- [ ] The splash quad is visible in the window, textured with decoded
-      pixels, via the engine's own draw path (not the host bridge).
-      (Implemented + wired; BLOCKED on investigation 9 - the
-      black-render defects, see PROGRESS.md; the crash is fixed.)
-- [x] A full 150s run: 0 crashes, flips advance, the frame loop stays
-      in the steady splash-playing state. (The live run survives the
-      canary-dormant path end to end; the first draw sees the movie
-      pair's real surface addresses.)
-- [x] Known-differences list recorded (color space, UV, scaling) - each
-      becomes its own fix, not a blocker. (Recorded: color space =
-      the JMU->BGRA host conversion vs the engine's own CB setup; UV/
-      mapping = the synthetic strip when the V# descriptor is
-      unparseable; MRT ignore = the single-target stand-in; the
-      flush/viewport culling preserved; PLUS the host-environment
-      pipeline/compiler dormancy above.)
+### G5 - The engine's own splash renders through its own draws
 
-### G6 - post-splash screens render (scope decided when G5 lands)
-Real 350 register state replaces the draw-init placeholder; depth/
-stencil, HTILE/CMASK, and the wider shader set surface as the engine
-leaves the splash. Expect new walls; decode them per the standing loop.
-**Acceptance:** defined when G5 lands.
+The bridge-disabled Vulkan run shows the upright publisher title and
+full legal text inside the resized window. The renderer uses the
+measured PM4 shader registers and vertex descriptor. The shader
+translator unpacks the compressed MRT export and corrects clip-space
+Y before Vulkan rasterization (E127-E137). The disposable compile
+canary remains in place (ADR-023).
+
+- [x] The window displays the movie via the engine draw path with
+      `--no-splash`.
+- [x] Known differences recorded: CPU I420-to-BGRA staging feeds the
+      movie shader, the first executable plan renders directly into
+      the flip buffer, and a synthetic strip is still available when
+      the V# descriptor cannot be read.
+- [x] The bridge-disabled boot remained responsive past 150 seconds.
+      The 177-second check counted 232 submit-and-flips (E137).
+
+### G6 - The first post-splash screen renders
+
+Capture the first submissions after movie decode ends with the bridge
+disabled. Identify the expected screen and trace its shaders, render
+targets, and flip. Implement the state needed by that screen, beginning
+with the draw-init state, wider shader set, or depth and image metadata
+as the capture identifies them.
+
+**Acceptance:** the first expected post-splash screen is recognizable
+through the engine Vulkan path, with flip activity continuing after
+the movie ends.
 
 ## Standing constraints (unchanged from the repo rules)
 

@@ -176,6 +176,29 @@ TEST(gcn_inst_exp_position_export_fields) {
     CHECK_EQ(inst.src[3].code, 4);
 }
 
+TEST(gcn_inst_exp_sources_are_vgprs) {
+    // E129: the EXP sources = VGPR indices (8-bit fields, whole range
+    // 0..255) - the generic Src() classifier maps codes 0..103 to
+    // ScalarGpr, so the POS0 sources v1..v4 decoded as s1..s4 and the
+    // translator emitted the ud slots (push constants) as the Position
+    // - a degenerate point at the origin, the black-render root cause.
+    static const uint32_t code[2] = {0xF80008CFu, 0x04030201u};
+    const GcnInst inst = DecodeInstruction(code, 2);
+    for (int i = 0; i < 4; ++i) {
+        CHECK_EQ(static_cast<uint32_t>(inst.src[i].field),
+                 static_cast<uint32_t>(OperandField::VectorGpr));
+    }
+    CHECK_EQ(inst.src[0].code, 1);
+    CHECK_EQ(inst.src[3].code, 4);
+    // High VGPR indices stay vectors too (the byte law: src3 = word1
+    // byte 3; v"137" = 0x89).
+    static const uint32_t hi[2] = {0xF80008CFu, 0x89203d01u};
+    const GcnInst h = DecodeInstruction(hi, 2);
+    CHECK_EQ(static_cast<uint32_t>(h.src[3].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(h.src[3].code, 137);
+}
+
 TEST(gcn_inst_operand_field_ranges) {
     // v_mov_b32 v0, s0 (VOP1: op [16:9]=1, vdst [24:17]=0, src [8:0]=0).
     static const uint32_t s[1] = {(0x3Fu << 25) | (1u << 9) | 0u};

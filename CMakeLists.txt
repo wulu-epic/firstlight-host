@@ -135,6 +135,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_swapchain_teardown.cpp
   src/gpu/vulkan_staging.cpp
   src/gpu/vulkan_present.cpp
+  src/gpu/present_scale.cpp
   src/hle/libgnm_stream_record.cpp
 )
 # Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
@@ -250,6 +251,7 @@ add_executable(fl_tests
   tests/gcn_spirv_test.cpp
   tests/shader_cache_test.cpp
   tests/vulkan_loader_test.cpp
+  tests/present_scale_test.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
   tests/media_yuv_test.cpp

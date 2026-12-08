@@ -398,8 +398,9 @@ Two platform laws were measured on the way and are now contracts:
    Copying a 1920x1080 frame into a stale 1262x673 swapchain image
    page-faults the GPU and VK_ERROR_DEVICE_LOST surfaces at the NEXT
    submit - which looks like a swapchain-recreation bug and is not.
-   Copy extents must be clipped to the image, with the source pitch
-   kept via bufferRowLength/bufferImageHeight.
+   The copy extent must fit the image. G5 scales the BGRA source into
+   a tightly packed staging buffer that matches the current swapchain
+   extent, fitting the whole frame within it and centering any bars.
 2. **The swapchain-scoped semaphore law**: a present rejected with
    OUT_OF_DATE leaves the render semaphore signaled (its wait never
    consumed it); re-signaling a signaled semaphore fails the next

@@ -9,11 +9,6 @@
 #include <cstring>
 #include <vector>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
-
 namespace fl::gpu {
 
 namespace {
@@ -36,36 +31,11 @@ void Barrier(VulkanRt& rt, VkCommandBuffer cmd, VkImage image,
 }
 }  // namespace
 
-#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
-// E103 probe helper (revert with investigation 8).
-__attribute__((target("fsgsbase"))) static unsigned long long RdFs() {
-  return __builtin_ia32_rdfsbase64();
-}
-#endif
-
 void VulkanDrawRenderer::WorkerLoop() {
-  // E103 probe (revert with investigation 8): the draw worker's FS
-  // base at BIRTH and at every wake - printed only on transition.
-#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
-  FL_LOG("[g5-wfs] born tid=%lu fs=%llx", (unsigned long)GetCurrentThreadId(),
-         (unsigned long long)RdFs());
-#endif
   std::unique_lock<std::mutex> lk(jobM_);
   for (;;) {
     jobCv_.wait(lk, [&] { return !workerRun_ || (jobPosted_ && !jobDone_); });
     if (!workerRun_) return;
-#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
-    {
-      unsigned long long fs = RdFs();
-      static thread_local unsigned long long prev = 0;
-      if (fs != prev) {
-        FL_LOG("[g5-wfs] tid=%lu fs=%llx (was %llx)",
-               (unsigned long)GetCurrentThreadId(), (unsigned long long)fs,
-               (unsigned long long)prev);
-        prev = fs;
-      }
-    }
-#endif
     jobDone_ = true;
     job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
                               job_.i420, job_.width, job_.height,
@@ -81,25 +51,6 @@ bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
                                     int width, int height,
                                     void* outBgra) {
   if (!alive() || i420 == nullptr || outBgra == nullptr) return false;
-  // E107 A/B probe (revert with investigation 8): skip recording on
-  // the FIRST N frames (FL_G5_SKIPRECORD=N, counter-executed) to
-  // split a first-use lazy-init miss from cumulative state pollution.
-  {
-    static unsigned skip = [] {
-      char b[8] = {0};
-      return (GetEnvironmentVariableA("FL_G5_SKIPRECORD", b, sizeof b) != 0)
-                 ? static_cast<unsigned>(strtoul(b, nullptr, 10))
-                 : 0u;
-    }();
-    static unsigned done = 0;
-    if (done < skip) {
-      ++done;
-      std::memset(outBgra, 0,
-                  static_cast<size_t>(width) * height * 4);
-      FL_LOG("[g5-skip] frame %u counter-executed", done);
-      return true;
-    }
-  }
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_.plan = plan;
@@ -166,20 +117,6 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   // The draw.
   VkClearValue clear{};
   clear.color = {{0.f, 0.f, 0.f, 1.f}};
-  // [g5-clear] E115 discriminator: a magenta clear splits "the draw
-  // covers zero pixels" (readback turns magenta) from "the upload or
-  // readback path is dead" (stays black). FL_G5_CLEARPROBE=1;
-  // revert with investigation 8's instrument batch.
-  {
-    static int s_clearOn = -1;
-    if (s_clearOn < 0) {
-      char b[4] = {};
-      s_clearOn = (GetEnvironmentVariableA("FL_G5_CLEARPROBE", b, 4) > 0)
-                      ? 1
-                      : 0;
-    }
-    if (s_clearOn) clear.color = {{1.f, 0.f, 1.f, 1.f}};
-  }
   VkRenderPassBeginInfo rp{
       VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = pass_;
@@ -237,40 +174,6 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   rt_.vkQueueWaitIdle(queue_);
   std::memcpy(outBgra, readMap_,
               static_cast<size_t>(width) * height * 4);
-  // [g5-pixel] E113 acceptance probe: sample the readback for
-  // non-black content (FL_G5_PIXELCHK=1; revert with investigation
-  // 8's instrument batch).
-  {
-    static int s_chkOn = -1;
-    if (s_chkOn < 0) {
-      char b[4] = {};
-      s_chkOn = (GetEnvironmentVariableA("FL_G5_PIXELCHK", b, 4) > 0)
-                    ? 1
-                    : 0;
-    }
-    static unsigned s_n = 0;
-    if (s_chkOn && (++s_n % 30) == 1) {
-      unsigned nonzero = 0, total = 0, ynz = 0, ytot = 0;
-      const uint8_t* px = static_cast<const uint8_t*>(outBgra);
-      for (int y = 0; y < height; y += 16) {
-        for (int x = 0; x < width; x += 16) {
-          const uint8_t* p = px + (static_cast<size_t>(y) * width + x) * 4;
-          if (p[0] | p[1] | p[2]) ++nonzero;
-          ++total;
-        }
-      }
-      if (i420 != nullptr) {
-        for (int yy = 0; yy < height; yy += 16)
-          for (int xx = 0; xx < width; xx += 16)
-            if (i420[static_cast<size_t>(yy) * width + xx] > 16) ++ynz;
-        ytot = ((height + 15) / 16) * ((width + 15) / 16);
-      }
-      std::fprintf(stderr,
-                   "[g5-pixel] n=%u out-nz=%u/%u y-nz=%u/%u "
-                   "first=%02x%02x%02x\n",
-                   s_n, nonzero, total, ynz, ytot, px[2], px[1], px[0]);
-    }
-  }
   return true;
 }
 

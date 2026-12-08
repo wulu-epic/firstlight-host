@@ -38,9 +38,15 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
             c.w.EmitOp(c.tV4, kOpImageFetch, ops, 2);
         const uint32_t comps = op == 3 ? 4 : (op == 1 ? 2 : 0);
         if (comps == 0) return false;
+        // E129: the results land at the VDATA register + comp (the
+        // MUBUF/MTBUF dst = vdata; the parser exposes it as src[1]).
+        // The old emitter used inst.dst[0].code (unset = 0): the XYZW
+        // fetch overwrote v0 (the fetch index!) and v4 never saw a
+        // write - the Position's w = 0 = a degenerate point, the
+        // zero-coverage black render.
         for (uint32_t comp = 0; comp < comps; ++comp) {
             const uint32_t ex[2] = {res, comp};
-            c.VStore(inst.dst[0].code + comp,
+            c.VStore(inst.src[1].code + comp,
                      c.w.EmitOp(c.tF32, kOpCompositeExtract, ex, 2));
         }
         return true;
@@ -92,6 +98,9 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
                 built[comp] = c.SrcF32(inst, comp, &ok);
                 if (!ok) return false;
             }
+            // Orbis maps positive clip Y toward the top. The host's
+            // positive-height Vulkan viewport maps it toward the bottom.
+            built[1] = c.w.EmitOp(c.tF32, kOpFNegate, &built[1], 1);
             const uint32_t vecOps[4] = {built[0], built[1], built[2],
                                         built[3]};
             const uint32_t vec =

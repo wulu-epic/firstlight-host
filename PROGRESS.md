@@ -2,47 +2,20 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 (session 41 close -
-  INVESTIGATION 8 RESOLVED (E112-E113): the stronger-model handoff
-  found the bug in OUR code - EnsureObjects destroyed the
-  fb's only attachment image view immediately after
-  vkCreateFramebuffer (spec: attachments stay valid while used;
-  the live crash's return site = vkCmdBeginRenderPass, pinned by
-  the sType=0x2b disassembly match); the fix = colorView_ as a
-  member destroyed after fb_; the live test PASSED (the old
-  nvoglv64+0xebdbde fault GONE, [g5-exec] draws every frame, a
-  150s watchdog-free run still ticking at timeout with 765
-  draws). The user SEES the splash on screen - presented by the
-  host-bridge compositor (ADR-022 path); it blacks out when the
-  movie ends. THE NEW GATE = investigation 9: the engine's own
-  draws render BLACK with bright I420 input (E114: out-nz
-  0/8160 vs y-nz 8160/8160), and E115's validation run NAMED the
-  three defects: (1) every texel fetch dead (the shader's
-  OpTypeImage Dim=Buffer texel-buffer fetch vs our 2D image-view
-  binding, x1137 draws); (2) the VERTEX stage fetches through the
-  same Set 0/Binding 0 but the stageFlags = FRAGMENT-only; (3)
-  the FS declares a Location-1 input the VS never exports. The
-  magenta-clear discriminator stayed black because loadOp =
-  DONT_CARE never paints (understood). The fix list: bind the
-  texel-buffer descriptor properly (VkBufferView,
-  VERTEX|FRAGMENT stageFlags; texBufBinding=2 is already the
-  translator-side contract at vulkan_draw_pipe.cpp:47 +
-  canary:355 - the renderer must honor it; the VS and PS fetch
-  through DIFFERENT V# buffers in the game and our translator
-  collapsed them onto one binding - the descriptor-model design
-  question), export the missing VS output, revisit the CPU
-  I420->BGRA pre-conversion (the PS itself does
-  interp->fetch->gamma->pack f16->EXP per the G4 walkthrough -
-  the shader is the converter; feeding pre-converted BGRA is
-  wrong for the real pair). Also ledgered: the bootdiag must
-  label benign pass-through exceptions (0x40010006 etc.) and
-  never fault while annotating (its own std::string annotation
-  faulted while reporting, flboot+0xfd39, masking an original
-  context); the fios2 CompletionStartWorker vector<Pending>
-  growth fault (AG run, real, previously unreachable) = an open
-  item. Tests 470 clang / 469 msvc. An E84 standalone finding:
-  the MSVC fl_tests process exits 3 AFTER its full pass
-  (pre-existing, reproduced on a pristine tree) - followup.
+- **Last updated:** 2026-12-08 - **Phase 3, G5 splash verified.**
+  With `--no-splash`, the engine renders the decoded movie through its
+  own translated Vulkan draws. Window capture shows the upright, fully
+  fitted publisher title and legal text. E127-E136 pin the PM4 register,
+  shader interface, vertex fetch, and packed color export fixes. Clang-cl
+  and MSVC CTest finish cleanly (480 / 479 unit tests).
+- **Next gate: G6, the first post-splash screen.** Capture the first
+  submissions after movie decode stops and identify the intended first
+  screen, the current render target, and which draw or state is missing.
+  The G5 renderer still uses the first executable movie plan and host
+  I420-to-BGRA staging. Track color parity and general render-target
+  routing as separate follow-ups.
+- Still open: bootdiag first-chance exception labeling and self-fault
+  (E113), plus the fios2 completion queue growth fault from the AG run.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -125,8 +98,8 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
 | 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ? Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
 | 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ? Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
 | 11 | Orbis HLE: libkernel, FS/PFS, saves | ? Done (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
-| 12 | GNM -> Vulkan renderer | ? Phase 3 (goal ladder) | shadPS4-derived (GPL), see ADR-001; G1 (PM4 stream decoded/recorded, draws named) + G2 (Vulkan backend alive; the engine splash presents through Vulkan) DONE (L145/L146, ADR-021); next G3 = the decoded surfaces as sampled images |
-| 13 | GCN -> SPIR-V shader translation | ? Phase 3 | Per-game shader set first |
+| 12 | GNM -> Vulkan renderer | ? Phase 3 (goal ladder) | G5 splash verified in Vulkan with the host bridge disabled. G6 is post-splash graphics. |
+| 13 | GCN -> SPIR-V shader translation | ? Phase 3 | Movie pair translates and renders. Wider shader support starts in G6. |
 | 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | ? Phase 4 | |
 | 15 | Engine correctness (Sucker Punch quirks) | ? Phase 5 | The real work - Second Son engine only "boots" in shadPS4 |
 | 16 | Ship polish (launcher, FSR/DLSS, settings) | ? Phase 6 | |
@@ -178,16 +151,9 @@ fields - kDirectMapBase 0x80000000; the tp_shim TEB swap = the
 HLE-TLS contract; the boot-time .bsf preload), and the measured
 AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 
-**Next: Phase 3's goal ladder (docs/plans/2026-12-06-first-light-
-phase3-rendered-content.md) - G0/G1/G2 are DONE (L144/L145/L146),
-G3's tiling chapter is DONE (L147), and G4 is DONE (L151-L157: the
-movie shaders translate to SPIR-V, are driver-accepted, and are
-cached per (shader hash, layout)). The next active goal = G5 (THE
-GATE: the engine's own splash renders through its own draws);
-G5's first item = the SGPR/user-data binding (the PS's s0
-threshold + s44 cndmask reads are still OpUndef), fed from G1's
-state records.** The M2 history below stands as the record of the host-side
-bridge that predates the engine-native chain:
+**Phase 3's active goal is G6.** G5's engine-drawn splash is visible
+in the Vulkan window with the host splash bridge disabled (E133-E137).
+The M2 history below records the earlier host-side bridge.
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
 (user-confirmed).** The boot plays the game's own splash
@@ -456,34 +422,101 @@ the vkCreateShaderModule crash.** RESOLVED (L156).
     own MRT->flip blit is our stand-in; a known-difference to record).
 ## Open investigation (skill ?3/?5) - STANDING BLOCK
 
-**G5 (THE GATE, opened 2026-12-06): the engine's own splash renders
-through its own draws.** OBJECTIVE: draws execute for real - pipelines
-from G4, bindings from G1's state records, images from G3, flips
-present the bound render target.
-- CONFIRMED FACTS (ledger): the draws are HLE EXPORT calls
-  (GnmDrawIndexAuto, vertex counts 4/3); the shader pair is stable
-  (vs @6da9d200 / ps @6da92000, both SPIR-V translated + driver-
-  accepted + cached); the display path = the FLIP of two registered
-  1920x1080 BGRA buffers whose base reaches the GPU via SH reg 0x2F18
-  (256B-page form); the decoder surfaces = linear I420 at 0xd1000000
-  family; SET_SH_REG bursts x42,706/frame carry the user data into
-  the register file (GnmRegWrite).
-- OPEN QUESTIONS (the slice-1 measurement): (Q1) which SH registers
-  carry WHICH user-data values at the draw moment (the SGPR binding
-  contract the PS's s0/s44 reads consume); (Q2) the texture descriptor
-  the PS's IMAGE_SAMPLE consumes (address/format of the YUV frame);
-  (Q3) the render-target context regs (which CB_COLORx base the quad
-  writes); (Q4) the draw args' meaning (a3..a6).
-- NEXT ACTION: slice 1 - the bounded [g5-ud] measurement dump (SET_SH_REG
-  burst shapes + the SH window at draw time + descriptor dereferences),
-  one live run, ledger rows before any implementation.
-- HYPOTHESES: H1 - the user data rides SET_SH_REG bursts at the GNM
-  stage bases (VS 0x2a0-family / PS 0x2c0-family), one burst per draw
-  group; H2 - s0 in the PS is a descriptor POINTER or an index into a
-  descriptor table, not a scalar threshold (a cndmask threshold in
-  user data would be unusual for a video quad); H3 - the render
-  target = the 0xEC-family display buffer the flip already presents,
-  bound via SET_CONTEXT_REG CB_COLOR0-family regs.
+**INVESTIGATION 9 (session 42, opened 2026-12-08; supersedes the G5
+slice-1 block here - its slice-1 questions closed in L163-L165):
+the engine's own draws render BLACK with bright I420 input.**
+OBJECTIVE: make the engine's own draws produce visible, correct
+pixels (the E114/E115 defect list below).
+- CONFIRMED FACTS: the draws execute every frame (E113: the lifetime
+  fix landed; a 150s run ticks with 765 draws); the I420 input is
+  fully bright at draw time (E114: y-nz 8160/8160) and the readback
+  output is 0/8160 non-black at EVERY sample across 211+ renders;
+  the Khronos validation run (E115, g5_liveAN.log) pinpoints WHERE
+  the content dies: the VS module declares its texel-buffer fetch
+  variable `in_texbuf` (OpTypeImage Dim=Buffer) at Set 0/Binding 0 -
+  the SAME slot the PS's 2D `in_image` declares - while the layout
+  binds binding 0 = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE with
+  stageFlags = FRAGMENT-only. Every texel fetch in the VS reads
+  nothing; the pipeline pipeline-create errors are
+  VUID-vkCmdDraw-viewType-07752 (viewType mismatch, x1137 = one per
+  draw), VUID-VkGraphicsPipelineCreateInfo-layout-07988 (VS stage
+  flags), VUID-RuntimeSpirv-OpEntryPoint-08743 (FS declares Input
+  Location 1 the VS never exports).
+- ROOT-CAUSE ANALYSIS (code + the logged [g4-prog] ISA, session 42):
+  the translator's DEFAULT interfaces are what actually emit:
+  TranslateCached hardcodes `GcnSpirvIntr{}` / `VsSpirvIntr{}`
+  (shader_cache.cpp), so (a) the VS's texBuf lands at Set 0/
+  Binding 0 NOT the renderer's texBufBinding=2 contract (the
+  vsIface objects at vulkan_draw_pipe.cpp:47 and canary:355 are
+  dead code), and (b) the PS declares inputAttrCount=2 (Locations
+  0+1) while the movie PS's actual ISA (g5_liveAN.log [g4-prog] PS
+  d008..d012) uses ONLY VINTRP attr 0 (P1/P2 pairs, chans 0/1).
+  Both defects are OUR translation layer, not the environment.
+
+### Hypotheses (skill ?3)
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H1 | the binding-interface mismatch alone explains the black frames: the VS's fetch variable is dead (wrong binding/type/stage) so the pipeline draws (possibly) degenerate/garbage positions and the FS output is black | E115's three VUIDs; out-nz 0 while y-nz 8160 | the VS could still emit correct positions from undefined fetches (garbage V4s rasterize somewhere, often visible noise not pure black) | FIX the iface plumbing (texBuf -> set0/b2, PS inputs -> used attrs only), rerun FL_G5_PIXELCHK live | out-nz > 0 | half session |
+| H2 | besides H1, the color Feed is wrong for the real pair: the PS's own ISA after IMAGE_SAMPLE is a gamma-curve chain (CMP_GE/MUL/LOG/EXP/MADAK/CNDMASK per channel + CVT_PKRTZ_F16_F32 pack) - the shader itself converts colors (sRGB-encode shape); the CPU I420->BGRA pre-conversion sat in front of it | the logged PS ISA (66-dword movie PS); the known-difference note (the engine's T# is a 420_PACK view, not BGRA) | the gamma shape may instead decode the 420-packed sample result; needs constant decode | decode the movie PS's literal constants from the dumped dwords; then check the rendered pixels against the host-bridge comicited splash visually after H1 | pixels appear but mis-colored/darker = H2, calibrate the feed | 1 session |
+| H3 | additional descriptor-model defects remain after H1's three (the fixed layout's push-constant mapping to s0/s44 reads binds user data that the shader reads through SGPRs we map elsewhere) | the PS reads s0 as a scalar threshold (E-G5.2) - our push block maps s0..s7 onto slots 0..7 - consistent so far | - | after H1, if validation names MORE VUIDs, extend this table | - | low |
+
+### Evidence ledger (skill ?5)
+| # | Finding | Classification | Evidence | Status |
+|---|---|---|---|---|
+| E114 | engine's own draws render black; the I420 input is bright | FACT | [g5-pixel] out-nz 0/8160 vs y-nz 8160/8160, 211+ renders (g5_liveAK/AL) | confirmed |
+| E115 | validation names 3 defect classes: 07752 viewType x1137 / 07988 VS stage flags x3 / 08743 FS Location-1 unexported | FACT | g5_liveAN.log lines 1607/1665/1672+ | confirmed |
+| E116 | the emitted VS module declares `in_texbuf` at Set 0/Binding 0 (NOT the renderer's b2 contract) - the vsIface at vulkan_draw_pipe.cpp:47 is dead code; TranslateCached hardcodes default ifaces | FACT | g5_liveAN.log line 1607 (names in_texbuf at Set 0/Binding 0) + shader_cache.cpp read | confirmed |
+| E117 | the movie PS's actual VINTRP stream uses ONLY attr 0 (both P1/P2 pairs); inputAttrCount=2 declares an unused Location 1 | FACT | g5_liveAN.log [g4-prog] PS d008-d012 (c8080000/c8090001/c80c0100/c80d0101) | confirmed |
+| E118 | fix shape: plumb the interface through TranslateProgram -> TranslateCached (iface in the cache key), derive the PS's input attr set from the stream; renderer's b2/b0 layout + descriptor writes stay | SUPPORTED | the emit-side names+layout match the pipelayout bindings after the change | pending its live run |
+| E119 | the iface fix LANDED and cleans the validation pass: with the new modules the FL_G5_VALIDATE=1 run reports ZERO VUID lines (old: 07752 x1137 + 07988 x3 + 08743 x3); the PS module dropped 962->949 words (one fewer input declaration), the VS kept 584 words (the binding literal changed value, not count) | FACT | g5_liveBA.log (killswitch: validation run, 2 renders sampled) | confirmed |
+| E120 | the interface fix does NOT flip the pixels alone: out-nz stays 0/8160 at every sampled render while y-nz cycles 58..8160 (the movie content moves; e.g. n=211 y-nz 8160/8160 fully bright in, 0/8160 out) | FACT | g5_liveBB.log (no validation, 13 samples x30 renders) | confirmed - more defects remain; H1's "alone" clause dead |
+| E121 | the VS's emitted descriptors say the V# = ISA s[0..3] (= ud slots 0..3) and the record index = vertex_index + 4 (a 4-dword prefix skip); the two MTBUF fetches are XYZW(dfmt=12)+XY(dfmt=4) into v1..v4 / v5..v6, and EXP POS0 = the fetched v1..v4 DIRECTLY (clip-space positions, no VS transform math) | FACT | project decoder on the [g4-prog] VS @16da9d200 words (g5_liveBB.log d000..d023) | confirmed |
+| E122 | the MOVIE VS's V# (ud0..3) is ZERO at every draw AND no SET_SH burst writes rel 0x40..0x47 in ANY walked stream: the whole-SH register image at draw #0-#3 shows writes ONLY at rel {0..7, 12..23} (48+96 writes in those regions), ZERO at rel 32-63 and 64+; also ZERO type-0 register-write packets walked; no unknown type-3 opcode candidates (the walked packet families are all known) | FACT | g5_liveBF.log [g5-udhunt] sh-writes lines (E121 probe, temporary) + g5_liveBD (type0=0) + g5_liveBC (0x69-type dedup had no hits in 0x30..0x60) | confirmed |
+| E123 | E-G5.2's "VS slots written once" claim was built on the emit stubs' STALE a5/a6 registers (VS-EMIT a5=11718b8 a6=1 etc. - not caller-set args; the session-19 stale-regs class) and possibly on the executor's own (collapsed) PS window reading | SUPPORTED | opengnm's Driver Reference: NO user-data-carrying Set*Shader API exists; the [g5-ud] VS-EMIT lines match the stale-register signature | reclassified |
+| E124 | the PS ud window itself is now SUSPECT: per-frame writes exist at rel 12..23 (sh13 cycles 0x00400040 -> 0x04380780; pointer-shaped dwords at rel 18/19/20/21 = 0xEB2000/0xEBB000 pairs; masks 0x478FF/0x8FFF) with an 8-dword burst at base 16 - under the AMD VI map (abs = rel+0x2C00, UD_PS_0 = 0x2C0C) rel 12..19 = ud0..ud7, matching E-G5.2's own s0=0.0f reading; under the project's current law (ud at rel 0) the executor feeds slots rel 0..7 as PS s0..s7 into the push-constant block | FACT+work | g5_liveBE/BF burst dumps | OPEN - the ud windows need a clean re-pin from the raw bursts |
+
+| E127 | ROOT CAUSE (map): the project's PM4 opcode map has 0x69/0x76 SWAPPED - ground truth (shadPS4 AmdGpu::PM4ItOpcode + AMD PM4): IT_SET_CONTEXT_REG = 0x69 (rel+0xA000), IT_SET_SH_REG = 0x76 (rel+0x2C00). So the "VG ud window rel 0x40..0x47 never written" verdicts (E122) measured the CONTEXT family; the real per-draw write = op-0x76 base 0x4C = VS ud (V#) - the draw-pre raw dump caught rec[23] op=76 base=0x4C = {c8e9a190, 00100000, 9, 20077fac} RIGHT before the draw. PS ud = SH rel 0x0C..0x13 (T# = 0x01799E77 family, live since frame 1). Also corrected names: 0x37 WRITE_DATA, 0x40 COPY_DATA, 0x47 EVENT_WRITE_EOP, 0x48 EVENT_WRITE_EOS, 0x49 RELEASE_MEM, 0x50 DMA_DATA, 0x58 ACQUIRE_MEM (E-G5.1/E-G5.2 "0x40 WRITE_DATA" claims = COPY_DATA observations; the fence bursts = 0x47) | FACT | shadPS4 pm4_opcodes.h @master + the movie CB walk rec[17]/rec[23] (E124 full-walk dump) + the draw-pre hexdump | confirmed - VERDICT: map fixed (draw_executor/pm4_decode/stream_record + tests); real V# law = gfx8 buffer descriptor (dword0 = FULL byte address, dword1 stride<<16|hi, dword2 = num_records), not the 'pages<<8/bytes' reading |
+| E128 | V# FIXED and parsed live: EnsureVbuf uploads the REAL strip (no KNOWN-DIFF line); vstrip dump = 9 records: rec0..3 = the quad corners (±1,±1,0,w=1), rec4..7 = UV pairs, rec8 = 1.0 constant - the VS fetch law (XYZW at record i BEFORE the v_sad bump, XY at record i+4 after) matches EXACTLY the real ISA order (d005 XYZW, d007 V_SAD_U32 v0=v0+4, d009 XY) | FACT | g5_liveBM.log [g5-vstrip] + the g4-prog VS @16da9d200 isa line order (g5_liveAN L1052) | confirmed - the E121 'index = vertex_index+4' claim applies to the SECOND fetch only |
+| E129 | ROOT CAUSE (coverage + color): TWO translator defects, both proven in SPIR-V + fixed: (1) EXP sources decoded as ScalarGpr by the generic classifier (codes 0..103) - EXP src fields = 8-bit VGPR indices (forced vector): the movie VS POS0 emitted ud-slot pushes as gl_Position (degenerate point) AND the live PS MRT0 emitted ud pushes as the COLOR (T# dwords as floats ≈ 0 = black) - one decode bug killed BOTH stages; (2) MTBUF results stored at dst[0].code (unset=0) instead of the vdata register (+comp): the XYZW fetch clobbered v0 (the fetch index) and v4 never got a write (w=0). After both fixes: gl_Position = the fetched corner records ✓, and the live run shows FULL COVERAGE with content - out-nz 8160/8160 everywhere sampled, NOT the magenta clear probe (FL_G5_CLEARPROBE + loadOp now CLEAR = the E115 discriminator FINALLY armed), frame image bright ON THE GPU (frame-nz 510/510 = the staging exactly; the upload path verified end-to-end) | FACT | spirv-dis on the FL_DUMP_SPIRV/FL_G5_DUMPDIR modules (exp cmd / the ud chains in the pre-fix VS/PS bodies) + g5_liveBO (magenta = zero coverage BEFORE) vs g5_liveBV (content = coverage AFTER) | confirmed - INVESTIGATION 9's readback gate ACHIEVED (the first content pixels drawn by the engine's own path) |
+
+| E130 | ROOT CAUSE (remaining black): the emitted PS module DISCARDS the sample - two translator gaps, both read off psfull.dis + the REAL movie-PS dwords (@16da92000, g5_liveAJ): (1) MIMG dmask extracted as (hex>>16)&0xF = 0 -> ALL FOUR component stores skipped -> OpImageSampleImplicitLod result never written -> the sRGB gamma chain (12.92 / log2 / 0.41667 / exp2 / fma(1.055, x, -0.055)) reads pre-sample gunk = ~0 = BLACK; ground truth (gem5 Gcn3ISA InFmt_MIMG + CLRX + the AMD GCN3 manual Table 8.11 layout): DMASK = bits [11:8] (0xf0800701 -> dmask 0x7 = R|G|B), not [19:16]; (2) scalar moves are no-ops in EmitPsOne (the whole SOP1/SOPK stream skipped), so the cmp_ge threshold s0 (set by s_mov_b32 s0, 0x3b4d2e1c = 0.004789) is read as the ud-slot-0 push constant = the T# pointer dword as a float = garbage vcc - the select then takes the wrong branch for every channel. The decoded chain (dec6 on the REAL dwords): VINTRP v2=(attr0.ch0), v3=(attr0.ch1) -> MIMG v0..v3 = sample(v2,v3) [v2 vaddr, vdata v0, srsrc s0 (T#=ud0..3) ssamp s2] -> per ch x in {v0,v1,v2}: cmp_ge vcc, s0, x; v4 = 12.92*x; v=exp2(0.41667*log2(x)); v = fma(v3??, v, -0.055) hmm - K = -0.055, src0 = the 1.055 constant carrier; v = cndmask(v, v4) -> d042/d053 v_cvt_pkrtz packs -> EXP MRT0. NOTE: the earlier dec2 scratch list was STALE (had word1 0x00000100 vs the real 0x00400002) and poisoned the hand-derivation; dec6 on the live dump is authoritative | FACT | psfull.dis (spv3): %94=OpImageSampleImplicitLod has ZERO consumers + no component stores; gem5 InFmt_MIMG layout (DMASK:4 after pad_0_7); g5_liveAJ PS d000..d065 rows | Fixed and exercised before E131; E132-E133 isolate and fix the remaining packed export defect. |
+
+### G5 continuation - near-black output after E130
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+|---|---|---|---|---|---|
+| Compressed MRT export treats packed halves as whole floats | Saved run uses EXP 0xF8001C0F; bit 10 is set; PS emits one float per register | None at the SPIR-V output | Synthetic export regression then bridge-disabled boot with matching input and readback samples | Bright input produces bright color and animated flip | Low |
+| The first executable plan is sometimes a later composite | Saved run logs count 4 and 3 with different source addresses and the same pair | First draw uses the movie source | Correlate same-frame samples and per-draw source with flip | Wrong source or topology predicts the failing flips | Medium |
+| The texture feed needs a different transfer function | PS has a gamma chain and the host stages CPU-converted BGRA | Current readback is already near-black before visual comparison | Compare a representative non-black movie frame after export correction | Recognizable image with color difference | Medium |
+
+| Evidence | Classification | Observation | Status |
+|---|---|---|---|
+| E131 | FACT | g5_liveCA/CB logs after the E130 edits: stage n=31 is bright, but sampled output is 000200; flip checksums still change. | Confirmed from saved logs |
+| E132 | FACT | GCN3 Table 11.1 and saved EXP d057=0xF8001C0F identify a compressed MRT0 export. The PS emitter ignores COMPR and treats packed half pairs as float32 outputs. | Verify color change live |
+| E133 | FACT | G5 packing regression fails before the change and passes after. The bridge-disabled run changes sample n=1 from 000200 to 00c000 and presents moving flip buffers. Sample n=31 readback is a recognizable splash image. spirv-val accepts the translated PS. | Near-black output resolved |
+| E134 | FACT | In the measured movie strip, clip Y=+1 maps to UV V=0 (row zero), and clip Y=-1 maps to V=1. The current positive-height Vulkan viewport rasterizes +1 at the bottom; the readback title is vertically inverted. | Test a Vulkan Position Y correction |
+| E135 | FACT | With Position Y corrected, bridge-disabled Vulkan window capture shows the upright Sony Computer Entertainment title. The window clips it at the right edge: PresentBgra copies only the top left from 1920x1080 into the ~1080x607 swapchain. | Fit full frame in destination extent |
+| E136 | FACT | clang reports all 478 assertions passing, then exits 0xC0000409. The crash dump unwinds through terminate from a joinable thread destructor in the CRT exit table; the submit tests initialize the function-static VulkanDrawRenderer. | Verify destructor shutdown with CTest |
+| E137 | FACT | Bridge-disabled Vulkan run remained responsive at 177 seconds, with 232 submit-and-flips and evolving checksums through flip 224. Window capture shows the full, centered publisher title and legal text. CTest passes on clang-cl and MSVC after stopping and joining the draw worker. | G5 accepted |
+
+### E128 probe discriminators (revert-at-close batch)
+- [g5-clear] + loadOp=CLEAR (vulkan_draw_init): the clear actually paints now - out=ff00ff everywhere = ZERO COVERAGE (g5_liveBO), out=content everywhere = the draw covers (g5_liveBV). The E115-era magenta run was worthless (DONT_CARE ignores the clear value).
+- [g5-stage]: the CPU I420->BGRA staging = bright and coherent (6d6d6f gray at n=31 = the PS logo background; the n=1 green frame = the movie's own content) - the conversion + stride (1920) plausible.
+- [g5-frame]: a GPU readback of the sampled frame image = bit-identical to the staging - the upload lands (the validation-layer flags the probe's own barriers - 01212/00186 on the probe copies only; the probe still returned correct data - the DRIVER executed them).
+- [g5-vstrip]: the REAL V# strip raw dump (36 dwords at ud_VS_0 base) - the layout source for E15's V# law.
+
+### Post-E120 hypotheses (H3 branch extend)
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H-A | the draw covers ZERO pixels: the VS's fetched vertex data (the synthetic strip stands in for the game's V#, ud0=0/ud2=0) does not rasterize over the target; everything else dead downstream of nothing | the KNOWN-DIFF log every run; out stays EXACTLY the clear target color | - | fix the loadOp discriminator first (E115 noted DONT_CARE never paints; run once with CLEAR) -> if the readback shows the CLEAR color, coverage/remoteness is the question; then instrument the VS's computed Position | a decisive split of coverage-vs-shader-output | low - RESOLVED BY E128/E129: coverage was zero for the TWO translator reasons above; the strip/V# fix alone was insufficient (E127+E128 landed first - still 0/8160 until E129) |
+| H-B | the VS fetch works but the game's VS math (decode) needs the real V# layout - the synthetic strip's {pos.xy, uv} guess mismatches the MTBUF format/word layout the movie VS actually consumes | the strip was a stand-in guess; the real V# base never reached DrawPlan (ud0=0) | - | decode the movie VS's MTBUF operand stream + EXP sources from the [g4-prog] dump; match the strip's word layout to it | strip re-shaped to the decoded layout | medium - RESOLVED BY E129 (the strip = never the problem once the V# and the two decode bugs landed) |
+
+### Investigation 9 close
+
+The packed export fix restored output color. Corrected Position Y and
+aspect fit were verified in the Vulkan window with `--no-splash`.
+The temporary user-data, vertex-strip, clear-color, and readback probes
+were removed. The next capture is the first post-splash frame (G6).
 
 **INVESTIGATION 7 (session 38, opened after the L161 -13 resolution):
 THE CANARY CHILD'S SEGFAULT INSIDE vkCreateGraphicsPipelines.** With
@@ -1404,44 +1437,11 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
-1. Phase 3 (rendered content) per the goal ladder in
-   docs/plans/2026-12-06-first-light-phase3-rendered-content.md.
-   G0 (the splash VISIBILITY audit) is DONE (2026-12-06, L144): the
-   verdict is NOT VISIBLE - the flip buffers are frozen zeros while the
-   engine decodes real 1080p frames and submits 665 real-shader frame
-   pipelines; the pixel writes are GPU commands the instant-GPU
-   executes as counter-bumps only.
-   G1 is DONE (2026-12-06, L145): the PM4 command stream is decoded
-   and recorded behind ICommandSink (src/gpu: the walker with the
-   measured alignment law payload=count+1, the recorder, the live
-   novelty-triggered stream recorder with the IB follow); the draws
-   are NAMED (sceGnmDrawIndexAuto export calls, vertex counts 4/3);
-   the consumed-NOP preserves the count field.
-   G2 is DONE (2026-12-06, L146): the Vulkan backend is ALIVE behind
-   the ADR-017 seam - runtime-loaded (three-tier function
-   resolution), device/swapchain/staging/present on the RTX 4060, the
-   host-driven clear color and THE ENGINE'S OWN SPLASH presenting
-   through Vulkan (screenshot-verified), GDI fallback intact
-   (--present-gdi). Two measured laws are now contracts: the
-   device-lost copy-clip law (VkBufferImageCopy does NOT clip) and
-   the swapchain-scoped semaphore law.
-   G3's tiling chapter is DONE (2026-12-06, L147): the display path =
-   the FLIP of two registered 1920x1080 BGRA buffers (tile-mode
-   attribute); the decoder surfaces = linear I420; the display base
-   rides SH reg 0x2F18 in page form; the in-VEH thread dumps are
-   disabled (stochastic-fatal). The L144 AuInfo fix (size at +0x10,
-   not the +0 tag) is already in with a RED->GREEN test.
-   G4 is DONE (2026-12-06, L151-L157, slices 1-8): the OrbShdr tail
-   law + the operand-level GCN decoder + the field-forcing fixes +
-   the PS/VS SPIR-V translators + grammar-driven validation + the
-   REAL NVIDIA driver accepting both modules (vkCreateShaderModule =
-   VK_SUCCESS) + the (shader hash, layout)-keyed cache + the pinned
-   21-opcode surface test. NEXT = G5 (THE GATE: the engine's own
-   splash renders through its own draws), first item the
-   SGPR/user-data binding (the PS's s0 threshold + s44 cndmask reads
-   are OpUndef until the user-data values flow from G1's state
-   records), then the pipeline assembly + the render-target bindings
-   from G3.
+1. **G6, post-splash graphics.** Keep the splash bridge disabled and
+   capture the first command buffers after the final movie decode. Pin
+   the expected first visible screen, resolve its shader and render-target
+   bindings, and identify the first unsupported state or draw from that
+   trace. Use the Phase 3 plan to scope the resulting fix.
 2. Track 2: **DONE (2026-12-06, L139-L142 + the L144 AuInfo
    correction)** - the engine's own movie
    chain runs end-to-end on real data: the movie request -> the
@@ -2548,6 +2548,12 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+- **2026-12-08 (G5 verified):** added packed half-float MRT color
+  export, Vulkan Position Y correction, swapchain aspect fit, and
+  renderer worker shutdown. Confirmed a full, upright publisher title
+  on the Vulkan window with the host bridge disabled. Removed the
+  temporary G5 probes. Next milestone is the first post-splash screen.
 
 - **2026-12-05 (Investigation 9, Track 2 continuation - L115-L125: the movie pipeline ALIVE for the first time - real bytes read, zero crashes, one new stall):** Continuation of Investigation 8 (L106-L114, same day). (L115) The +0xf0 watch-list hunt closed as a DEAD END: the watch array (0xfade10/0xfade90) = EMPTY at runtime (g144 WATCHLIST cnt=0) - the whole flag/registration subsystem = dormant; the FSM (FUN_00201a10) needs NO driver thread: FUN_00201bf0/00201c50 (gn116) = SYNCHRONOUS EXECUTORS (the caller runs FUN_00201a10(node,1) inline; 0x8082000b = already-running). (L116) FUN_002ff5c0 (gn111) = the ANNEX-B NAL SCANNER (00 00 01 start codes, NAL types 1-9) = the .bsf parser feeding the 2->3 sub-queue: reads -> NAL scan -> sub-queue (req+0x80, 200x0x30 slots, cursor +0x25b0) -> ring-submit (req+0x2668) -> decode kick (FUN_002f6020). (L117) The node chain (g149 NODEWALK): the movie work's queue node 0x120dbb910 chains to ONE node 0x120dbba00; both f0=0/fsm80=0 = the FSM never STARTED (nobody called the executors). (L118) THE SIZE WALL BROKEN: the read phase (FUN_00218960) = ONE-SHOT and reads the size at entry, so the L110 late stitch was too late; the fix = SIZE-STITCH-EARLY in op_delivery (write 22,638,636 into *(*(fileId+0x20))+0x30 = the registry node's size field right after the L92-L93 registry insert, BEFORE calling FUN_002f4e40). g152: engineSize=22638636, w88 (the window) = d8 (the total) = the FULL file. (L119) THE CRASH ROOT-CAUSED + FIXED (TDD): the movie workers died at their HOST STACK LIMIT (g152: access=read 0x939FE00000, rax 0x2b8 below) because ThreadCreate ignored cfg->stackSize (std::thread = the 1MB host default). HostThread::Start switched to _beginthreadex with the requested size (native HANDLE replaces std::thread; Join/Detach/dtor updated). TDD test libkernel_pthread_stack_size_honored: the worker reads its own TIB stack base/limit (gs:[0x08]/gs:[0x10]) and asserts the reserve >= 2MB (red under std::thread). g163: even a game-requested 16MB thread overflowed -> L123 = FLOOR every guest thread at 64MB reserved (g164: ZERO crashes for 4+ minutes). (L122) THE CONTENT CHAIN BUILT: the create-path memcpy decoded byte-truth (0x49c3cd-0x49c3ed: src = *(*(node+0x38)+0x20)+0x38 + node+0x78); op_delivery now allocates through the game's own heap (MsMemalignExport = a new exported wrapper around sceLibcMspaceMemalign that falls back to the engine's most-recent mspace, tracked in g_engineMspace), loads the REAL splash_america.bsf (22,638,636 bytes) from dump/extracted/base/art/movies/cutscene/ into it (BSF-LOAD loaded=1), fabricates the mapping object (+0x38 = the data base, +0x40 = the size) and the record object (+0x20 = the mapping), and wires node+0x38. (L125) THE READS DELIVERED REAL BYTES: e0 climbed 0 -> 1,310,720 -> 2,621,440 (1.25MB chunks), the engine learned the stream target from the .bsf's own header (wf8 = 0x7a1200 = 8,000,000 on the work's completion predicate +0xf8), the chunk list materialized (w18=0x120fbbb40), loader=4, splash=3, movCnt=1, reqState=2, reqErr=0. **THE REMAINING STALL: the read phase froze at e0=2,621,440 of the 8,000,000 target - the chunk-node FSM's +0xf0&2 gate never opens (the chunk nodes sit at st=0 flg=0), and the engine's frame/tick loop went SILENT (the log froze: no output for 90s+ with the process alive - a new wait-deadlock, crash-free).** NEXT SESSION'S EXACT PLAN: (1) get a watchdog/thread dump of the HUNG g164-style run to find where the frame thread parked (suspects: our sync layer again - the L107/L109 pop-mutex pattern may repeat on the chunk nodes' queue; or the fios2 completion pump); (2) decode the CHUNK node's +0xf0 flag writer (who approves a chunk after its read - probably an executor caller in the read-completion chain, the L115 executors called from the read-finished callback); (3) check whether the archive-op tick hook (the probe's frame callback) stops because the splash FSM stopped ticking it - resume the ticks or find the new driver. Suite 403 clang. ALL work committed through fda5b18; the probe scaffolding (PMX/sync-trace/NODEWALK/GOODNODE/SIZE-STITCH/memtrace) = still in the tree intentionally.
  Continuation (same day, L126-L130, commits 70bc34b/25dca7c/87910b8): (L126) a tp-heal crash-filter gap FIXED - the E69 emulation fallback was gated on the heal's writeback verifying; g165 showed the write itself failing to stick (fs_readback=0), the emulation was skipped, and the boot crashed on a guest TLS loop. Emulation touches no machine state = valid for both failure shapes; the gate dropped, live-verified in g166 (zero crashes, 1475+ healthy heals). (L127) the hang decoded via the periodic watchdog (45s samples): the main thread parks in the E70 fence-wait spin (0x61bbd2, from guest 0x481c61 <- 0x4b3266) on GPU-queue obj 0x7faa3a0 whose counter table (0x16d558000) = ALL ZERO - the GPU never kicked that queue; H7.9 (the engine healthily idle) DISPROVEN. (L128) THE PRIMARY FOUND: the NAL scanner (FUN_002ff5c0) runs FOREVER - thread 15148 resident across 34 samples in its start-code scan loop, the cursor advancing past the buffer's true end reading zeros, r8 (the size arg) = 0x3941fff800 = 245GB garbage. The scanner body (gn119) = clean/bounded; the sole caller (gn120) = FUN_002ffc70 (the NAL-slicing driver; the sub-queue cursors +0x25b0/+0x25b4, the scan buffer +0x25a0, the remaining count +0x25a8 decremented per NAL). No plain store to +0x25a8 exists (only add @0x2ffb73 / sub @0x2ffd76). (L129) the scan call's arg setup raw-decoded: the size = [req+0x25a8] directly (call @0x2ffd3f: mov rdx,[rbx+0x25a8]); the probe's request (deref of registry+0x90) = NOT the worker's request. (L130) DECISIVE: g170's full-register NALSCAN shows rsi (the scan buffer) = OUR fabricated rec + 0xC0 (0x12b0ed280 vs the rec at 0x12b0ed1c0) and r8 = per-boot pool garbage - the engine's read-delivery reads a buffer pointer from a field the L122 fabrication left uninitialized, so the scanner = handed our rec's raw bytes as the stream. NEXT (exact): decode the delivery fn's buffer-source chain (store @0x2ffecf: mov rsi,[rbx+8]; mov [rbx+0x25a0],rsi - identify the fn + what its +8 points at), determine which rec/mapping field should hold the scan buffer (likely the mapping's data = our +0x38 = 0x129b56000), populate it in the L122 fabrication, and re-run - the scanner should scan REAL .bsf bytes, the sub-queue should fill, and FUN_002f6020 (the decode kick) should fire = ADR-020's full retirement. Suite 403 clang, all work committed through 87910b8; the NALSCAN/REQWALK watchdog probes = new in thread_dump.cpp/scene_probe.cpp, still in the tree intentionally.

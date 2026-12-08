@@ -271,3 +271,69 @@ TEST(translate_cached_env_dump_writes_module_on_first_translate) {
     }
 }
 
+
+// INVESTIGATION 9 (E116): the caller's translation interface must reach
+// the emitted module. TranslateCached used to hardcode the DEFAULT
+// interfaces, so the renderer's texBufBinding=2 contract
+// (vulkan_draw_pipe.cpp / vulkan_draw_canary.cpp) never landed: the VS
+// texel-buffer variable was decorated Binding 0 - the PS image's own
+// slot (the Khronos validation layer named VUID-07752 x1137 +
+// VUID-07988 on every live draw).
+
+namespace {
+// The distinct Binding(33)-decorate literals in a module.
+std::vector<uint32_t> BindingLiterals(const std::vector<uint32_t>& m) {
+    std::vector<uint32_t> out;
+    size_t i = 5;
+    while (i < m.size()) {
+        const uint32_t wc = m[i] >> 16;
+        if ((m[i] & 0xFFFFu) == 71u && m[i + 2] == 33u) {
+            out.push_back(m[i + 3]);
+        }
+        i += wc;
+    }
+    return out;
+}
+
+bool Contains(const std::vector<uint32_t>& v, uint32_t x) {
+    for (uint32_t y : v) {
+        if (y == x) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST(translate_cached_honors_caller_iface) {
+    fl::shaders::GcnInst isa[16];
+    const uint32_t n = DecodeAll(kVsCode, sizeof kVsCode / 4, isa);
+    fl::shaders::ShaderCache cache;
+    // The renderer's contract: the VS texel buffer rides binding 2.
+    fl::shaders::VsSpirvIntr iface{};
+    iface.texBufBinding = 2;
+    std::vector<uint32_t> b2, def;
+    CHECK(fl::shaders::TranslateCached(isa, n, false, &b2, &cache, &iface));
+    CHECK(fl::shaders::TranslateCached(isa, n, false, &def, &cache));
+    CHECK(!b2.empty() && !def.empty());
+    const std::vector<uint32_t> b2B = BindingLiterals(b2);
+    const std::vector<uint32_t> defB = BindingLiterals(def);
+    CHECK(Contains(b2B, 2u) && !Contains(b2B, 0u));
+    CHECK(Contains(defB, 0u) && !Contains(defB, 2u));
+    // The two interface shapes are DIFFERENT cache entries (an iface
+    // change is a layout change; a stale hit would silently re-emit a
+    // wrong-binding module).
+    CHECK(b2 != def);
+    CHECK_EQ(static_cast<uint64_t>(0), cache.Hits());
+}
+
+TEST(translate_cached_iface_key_does_not_collide) {
+    fl::shaders::GcnInst isa[16];
+    const uint32_t n = DecodeAll(kVsCode, sizeof kVsCode / 4, isa);
+    fl::shaders::ShaderCache cache;
+    fl::shaders::VsSpirvIntr iface{};
+    iface.texBufBinding = 2;
+    std::vector<uint32_t> a, b;
+    CHECK(fl::shaders::TranslateCached(isa, n, false, &a, &cache, &iface));
+    CHECK(fl::shaders::TranslateCached(isa, n, false, &b, &cache, &iface));
+    CHECK_EQ(static_cast<uint64_t>(1), cache.Hits());
+    CHECK(a == b);
+}

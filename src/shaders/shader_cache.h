@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "shaders/gcn_inst.h"
+#include "shaders/gcn_spirv.h"
 
 namespace fl::shaders {
 
@@ -58,8 +59,16 @@ class ShaderCache {
 // the supported subset; a failed translate is not cached. The
 // |cache| parameter injects a caller-owned cache for tests; the
 // null default uses the process-wide instance.
+// The caller's translation interface (the descriptor binding the VS
+// texel buffer and the PS image/sampler declare) reaches the emitted
+// module: a null pointer means the stage's default interface. An
+// interface change IS part of the cache key - the bindings decorate
+// the module, so two interface shapes of one program must never
+// share an entry (investigation 9, E116).
 bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
                      std::vector<uint32_t>* out,
-                     ShaderCache* cache = nullptr);
+                     ShaderCache* cache = nullptr,
+                     const VsSpirvIntr* vsIface = nullptr,
+                     const GcnSpirvIntr* psIface = nullptr);
 
 }  // namespace fl::shaders

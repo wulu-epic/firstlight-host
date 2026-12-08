@@ -22,10 +22,10 @@ table and **[docs/roadmap.md](docs/roadmap.md)** for the phase map.
 | Orbis system libraries (HLE) | ✅ Phase 2 done (STEADY FRAME LOOP ~34 fps + SPLASH VIDEO via fl::media; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
-| GNM -> Vulkan renderer | 🚧 G4 DONE (L151-L157): the movie shaders decode to the instruction level, translate to SPIR-V, and are ACCEPTED by the real NVIDIA driver (vkCreateShaderModule); the SPIR-V is cached per (shader hash, layout). G3 tiling chapter done (L147): display path = the FLIP of registered 1920x1080 BGRA buffers. G2 done: Vulkan backend ALIVE behind the ADR-017 seam (RTX 4060, L146); G1 (PM4 decode + draws named, L145) also done. Next = the SGPR/user-data bindings + G5 (the engine's own splash through its own draws) |
-| Video / splash | ✅ Milestone 2 host bridge (fl::media) + Track 2 DONE: the engine's OWN movie chain decodes real H.264 end-to-end (L139-L144) and the decoded frames now DISPLAY through the G2 Vulkan backend (L146); visibility via the engine's OWN draws = Phase 3 (G5) |
+| GNM -> Vulkan renderer | Phase 3 in progress. G5 splash renders through the engine draw path. G6 covers the first post-splash screen. |
+| Video / splash | The engine decodes H.264 and presents it through Vulkan. Verified with the host bridge disabled. |
 | GCN -> SPIR-V shaders | ✅ G4 DONE (L151-L157): operand-level GCN decoder + PS/VS translators + grammar-validated emission + driver-accepted modules + a (shader hash, layout) cache |
-| Engine's own draws -> Vulkan | 🚧 G5 LIVE (L158-L162): real DRAW_INDEX_AUTO packets -> the frame executor -> the movie-pair pipeline assembly -> the flip, gated behind a pipeline-compile canary child (ADR-023). Investigation 8 RESOLVED (E112-E113): the live boot's driver fault = OUR destroyed framebuffer attachment view (a one-line lifetime bug; the driver's sentinel-slot decode was its recycled bytes); post-fix the game runs indefinitely with the engine's own draws executing every frame. Remaining (investigation 9, E114-E115): the engine's own draws render BLACK with bright I420 input; the validation run named the three defects (texel-buffer fetch bound as a 2D image view; the VS fetch mis-flagged FRAGMENT-only; a missing VS output for the FS's Location-1 input) - the texel-buffer descriptor model is the next action |
+| Engine's own draws -> Vulkan | G5 verified. The translated movie shaders output an upright splash that fits the Vulkan window. The initial pipeline compile remains gated by the canary child (ADR-023). |
 | Audio / input / engine / polish | 📋 Planned |
 
 ## Building

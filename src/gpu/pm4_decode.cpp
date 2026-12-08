@@ -24,25 +24,27 @@ struct NameEntry {
 };
 // The live-validated set (libgnm_queue's measured contracts) plus the
 // census families whose payload SHAPE matched the conventional GFX PM4
-// table (0x2A one-dword index type, 0x79 {reg, val}). Names marked
-// (census) await an aligned dump confirmation; everything else was
-// decoded from live packets.
+// table (0x2A one-dword index type, 0x79 {reg, val}). Names come from
+// the AMD PM4 opcode table (shadPS4 AmdGpu::PM4ItOpcode) - E127 fixed
+// the 0x69/0x76 swap and the 0x40/0x47/0x48/0x49/0x50/0x58 names.
 constexpr NameEntry kNames[] = {
-    {0x10, "CONTEXT_CONTROL"},   // count-0 shape = the platform NOP pad
-    {0x20, "unk-0x20"},          // the pred CB-tail packet (g203)
-    {0x2A, "INDEX_TYPE"},        // (census: 1 payload dword)
-    {0x2D, "DRAW_INDEX_AUTO"},   // E-G5.3: {index_count, initiator=2}
-    {0x3C, "WAIT_REG_MEM"},      // validated live
-    {0x3F, "INDIRECT_BUFFER"},   // (census: {lo, hi, size})
-    {0x40, "DATA_BLOB"},         // (census: big payload, boot CBs)
-    {0x47, "EVENT_WRITE"},       // validated live
-    {0x48, "REG_RMW"},           // validated live (repo: REG-WRITE)
-    {0x49, "FENCE"},             // validated live (PS4 wrapper 0x4902)
-    {0x50, "EVENT_WRITE_EOP"},   // validated live
-    {0x58, "RELEASE_MEM"},       // validated live
-    {0x69, "SET_SH_REG"},        // validated live
-    {0x76, "SET_CONTEXT_REG"},   // validated live
-    {0x79, "SET_UCONFIG_REG"},   // (census: {reg, val})
+    {0x10, "NOP"},              // count-0 shape = the platform NOP pad
+    {0x20, "unk-0x20"},         // the pred CB-tail packet (g203)
+    {0x2A, "INDEX_TYPE"},       // (census: 1 payload dword)
+    {0x2D, "DRAW_INDEX_AUTO"},  // E-G5.3: {index_count, initiator=2}
+    {0x37, "WRITE_DATA"},
+    {0x3C, "WAIT_REG_MEM"},     // validated live
+    {0x3F, "INDIRECT_BUFFER"},  // (census: {lo, hi, size})
+    {0x40, "COPY_DATA"},
+    {0x46, "EVENT_WRITE"},
+    {0x47, "EVENT_WRITE_EOP"},  // validated live (the fence burst)
+    {0x48, "EVENT_WRITE_EOS"},
+    {0x49, "RELEASE_MEM"},      // validated live (PS4 wrapper 0x4902)
+    {0x50, "DMA_DATA"},
+    {0x58, "ACQUIRE_MEM"},
+    {0x69, "SET_CONTEXT_REG"},  // E127: rel+0xA000, the CB0-family
+    {0x76, "SET_SH_REG"},       // E127: rel+0x2C00, the user-data family
+    {0x79, "SET_UCONFIG_REG"},  // (census: {reg, val})
 };
 
 bool Type3(uint32_t h) { return (h >> 30) == 3; }

@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "shaders/gcn_spirv.h"
+
 namespace fl::hle {
 
 // G4 (goal ladder): dump the shader binary at a decoded program
@@ -14,9 +16,14 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
 
 // G5: translate the program at a live guest address (the same decode
 // the dump performs, without the logging). Returns false outside the
-// movie subset.
+// movie subset. The caller's translation interface (the descriptor
+// bindings the module declares) reaches the module - a null pointer
+// keeps the stage's default interface (E116: the renderer's VkBuffer
+// contract also lives here, not only in the translator's tests).
 bool TranslateProgram(uint64_t addr, bool isPs,
-                      std::vector<uint32_t>* out);
+                      std::vector<uint32_t>* out,
+                      const fl::shaders::VsSpirvIntr* vsIface = nullptr,
+                      const fl::shaders::GcnSpirvIntr* psIface = nullptr);
 
 // GnmVsStageRegisters (the register-state blob the game hands to
 // sceGnmSetVsShader / UpdateVsShader). 7 dwords, little-endian.

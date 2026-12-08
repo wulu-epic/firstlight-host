@@ -23,8 +23,8 @@ uint32_t Type3Header(uint32_t count, uint32_t opcode, uint32_t tail) {
 }  // namespace
 
 TEST(pm4_decode_reg_bursts_align_on_count_plus_one) {
-    // The g203 shape: NOP pad pairs, then SET_CONTEXT_REG (0x76) and
-    // SET_SH_REG (0x69) bursts. payload = count+1 must keep the walk on
+    // The g203 shape: NOP pad pairs, then SET_CONTEXT_REG (0x69) and
+    // SET_SH_REG (0x76) bursts. payload = count+1 must keep the walk on
     // every header.
     std::vector<uint32_t> cb;
     auto nop = [&]() {
@@ -33,10 +33,10 @@ TEST(pm4_decode_reg_bursts_align_on_count_plus_one) {
     };
     nop();
     nop();
-    cb.push_back(Type3Header(1, 0x76, 0));  // SET_CONTEXT_REG, 2 payload
+    cb.push_back(Type3Header(1, 0x69, 0));  // SET_CONTEXT_REG, 2 payload
     cb.push_back(0x0007);
     cb.push_back(0x01ff);
-    cb.push_back(Type3Header(1, 0x69, 0));  // SET_SH_REG, 2 payload
+    cb.push_back(Type3Header(1, 0x76, 0));  // SET_SH_REG, 2 payload
     cb.push_back(0x0205);
     cb.push_back(0x0242);
 
@@ -45,21 +45,24 @@ TEST(pm4_decode_reg_bursts_align_on_count_plus_one) {
     CHECK_EQ(rec.records().size(), static_cast<size_t>(4));
     // The walks stayed on headers: every record decodes as its opcode.
     CHECK_EQ(rec.records()[0].opcode, 0x10u);
-    CHECK_EQ(rec.records()[2].opcode, 0x76u);
+    CHECK_EQ(rec.records()[2].opcode, 0x69u);
     CHECK_EQ(rec.records()[2].payload.size(), static_cast<size_t>(2));
     CHECK_EQ(rec.records()[2].payload[0], 0x0007u);
-    CHECK_EQ(rec.records()[3].opcode, 0x69u);
+    CHECK_EQ(rec.records()[3].opcode, 0x76u);
     CHECK_EQ(rec.records()[3].payload[1], 0x0242u);
 }
 
 TEST(pm4_decode_names_the_validated_families) {
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x47)), "EVENT_WRITE");
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x50)), "EVENT_WRITE_EOP");
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x58)), "RELEASE_MEM");
+    // E127: the names follow the AMD PM4 opcode table (shadPS4
+    // AmdGpu::PM4ItOpcode); 0x69 = SET_CONTEXT_REG, 0x76 = SET_SH_REG.
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x47)), "EVENT_WRITE_EOP");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x50)), "DMA_DATA");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x58)), "ACQUIRE_MEM");
     CHECK_EQ(std::string_view(Pm4OpcodeName(0x3C)), "WAIT_REG_MEM");
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x49)), "FENCE");
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x69)), "SET_SH_REG");
-    CHECK_EQ(std::string_view(Pm4OpcodeName(0x76)), "SET_CONTEXT_REG");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x49)), "RELEASE_MEM");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x37)), "WRITE_DATA");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x69)), "SET_CONTEXT_REG");
+    CHECK_EQ(std::string_view(Pm4OpcodeName(0x76)), "SET_SH_REG");
     CHECK_EQ(std::string_view(Pm4OpcodeName(0x3F)), "INDIRECT_BUFFER");
     CHECK_EQ(std::string_view(Pm4OpcodeName(0x99)), "unk-0x99");
 }
