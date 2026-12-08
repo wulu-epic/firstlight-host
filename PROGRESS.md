@@ -881,6 +881,26 @@ E100 fits this); a disable A/B is structurally impossible (the
 non-PIE loader requires exact addresses), leaving either
 state-mapping-shape experiments or the static hunt of the
 slot-initializing call; (2) much higher per-process device work.
+E109 - the harness pushed to live shape + the granule-field
+replay A/B: (1) the FULL trace of the live machine
+(FL_DM_TRACE=1 -> the temp g5_dm_trace.txt) shows 86956 reserved
+granules spanning 0x10000..0x1c3620000 (7.2GB) with only 9 commit
+clusters (3.7GB) - the live process hosts a DENSE NOACCESS
+reservation field across the low VA space. (2) canharness rec
+grew to N repeated frames on ONE reset command buffer with TWO
+alternated render passes (different loadOp, FL_PROBE_FRAMES) -
+green 8/8. (3) the "gran" mode replays the live granule field
+(84872 reserves, 5.3GB won; 2084 lost to the harness's own low
+VA uses) BEFORE any Vulkan work, then runs the rec cycle - STILL
+GREEN. The plain reservation SHAPE alone does not light it: the
+driver tolerates 5GB of noaccess granules in the harness. What
+is STILL live-only is the CONTENT and exact commit geometry
+(which of the granules are COMMITTED vs left NOACCESS - the trace
+those commits came with is replayable too) plus true guest
+workloads. Next: replay COMMITS as well (the C lines) in the gran
+mode so the committed-vs-reserved geometry matches byte-for-byte;
+if still green, the remaining space is the real guest content
+(the game's own allocations' page patterns) or work-scale.
 ### Hypotheses
 H-LIVE-1 (DISPROVEN E93/E95): the injected graphics-hook detours
 create/submit entry points and its wrapper contributes to the

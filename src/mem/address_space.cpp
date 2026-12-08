@@ -48,6 +48,25 @@ static bool DmProbeOn() {
     }
     return state == 1;
 }
+static void DmTrace(const char* op, uint64_t vaddr, uint64_t size) {
+    // E109 trace (revert with investigation 8): when FL_DM_TRACE=1,
+    // append every machine op to a temp file for harness replay.
+    static FILE* tf = nullptr;
+    if (tf == nullptr) {
+        char b[8] = {0};
+        if (GetEnvironmentVariableA("FL_DM_TRACE", b, sizeof b) == 0 ||
+            b[0] != '1') {
+            tf = reinterpret_cast<FILE*>(1);
+            return;
+        }
+        tf = std::fopen("C:\\Users\\cente\\AppData\\Local\\Temp\\"
+                        "g5_dm_trace.txt", "w");
+    }
+    if (tf == nullptr || tf == reinterpret_cast<FILE*>(1)) return;
+    std::fprintf(tf, "%s %llx %llx\n", op, (unsigned long long)vaddr,
+                 (unsigned long long)size);
+}
+
 static void DmProbe(const char* op, uint64_t vaddr, uint64_t size,
                     const char* detail) {
     if (!DmProbeOn()) return;
@@ -85,6 +104,7 @@ bool ReserveGranule(uint64_t g, std::string* err) {
         }
         return false;
     }
+    DmTrace("R", g, kGranule);
     DmProbe("granule-reserve", g, kGranule, "");
     g_reservedGranules.insert(g);
     return true;
@@ -132,6 +152,7 @@ uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err)
             return nullptr;
         }
     }
+    DmTrace("C", vaddr, size);
     DmProbe("commit", vaddr, size,
             prot == Prot::ReadWriteExecute ? "rwx" : "rw");
     return reinterpret_cast<uint8_t*>(vaddr);
