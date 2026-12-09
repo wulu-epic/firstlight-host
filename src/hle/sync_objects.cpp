@@ -44,7 +44,11 @@ int32_t Sema::Count() const { return count_; }
 
 uint32_t EventFlag::Wait(uint64_t pattern, uint32_t mode, uint64_t* result,
                          const uint32_t* timeoutUs) {
-    if (result == nullptr) return kErrorEinval;
+    // G7-53: result == nullptr is LEGAL on Orbis (the engine's AkEvent
+    // path waits with (ef, 1, 0x12, NULL, NULL) - Tier B decode at
+    // FUN_008dfcf0 0x8dfdbf..0x8dfdc9). The old EINVAL early-return
+    // broke every AkEvent wait; the late completions then wrote their
+    // status into RECYCLED stack slots (the whole G7 death family).
     const bool andMode = (mode & kWaitAnd) != 0;
     const bool orMode = (mode & kWaitOr) != 0;
     if (andMode == orMode) return kErrorEinval;  // exactly one of AND/OR
@@ -60,7 +64,7 @@ uint32_t EventFlag::Wait(uint64_t pattern, uint32_t mode, uint64_t* result,
     } else if ((mode & kClearPat) != 0) {
         pattern_ &= ~pattern;
     }
-    *result = matched;
+    if (result != nullptr) *result = matched;
     return 0;
 }
 
