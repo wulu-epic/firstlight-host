@@ -253,7 +253,41 @@ int32_t FL_SYSV_ABI LcFprintf(VA_PARAMS) {
         // Session 29, E50: the engine reached fprintf with a stream that
         // is not a host FILE*; fputs(stream) crashed inside the DEBUG
         // CRT's file-lock path. Reject honestly with the guest caller.
+        // G7-52 (revert with investigation 9): the rejected write is the
+        // engine's OWN error report - the format string and first args
+        // name what failed. Read them through ReadProcessMemory (never
+        // faults) and bound the dump.
         Reject("fprintf", "file", f, Caller());
+        {
+            static std::atomic<uint32_t> n{0};
+            if (n.fetch_add(1) < 8) {
+                auto safeStr = [](uint64_t p) {
+                    if (p == 0) return std::string("(null)");
+                    char b[96] = {};
+                    SIZE_T got = 0;
+                    if (!ReadProcessMemory(GetCurrentProcess(),
+                                           reinterpret_cast<const void*>(p),
+                                           b, sizeof b - 1, &got) ||
+                        got == 0)
+                        return std::string("(unreadable)");
+                    b[got] = 0;
+                    for (size_t i = 0; i < got; ++i) {
+                        if (b[i] == 0) break;
+                        if ((unsigned char)b[i] < 0x20 || (unsigned char)b[i] > 0x7e)
+                            b[i] = '?';
+                    }
+                    return std::string(b);
+                };
+                // SysV: file in rdi, fmt in rsi, integer args in rdx,rcx,r8,r9.
+                std::fprintf(stderr,
+                             "fl: fprintf-reject fmt=\"%s\" args=%llx %llx %llx "
+                             "%llx\n",
+                             safeStr(rsi).c_str(),
+                             (unsigned long long)rdx, (unsigned long long)rcx,
+                             (unsigned long long)r8, (unsigned long long)r9);
+                std::fflush(stderr);
+            }
+        }
         return -1;
     }
     char buf[4096];
