@@ -83,3 +83,24 @@ TEST(address_space_rejects_unmappable_low_addresses) {
     CHECK(!as.Commit(0x0, 0x1000, fl::mem::Prot::ReadWrite));
     CHECK(!as.Commit(0x4000, 0x1000, fl::mem::Prot::ReadWrite));
 }
+
+TEST(address_space_destruction_keeps_other_instances_pages) {
+    // G7-48: the granule set is process-global (Windows cannot reserve
+    // overlapping granules), so destroying ONE instance must never
+    // release granules another instance has committed into - the boot
+    // harness destroys a probe AddressSpace after a full BringUpSelf
+    // (CRT init ran inside it) and then re-brings-up into a second
+    // instance; a release there zeroed live guest state under live
+    // pointers (the torn-pointer/freed-page death family).
+    fl::mem::AddressSpace first;
+    CHECK(first.Commit(0x200000, 0x1000, fl::mem::Prot::ReadWriteExecute));
+    auto* p = first.Translate(0x200000);
+    *reinterpret_cast<uint32_t*>(p) = 0x5A5A5A5Au;
+    {
+        fl::mem::AddressSpace probe;  // destroyed at scope end
+        CHECK(probe.Commit(0x400000, 0x1000, fl::mem::Prot::ReadWrite));
+    }
+    // The first instance's committed page must survive the probe's
+    // destruction, byte for byte.
+    CHECK_EQ(*reinterpret_cast<uint32_t*>(p), 0x5A5A5A5Au);
+}

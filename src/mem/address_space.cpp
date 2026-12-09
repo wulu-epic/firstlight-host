@@ -2,10 +2,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <set>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <intrin.h>
 #include <windows.h>
 #else
 #include <sys/mman.h>
@@ -86,6 +88,22 @@ static void DmProbe(const char* op, uint64_t vaddr, uint64_t size,
 // Windows model: reserve whole 64KB granules once, commit exact pages
 // inside them (page-granular mappings at exact guest vaddrs, including
 // adjacent mappings inside one granule).
+
+// G7-48 probe (revert with investigation 9): MEM_PRIVATE pages only
+// become MEM_FREE through VirtualFree(MEM_RELEASE), and every call site
+// lives in this file - the freed-exec-page crash class (G7-43..45) needs
+// the freer's identity. Log every MEM_RELEASE with one return address,
+// bounded to 64 events.
+void LogFree(const void* p, uint64_t g) {
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) >= 64) return;
+    void* ra = _ReturnAddress();
+    std::fprintf(stderr,
+                 "[mem] FREE granule=0x%llx ptr=%p ra=%p\n",
+                 (unsigned long long)g, p, ra);
+    std::fflush(stderr);
+}
+
 std::set<uint64_t> g_reservedGranules;
 
 bool ReserveGranule(uint64_t g, std::string* err) {
@@ -93,7 +111,7 @@ bool ReserveGranule(uint64_t g, std::string* err) {
     void* p = VirtualAlloc(reinterpret_cast<void*>(g), kGranule, MEM_RESERVE, PAGE_NOACCESS);
     if (p == nullptr || reinterpret_cast<uint64_t>(p) != g) {
         const DWORD e = GetLastError();
-        if (p != nullptr) VirtualFree(p, 0, MEM_RELEASE);
+        if (p != nullptr) { LogFree(p, g); VirtualFree(p, 0, MEM_RELEASE); }
         if (err != nullptr) {
             char buf[96];
             std::snprintf(buf, sizeof buf,
@@ -112,6 +130,7 @@ bool ReserveGranule(uint64_t g, std::string* err) {
 
 void ReleaseGranules() {
     for (uint64_t g : g_reservedGranules) {
+        LogFree(reinterpret_cast<void*>(g), g);
         VirtualFree(reinterpret_cast<void*>(g), 0, MEM_RELEASE);
     }
     g_reservedGranules.clear();
@@ -139,7 +158,7 @@ uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err)
                                MEM_COMMIT, flProtect);
         if (p == nullptr || reinterpret_cast<uint64_t>(p) != lo) {
             const DWORD e = GetLastError();
-            if (p != nullptr) VirtualFree(p, 0, MEM_RELEASE);
+            if (p != nullptr) { LogFree(p, g); VirtualFree(p, 0, MEM_RELEASE); }
             if (err != nullptr) {
                 char buf[96];
                 std::snprintf(buf, sizeof buf,
@@ -152,6 +171,14 @@ uint8_t* AllocHostAt(uint64_t vaddr, uint64_t size, Prot prot, std::string* err)
             return nullptr;
         }
     }
+    // G7-48: a commit must hand the caller ZEROED pages. Granules are
+    // process-lifetime now (the destructor never releases them), so a
+    // re-commit over a previously-committed granule would otherwise
+    // surface stale bytes - the boot harness re-brings-up into a second
+    // AddressSpace after the probe's, and the fresh boot must not read
+    // the probe run's leftovers.
+    std::memset(reinterpret_cast<void*>(vaddr), 0,
+                static_cast<size_t>(size));
     DmTrace("C", vaddr, size);
     DmProbe("commit", vaddr, size,
             prot == Prot::ReadWriteExecute ? "rwx" : "rw");
@@ -187,7 +214,15 @@ AddressSpace::~AddressSpace() {
         FreeHost(m.host, m.size);
     }
 #ifdef _WIN32
-    ReleaseGranules();
+    // G7-48 fix: granule reservations are process-lifetime (the granule
+    // set is global - Windows cannot reserve overlapping granules), so a
+    // destructor must never release them: the boot harness destroys a
+    // probe AddressSpace after a full BringUpSelf (the CRT init ran
+    // inside it) and then re-brings-up into a second instance. Releasing
+    // here freed the other instance's committed pages - zeroed live
+    // guest state under live pointers (the torn-pointer / freed-page
+    // death family, G7-41..45). The OS reclaims the reservations at
+    // process exit.
 #endif
 }
 
