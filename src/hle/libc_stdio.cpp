@@ -12,6 +12,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <intrin.h>
+
+#include "hle/diag_hooks.h"
 #include <windows.h>
 #endif
 
@@ -70,6 +72,36 @@ bool ReadableCString(const char* p) {
 
 void Reject(const char* fn, const char* what, const void* observed, const void* caller) {
     FL_LOG("fl: FILE-guard %s REJECT %s=%p caller=%p", fn, what, observed, caller);
+    // G7-50 (revert with investigation 9): the death window's precursor
+    // - dump all threads so the corrupting writer's other activity is
+    // visible at the same instant. Bounded to the first 3 rejects.
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 3 && g_threadDumpFn != nullptr) g_threadDumpFn();
+    // G7-50 (revert with investigation 9): the rejecting thread's own
+    // stack - DumpThreadsNow cannot suspend the caller, yet the EH-trap
+    // chain (ret pointing into heap blocks) lives exactly here. Read
+    // 24 qwords at the caller's rsp (ReadProcessMemory never faults).
+    static std::atomic<uint32_t> m{0};
+    if (m.fetch_add(1) < 3) {
+        const void* retAddrSlot = _AddressOfReturnAddress();
+        const uintptr_t rsp = reinterpret_cast<uintptr_t>(retAddrSlot);
+        std::fprintf(stderr, "fl: FILE-guard reject rsp=%llx slots:",
+                     static_cast<unsigned long long>(rsp));
+        for (int i = 0; i < 24; ++i) {
+            uint64_t q = 0;
+            SIZE_T got = 0;
+            if (ReadProcessMemory(GetCurrentProcess(),
+                                  reinterpret_cast<const void*>(rsp + i * 8),
+                                  &q, sizeof q, &got) && got == sizeof q) {
+                std::fprintf(stderr, " %016llx",
+                             static_cast<unsigned long long>(q));
+            } else {
+                std::fprintf(stderr, " ??");
+            }
+        }
+        std::fprintf(stderr, "\n");
+        std::fflush(stderr);
+    }
 }
 
 bool Issued(void* f) {
