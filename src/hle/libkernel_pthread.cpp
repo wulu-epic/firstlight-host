@@ -13,6 +13,52 @@
 #include "loader/tls_template.h"
 #include "nids/nid_derive.h"
 
+#include <map>
+#include <mutex>
+
+namespace {
+
+// G7-44 probe (revert with investigation 9): the registry conds
+// (0x1F70D70/0x1F70D88) were live early (COND-WAIT live=1) and read
+// handle=0 later - the guest then spin-bcasts billions of times on the
+// dead cond (the # counter wrapped 2^32). Catch the live->dead
+// transition and dump the guest object: the handle occupies the first
+// 8 bytes, so the dump splits a memset (all zero), a targeted handle
+// store (first 8 zero, tail intact), and corruption (garbage). Reads
+// go through ReadProcessMemory (never faults, L110 rule).
+void CondDeathWatch(uintptr_t g, uint64_t h) {
+    static std::mutex m;
+    static std::map<uintptr_t, int> state;  // 0 unknown, 1 was-live
+    if (g != 0x1F70D70 && g != 0x1F70D88) return;
+    std::lock_guard<std::mutex> lk(m);
+    int& s = state[g];
+    if (h != 0) {
+        s = 1;
+        return;
+    }
+    if (s != 1) return;
+    s = 0;
+    std::fprintf(stderr,
+                 "fl: [sync-trace] COND-DIED guest=%zx tid=%lu obj:", g,
+                 static_cast<unsigned long>(GetCurrentThreadId()));
+    for (int i = 0; i < 64; i += 8) {
+        uint64_t q = 0;
+        SIZE_T got = 0;
+        if (ReadProcessMemory(GetCurrentProcess(),
+                              reinterpret_cast<const void*>(g + i), &q,
+                              sizeof q, &got) && got == sizeof q) {
+            std::fprintf(stderr, " +%x=%016llx", i,
+                         static_cast<unsigned long long>(q));
+        } else {
+            std::fprintf(stderr, " +%x=??", i);
+        }
+    }
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
+}
+
+}  // namespace
+
 namespace fl::hle {
 namespace {
 
@@ -254,6 +300,7 @@ uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
     // The caller still owns the mutex. Archive delivery can acquire
     // another guest mutex, so leave pumping to the frame and sleep hooks.
     const uint64_t h = LoadHandle(cond);
+    CondDeathWatch(reinterpret_cast<uintptr_t>(cond), h);
     auto* c = reinterpret_cast<HostCond*>(h);
     HostMutex* m = ResolveMutex(mutex, 0);
     // L107: trace the movie-pipeline condvar family - who waits on which
@@ -296,6 +343,7 @@ uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
 
 uint32_t FL_SYSV_ABI CondBroadcast(void* cond) {
     const uint64_t h = LoadHandle(cond);
+    CondDeathWatch(reinterpret_cast<uintptr_t>(cond), h);
     auto* c = reinterpret_cast<HostCond*>(h);
     // L107: see COND-WAIT above - same trace, signal side.
     {
