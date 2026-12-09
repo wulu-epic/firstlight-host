@@ -5,7 +5,6 @@
 #include "base/sysv.h"
 #include "base/log.h"
 #include "hle/guest_sync.h"
-#include "hle/fios2_completion.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -252,11 +251,8 @@ uint32_t FL_SYSV_ABI CondDestroy(void* cond) {
 }
 
 uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
-    // G6-20: last-chance delivery before an unbounded guest block - a
-    // completion the frame-gated trigger missed can still land here so
-    // the bcast this wait needs exists. Completions deliberately not
-    // pumped from the tick (session-28 contract); the hook is guarded.
-    GuestPumpTick();
+    // The caller still owns the mutex. Archive delivery can acquire
+    // another guest mutex, so leave pumping to the frame and sleep hooks.
     const uint64_t h = LoadHandle(cond);
     auto* c = reinterpret_cast<HostCond*>(h);
     HostMutex* m = ResolveMutex(mutex, 0);

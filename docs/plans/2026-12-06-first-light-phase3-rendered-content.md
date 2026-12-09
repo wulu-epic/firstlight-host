@@ -143,9 +143,9 @@ continuing (n=352+ in the 600s run).
 Past the logo cards the guest enters the world-load path and starts
 passing GARBAGE event-flag handles again (evolving values from the
 same SET shim RA: heap ptr -> .rdata family -> 0x80000003 -> 0x837C;
-9 REJECTED in the 180s smoke run), then crashed at guest 0x305d39
-executing unmapped memory (access=read 0x26DA; cross-heap
-bgfx-family calls in the rsp window). The guard converts what was a
+9 REJECTED in the 180s smoke run), then crashed at host 0x305d39
+on an invalid read at 0x26da. The guest instruction at 0x2f5d39 reads
+the movie request's field at +0x26d8. The guard converts what was a
 host crash into guest-visible errors, which exposed the guest-side
 defect: the ef-handle SOURCE is corrupt (a list/descriptor walk),
 or a control block the guest builds from delivered completions is
@@ -162,8 +162,8 @@ receive) with a bounded probe.
 Status after session 42's G7 rounds (g7_a..g7_m): the crash diag is
 now fault-free itself (IsFsPrefixedCode + code@rip read via
 ReadProcessMemory, TDD) and reported the real faults: (1) guest
-0x305d39 - the guest CALLS real eboot code (file bytes match) and
-faults on execute; (2) guest thread stack corruption - an ios_base
+0x2f5d39 - the guest reads from an invalid movie request pointer;
+(2) guest thread stack corruption - an ios_base
 callback list head smashed with torn pointers (call through NULL
 from ostringstream teardown inside the watch-gated mutex trace);
 (3) a corrupted rip 0x7ffcffffffff (torn pointer, low half
@@ -189,6 +189,11 @@ indirect draw packet emission is covered by synthetic tests. The next
 rendering work is to consume those draws with their own shader state,
 index and argument buffers, and render targets. The Vulkan executor
 currently supports the movie path.
+
+One post-decoder stall was a lock cycle between the movie registry
+guard and the worker queue mutex. File delivery no longer runs from
+`scePthreadCondWait`, where the caller still owns its mutex. The
+frame and sleep hooks continue to drive delivery.
 
 ## Standing constraints (unchanged from the repo rules)
 

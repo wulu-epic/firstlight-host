@@ -5,6 +5,7 @@
 #include <thread>
 #include <vector>
 
+#include "hle/fios2_completion.h"
 #include "hle/guest_sync.h"
 #include "hle/libkernel_pthread.h"
 #include "hle/libposix.h"
@@ -64,7 +65,6 @@ MutexLockFn g_unlock2 = nullptr;
 NotifyFn g_broadcast = nullptr;
 void* FL_SYSV_ABI WakerWorker(void* p) {
     auto* x = static_cast<Handoff*>(p);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
     g_lock2(x->mutex);
     x->flag = 1;
     g_unlock2(x->mutex);
@@ -248,13 +248,20 @@ TEST(libkernel_pthread_cond_wakes_waiter) {
     CHECK_EQ(mutexInit(mutexObj, nullptr, "m"), 0u);
     CHECK_EQ(condInit(condObj, nullptr, "c"), 0u);
 
+    static int pumpCalls = 0;
+    pumpCalls = 0;
+    fl::hle::SetFrameGateMs(0);
+    fl::hle::SetGuestPumpThrottleMs(0);
+    fl::hle::SetGuestPumpHook([] { ++pumpCalls; });
     uint64_t th = 0;
-    CHECK_EQ(create(&th, nullptr, &WakerWorker, &h, "waker"), 0u);
     lock(mutexObj);
+    CHECK_EQ(create(&th, nullptr, &WakerWorker, &h, "waker"), 0u);
     while (h.flag == 0) condWait(condObj, mutexObj);
     CHECK_EQ(h.flag, 1);
     unlock(mutexObj);
     CHECK_EQ(join(th, nullptr), 0u);
+    fl::hle::SetGuestPumpHook(nullptr);
+    CHECK_EQ(pumpCalls, 0);
 }
 
 TEST(libkernel_pthread_recursive_mutex_type) {
