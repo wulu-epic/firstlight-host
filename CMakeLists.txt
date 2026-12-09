@@ -8,6 +8,21 @@ if(MSVC)
   add_compile_options(/W3)
 endif()
 
+# G7 (TEMP, revert at close): a sanitizer-built flboot to catch the
+# post-logo corruption class (torn stack/heap pointers smashing ios_base
+# internals, mutex storage, and ef handles) at the WRITING instruction,
+# with stacks. ASAN instruments heap allocations' redzones and stack
+# frame redzones; the guest's VirtualAlloc address space is untouched
+# (raw OS pages, no shadow) so guest-only writes stay uninstrumented.
+option(FL_ASAN "build flboot+fl_tests with AddressSanitizer" OFF)
+if(FL_ASAN)
+  add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+  # clang 23 ships only the dynamic runtime; the thunk lib drags the DLL.
+  add_link_options(-fsanitize=address
+    "-Wl,/LIBPATH:C:/Program Files/LLVM/lib/clang/23/lib/windows"
+    clang_rt.asan_dynamic_runtime_thunk-x86_64.lib clang_rt.asan_dynamic-x86_64.lib)
+endif()
+
 # ADR-003: game-facing stubs need the SysV ABI (FL_SYSV_ABI). Only clang
 # implements it on Windows. Phase 1 stubs are zero-arg so MSVC builds work;
 # Phase 2+ requires clang-cl.
@@ -154,6 +169,7 @@ else()
   set(FL_FFMPEG_DLLS "")
 endif()
 target_include_directories(fl_host PUBLIC src)
+target_include_directories(fl_host PRIVATE tools/flboot)
 target_include_directories(fl_host SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 target_include_directories(fl_host PRIVATE third_party/puff)
 target_include_directories(fl_host PUBLIC third_party/shad_printf)

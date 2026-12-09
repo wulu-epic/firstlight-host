@@ -17,4 +17,9 @@ namespace fl::bootdiag {
 void InstallCrashFilter(const fl::nids::Registry* reg, uint64_t tlsTcb,
                         uint64_t loadBias);
 
+// G7 probe (TEMP, revert at close): flboot's own image base, captured
+// once on the main thread at startup (main.cpp), so per-call loggers can
+// print RVAs without a GetModuleHandle call on guest threads.
+inline uint64_t g_selfImageBase = 0;
+
 }  // namespace fl::bootdiag

@@ -34,4 +34,20 @@ TEST(tp_heal_operand_bytes_never_mistaken_for_prefixes) {
     CHECK(!IsFsPrefixedCode(junk));  // scan window ends at the 0x90
 }
 
+#ifdef _WIN32
+TEST(tp_heal_fs_scan_on_unmapped_code_returns_false_not_crash) {
+    // G7: the crash filter calls IsFsPrefixedCode with the FAULTING
+    // thread's rip; a corrupted rip (observed 0x00007ffcffffffff after a
+    // torn code pointer) sits inside the address-range sanity check but
+    // its page is unmapped. The scan must return false through
+    // ReadProcessMemory instead of faulting inside the filter (the
+    // nested exception killed the whole report path, g7_f).
+    const void* bad = reinterpret_cast<const void*>(0x00007ffcffffffffull);
+    CHECK(!IsFsPrefixedCode(static_cast<const unsigned char*>(bad)));
+    const void* kernelHole =
+        reinterpret_cast<const void*>(0x0000300000000000ull);
+    CHECK(!IsFsPrefixedCode(static_cast<const unsigned char*>(kernelHole)));
+}
+#endif
+
 }  // namespace

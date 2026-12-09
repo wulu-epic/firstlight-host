@@ -278,6 +278,19 @@ int main(int argc, char** argv) {
     // Guest stack args sit 3 qwords above the stub's return slot through
     // the tp_shim trampoline (E68); tests call stubs directly (base 1).
     fl::sysv::SetGuestStackArgBase(3);
+    // G7 probe (TEMP, revert at close): capture this image's base on the
+    // main thread so guest-thread loggers print RVAs without OS calls.
+    {
+        static const int g7SelfMarker = 0;  // module data: inside flboot.exe
+        HMODULE self = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(&g7SelfMarker),
+                               &self)) {
+            fl::bootdiag::g_selfImageBase =
+                reinterpret_cast<uint64_t>(self);
+        }
+    }
     fl::bootdiag::InstallCrashFilter(g_reg, g_tlsTcb, kLoadBias);  // after the TCB exists
     // Development instrumentation (ADR-004): the Track-2 pipeline probes +
     // the engine-op delivery that keeps the loader->splash->movie cascade

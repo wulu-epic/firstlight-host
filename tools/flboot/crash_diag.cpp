@@ -255,8 +255,21 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
             mbi.State == MEM_COMMIT) {
         if (ripReadable) {
             std::fprintf(stderr, "flboot: code@rip:");
+            // G7 (E113 law): VirtualQuery passed the rip's page, but the
+            // 48-byte window (rip-32..rip+16) can cross into an unmapped
+            // neighbor page; a corrupted rip region (0x7ffcffffffff) can
+            // also race the query. Every byte goes through ReadProcessMemory.
             const auto* code = reinterpret_cast<const unsigned char*>(c->Rip);
-            for (int i = -32; i < 16; ++i) std::fprintf(stderr, " %02x", code[i]);
+            for (int i = -32; i < 16; ++i) {
+                unsigned char b = 0;
+                SIZE_T got = 0;
+                if (ReadProcessMemory(GetCurrentProcess(), code + i, &b, 1,
+                                      &got) && got == 1) {
+                    std::fprintf(stderr, " %02x", b);
+                } else {
+                    std::fprintf(stderr, " ??");
+                }
+            }
             std::fprintf(stderr, "\n");
         }
         }

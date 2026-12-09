@@ -78,9 +78,31 @@ uint32_t FL_SYSV_ABI GetPrtAperture(int32_t id, void** base, uint64_t* size) {
 }
 
 uint32_t FL_SYSV_ABI Mprotect(const void* addr, uint64_t len, int32_t prot) {
+    // G7-6 (TEMP, revert at close): the guest jumped to REAL eboot code at
+    // guest 0x2f5d39 and faulted with an execute violation (g7_j/g6_smoke:
+    // code@rip matches the file bytes exactly) - the page LOST exec. The
+    // only reprot path is this stub; log every call to catch the game
+    // reprotecting code (or our bit-reading being wrong).
+    static std::atomic<uint32_t> mpLogs{0};
+    if (mpLogs.fetch_add(1) < 64) {
+        std::fprintf(stderr,
+                     "fl: [mprotect] addr=%llx len=%llx prot=%d ra=%p\n",
+                     static_cast<unsigned long long>(
+                         reinterpret_cast<uintptr_t>(addr)),
+                     static_cast<unsigned long long>(len), prot,
+                     _ReturnAddress());
+        std::fflush(stderr);
+    }
     const uint64_t vaddr = reinterpret_cast<uint64_t>(addr);
     const auto p = (prot & 4) != 0 ? mem::Prot::ReadWriteExecute : mem::Prot::ReadWrite;
-    return Space().Protect(vaddr, len, p) ? 0 : kErrorEinval;
+    const bool ok = Space().Protect(vaddr, len, p);
+    if (!ok && mpLogs.load(std::memory_order_relaxed) <= 200) {
+        std::fprintf(stderr, "fl: [mprotect] FAILED vaddr=%llx len=%llx\n",
+                     static_cast<unsigned long long>(vaddr),
+                     static_cast<unsigned long long>(len));
+        std::fflush(stderr);
+    }
+    return ok ? 0 : kErrorEinval;
 }
 
 uint32_t FL_SYSV_ABI QueryMemoryProtection(void* addr, void** start, void** end,

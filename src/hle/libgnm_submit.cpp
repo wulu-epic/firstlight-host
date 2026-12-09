@@ -249,6 +249,52 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
                        p[3], p[4], p[5], p[6], p[7],
                        static_cast<unsigned long long>(h));
             }
+            // G7-5 (TEMP, revert at close): the live window shows tiled
+            // garbage after the logo sequence while the movie-card BMPs
+            // were clean - dump later flips to see whether the guest
+            // buffer itself goes garbage (engine-draw translation) or the
+            // corruption lives only in the present path.
+            if (n == 128 || n == 320 || n == 384 || n == 416 || n == 448) {
+                const auto* p =
+                    static_cast<const uint8_t*>(bufs[static_cast<size_t>(
+                        bufferIndex)]);
+                struct [[gnu::packed]] Bmp {
+                    uint16_t bfType;
+                    uint32_t bfSize, bfReserved, bfOffBits, biSize;
+                    int32_t biW, biH;
+                    uint16_t biPlanes, biBits;
+                    uint32_t biComp, biImage, biXppm, biYppm,
+                        biClrUsed, biClrImportant;
+                };
+                constexpr size_t kBufBytes =
+                    static_cast<size_t>(kPresentWidth) * kPresentHeight * 4;
+                Bmp bh{};
+                bh.bfType = 0x4d42;  // 'BM'
+                bh.bfSize = uint32_t(sizeof bh + kBufBytes);
+                bh.bfOffBits = sizeof bh;
+                bh.biSize = 40;
+                bh.biW = kPresentWidth;
+                bh.biH = -static_cast<int32_t>(kPresentHeight);  // top-down
+                bh.biPlanes = 1;
+                bh.biBits = 32;
+                const char* path = n == 128
+                    ? "C:\\Users\\cente\\AppData\\Local\\Temp\\g6_title128.bmp"
+                    : n == 320
+                    ? "C:\\Users\\cente\\AppData\\Local\\Temp\\g6_title320.bmp"
+                    : n == 384
+                    ? "C:\\Users\\cente\\AppData\\Local\\Temp\\g7_menu384.bmp"
+                    : n == 416
+                    ? "C:\\Users\\cente\\AppData\\Local\\Temp\\g7_menu416.bmp"
+                    : "C:\\Users\\cente\\AppData\\Local\\Temp\\g7_menu448.bmp";
+                if (FILE* f = fopen(path, "wb")) {
+                    fwrite(&bh, sizeof bh, 1, f);
+                    fwrite(p, 1, kBufBytes, f);
+                    fclose(f);
+                    FL_LOG("[g7-menu] dumped %s n=%u", path, n);
+                } else {
+                    FL_LOG("[g7-menu] fopen FAILED %s", path);
+                }
+            }
         }
         ++g_flipCount;
         // Instant-GPU flip completion (ADR-019): the present is
