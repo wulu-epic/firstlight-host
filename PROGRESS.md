@@ -504,14 +504,47 @@ instruction `c5 f9 7f 84 24 a0 00 00 00` = `vmovdqa [rsp+0xa0], xmm4`
 - H1 DISPROVEN (the "worker records the boot TCB" reading was wrong): tid 30016 IS the main boot thread; 0x20000030 is its own correct TCB (main.cpp:306 sets it at boot; the heals print it correctly).
 - The tp-heal #1..#5 chain and fsbase=0-at-crash are REAL observations but bystanders: the thread healed, ran on, and the fault is a CPU-feature gap unrelated to FS state.
 
-### Gate C fix direction (H4)
+### Gate C fix direction (H4) - RESOLVED (session 43 close)
 Emulate the two SSE4a instructions the guest can execute (EXTRQ
 66 0F 78/79, INSERTQ F2 0F 78/79 - the reg/imm forms, mod=11 only) in
 the crash filter: decode the 4 bytes at rip, emulate on the CONTEXT's
 Xmm0..Xmm15 fields, advance rip, CONTINUE. An honest small HLE shim:
 the PS4 ABI guarantees SSE4a, the host CPU lacks it, and the guest
 code is fixed (the audio kernel FUN_009775c0 uses it for bit-field
-extraction).
+extraction). LANDED (commit 3eafcc8): tools/flboot/sse4a.{h,cpp} +
+crash_diag wiring + 11 tests (529 clang / MSVC suite OK). Verified:
+zero crashes across 3+3 runs, 25k-35k title-loop draws, 30fps
+presents, 6 distinct EXTRQ sites emulated.
+
+## OPEN - the black title frame (session 43 close; supersedes Gate C
+as the current gate)
+
+**The title loop presents 30fps 1920x1080 but the composed frame is
+opaque black.** CONFIRMED FACTS (g8_sse4a_live.log): the flip buffer's
+Gate-0 telemetry moved from all-zero heads (flips 0-3) to a FROZEN
+`00 00 00 ff` repeating pattern (flips 192+, fnv constant) - pixels DO
+land in the presented buffer, they are opaque black (BGRA 0,0,0,255).
+25-35k engine draws execute per session ([g5-exec] with changing
+vs/ps pairs); CB0-SETUP rows show the game setting real render
+targets; the engine's own presents tick at 30fps ("present frame
+#420").
+- **ROOT CAUSE (code-inspection FACT): ExecuteDrawPlans
+  (src/hle/libgnm_submit.cpp:93) renders ONLY plans whose sampled
+  surface passes IsDecodedMovieSurface - every engine draw that is
+  not the movie blit hits `continue`.** The title screen's 25k draws
+  are never rendered; the flip buffer keeps the fallback fill. The
+  movie path rendered pixels because it was the ONE special-cased
+  consumer.
+- NEXT ARC: generalize the draw pipeline beyond the movie surface
+  special case - bind the game's own color buffers (the CB0-SETUP
+  descriptors) and textures (the descriptor-model work is G6-29's
+  already-open follow-up), translate the title shader pair per-frame
+  (the Gate B fix made that possible), and copy the rendered CB into
+  the flip buffer. This is the first-visible-title-screen arc.
+- Window capture note: PrintWindow flag-0 captures the title window
+  as WHITE while the user sees BLACK - the compositor path differs;
+  use the user's eyes or the Gate-0 checksum for verdicts, not the
+  PrintWindow color.
 
 ### Hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
