@@ -165,6 +165,14 @@ int64_t NowMs() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+void TryGuestPump(void (*hook)()) {
+    int idle = 0;
+    if (!g_pumping.compare_exchange_strong(idle, 1)) return;
+    // The hook runs in the guest thread and can re-enter either tick.
+    hook();
+    g_pumping.store(0);
+}
 }  // namespace
 
 void SetGuestPumpHook(void (*hook)()) {
@@ -181,6 +189,11 @@ void SetFrameGateMs(long long ms) {
 
 void NoteFrameTick() {
     g_lastFrameMs.store(NowMs(), std::memory_order_relaxed);
+}
+
+void GuestFramePumpTick() {
+    NoteFrameTick();
+    if (auto* hook = g_pumpHook.load()) TryGuestPump(hook);
 }
 
 bool FramesFlowingRecently() {
@@ -219,12 +232,7 @@ void GuestPumpTick() {
         if (!g_lastPumpTick.compare_exchange_strong(last, now))
             return;  // another thread claimed this window
     }
-    int want = 0;
-    if (!g_pumping.compare_exchange_strong(want, 1)) return;
-    // No try/catch: the build runs exceptions-disabled. The hook is the
-    // flboot delivery (a printf/read/write walk); it does not throw.
-    hook();
-    g_pumping.store(0);
+    TryGuestPump(hook);
 }
 
 }  // namespace fl::hle

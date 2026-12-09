@@ -105,6 +105,24 @@ TEST(guest_pump_tick_fires_once_and_guards_reentry) {
     fl::hle::SetGuestPumpHook(nullptr);
 }
 
+TEST(frame_pump_shares_the_backup_pump_guard) {
+    static unsigned calls = 0;
+    fl::hle::SetFrameGateMs(0);
+    fl::hle::SetGuestPumpThrottleMs(0);
+    fl::hle::SetGuestPumpHook([]() {
+        if (++calls != 1) return;
+        fl::hle::GuestFramePumpTick();
+        fl::hle::GuestPumpTick();
+    });
+    calls = 0;
+    fl::hle::GuestPumpTick();
+    CHECK_EQ(calls, 1u);
+    calls = 0;
+    fl::hle::GuestFramePumpTick();
+    CHECK_EQ(calls, 1u);
+    fl::hle::SetGuestPumpHook(nullptr);
+}
+
 TEST(sceKernelUsleep_pumps_guest_entry) {
     static int calls = 0;
     calls = 0;

@@ -71,6 +71,8 @@ void Fios2CompletionStartWorker();
 // window) is a no-op.
 void SetGuestPumpHook(void (*hook)());
 void GuestPumpTick();
+// Frame-driven work takes the same ownership as the HLE backup tick.
+void GuestFramePumpTick();
 // The minimum wall-clock gap between delivered ticks (0 disables the
 // throttle). The delivery is heavy (fprintfs + guest-code calls) and
 // the back-off entries fire constantly during normal playback; the

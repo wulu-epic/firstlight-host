@@ -101,9 +101,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         const bool full = !isTick && !isSample || (isTick && g_tickHits == 0);
         if (isTick) {
             ++g_tickHits;
-            fl::hle::NoteFrameTick();  // frames are flowing: the backup
-                                       // pump stays silent (G6-21b)
-            fl::opdeliver::DeliverPendingOps(g_probeBias);
+            fl::hle::GuestFramePumpTick();
         }
         if (isSample) {
             ++p.sampleHits;
