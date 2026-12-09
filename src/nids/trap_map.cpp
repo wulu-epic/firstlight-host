@@ -5,8 +5,11 @@
 #include <utility>
 
 #include "base/sysv.h"
+#include "host/tp.h"
 #include "nids/nid_db.h"
 #include "nids/nid_derive.h"
+
+#include <cstdlib>
 
 namespace fl::nids {
 
@@ -57,6 +60,16 @@ StubFn TrapMap::Assign(const ImportKey& key) {
     if (used_ >= kCapacity) return nullptr;
     contexts_[used_] = Context{key, 0};
     live_ = this;
+    // G7-54 probe (revert with investigation 10): assign-time log so a
+    // crash inside a trap call can be mapped slot -> NID by slot index.
+    if (std::getenv("FL_TRAP_ASSIGN") != nullptr) {
+        const std::string nid = NidString11(key.nid);
+        const char* name = NidDb::FindName(nid);
+        std::fprintf(stderr, "[trap-assign] %zu: %s#%s#%s %s\n", used_,
+                     key.module.c_str(), key.library.c_str(), nid.c_str(),
+                     name != nullptr ? name : "?");
+        std::fflush(stderr);
+    }
     return kTrapFns[used_++];
 }
 
@@ -67,6 +80,12 @@ uint64_t TrapMap::Record(uint64_t id, uint64_t ret, uint64_t xa, uint64_t xb,
     Context& c = live_->contexts_[id];
     if (preRecordHook_ != nullptr) preRecordHook_(c.key.module.c_str());
     c.count += 1;
+    // ADR-013 discipline: a trap fires on a GUEST thread whose fsbase
+    // points at the guest TCB; the CRT below (std::string, fprintf's
+    // locale/TLS reads) needs the host thread pointer. Without this the
+    // first trap call on a fresh guest thread crashes inside MSVCP140
+    // (g8_pw3: write to 0x3EFFFFFFFF inside NidString11's std machinery).
+    fl::host::EnsureThreadPointer();
     const std::string nid = NidString11(c.key.nid);
     const char* name = NidDb::FindName(nid);
     std::fprintf(stderr,
