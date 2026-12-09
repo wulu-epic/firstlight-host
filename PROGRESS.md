@@ -110,8 +110,10 @@ Legend: ? done - ? in progress - ? blocked (needs user input) - ? planned
 
 **Phase 3, G7 (2026-12-09).** The post-logo green static is resolved at
 the captured flip 384 (G7-18). The live title load reaches indexed and
-indirect draw calls. Their emission is tested; title rendering and the
-intermittent guest pointer fault remain open.
+indirect draw calls; their emission is tested, and the VS/PS real
+register packets land in the state emitters (wip a8bedfb). Title
+rendering and the intermittent guest pointer fault (the corrupting
+writer, G7-27) remain open.
 
 **The boot pipeline reaches real draw calls (session 30).** The long
 cascade that owned sessions 28e-30 is fully root-caused and closed:
@@ -549,6 +551,25 @@ pixels (the E114/E115 defect list below).
 | G7-33 | FACT | The condition-wait build crossed the previous 365-flip deadlock, reached at least 370, and stat/open/read the real menu catalog. The first retained frames at 365 and 369 still have the two logo draws and no raw VS/PS program binds. Continue through the title resource load for the first non-logo graphics. | OBS | g7-cond-fixed-err.log lines 30767-30886, flip-365/369.pm4 | decode first title graphics |
 | G7-34 | FACT | The first non-logo submits are flips 388 and 389. Flip 389 contains 50 draws, including indexed and indirect draws, plus two compute dispatches across 23 root buffers. The final draw reads 0xebd70000 and targets VideoOut 0xecd60000. None of the plans received VS/PS program addresses from the stream. The VS/PS HLE state emitters currently write only NOPs and track a process-wide program pair. Bind the actual register words in-place so the title renderer can resolve each shader. | OBS | flip-388/389.pm4 and g7-cond-fixed-err.log | real shader state packets |
 | G7-35 | FACT | Session-42 handoff state. LIVE SUITE: 506 clang-cl tests passing; build clean (build-clang, ninja fl_tests flboot). Tree has Sol's UNCOMMITTED in-flight work: VS/PS real register packets replacing NOP-filled HLE state slots (EmitVsShaderRegisters/EmitPsShaderRegisters in libgnm_shblob.{h,cpp}, wired into GnmEmitVsState/GnmEmitPsState in libgnm_state.cpp; TDD test gnm_graphics_shader_emitters_bind_programs_in_command_stream_order asserts the planner sees the guest shader addresses in stream order; old TryPostVs/PsFromPayload tracker path removed). G7-34 pinned the first title graphics (flip 389: 50 draws + 2 dispatches, 23 root buffers). REMAINING G7 work: (1) land the register-packet emitters + verify live that the title's 50 draws get real VS/PS addresses and the menu RENDERS (the acceptance: first interactive menu screen recognizable); (2) the unidentified corrupting writer (G7-27: the splash object +0x38 movie-request handle gets clobbered by a small integer; torn-pointer family - rip=0 ios_base callback NULL call, corrupted rip 0x7ffcffffffff); (3) temp probes still in tree to strip at close: EF reject-stack snapshot (libkernel_sync.cpp), mprotect logger (libkernel_memory.cpp), menu BMP probe flips 128/320/384/416/448 (libgnm_submit.cpp), g_selfImageBase (main.cpp/crash_diag.h). KEPT permanently: EF live-registry guard, safe_read.h, fault-free diag (IsFsPrefixedCode/code@rip), ADR-024. Logs g7_a..g7_m + Sol's g7-cond-fixed-err.log (post-decoder, flip 365-389 captures) in %TEMP%. Maps must be REGENERATED before symbol resolution (stale-map misreads hit 4x). | OBS | tree + suites | land register packets, live menu render |
+
+### G7 standing investigation - the corrupting writer (skill ?3/?5)
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+|---|---|---|---|---|---|
+| A host path leaks/uses-after-frees a pointer the guest stores | Torn values recur (stale host high half + 0xffffffff/0x201 low halves): rip=0 ios_base NULL-callback call, corrupted rip 0x7ffcffffffff | Kernel storage model verified safe (host-heap objects; guest memory holds only handles) | ASAN on flboot live (parked: FL_ASAN dynamic runtime segfaults fl_tests) or page-heap via IFEO (needs admin) | A use-after-free report naming the writer | One build + run |
+| The guest's own data path overwrites handles (small integers over pointer fields) | G7-27: the splash object +0x38 movie-request handle reads as a small integer in failing runs, mapped 0xab9ad400 in healthy ones | Only one field sampled; register corruption not excluded | Watch that field (read-only sample) across repeats; compare guest writes between a healthy and failing run | The overwrite's source frame appears in a bounded trace | One instrumented run |
+| Recycled/garbage handle propagation (the EF family) - the guest reads host-module pointers from its data | 9 REJECTED per run, all flboot .rdata literals ("rw", "_ZSt4_Fpz", [g1-draw] literal) from one SET shim RA | Guest behavior differs run to run (drift) | Trace the guest container that holds the handle (bounded read of the pointer source list) | The container's writer identified | One probe |
+
+| Evidence | Classification | Observation |
+|---|---|---|
+| G7-26/27 | OBS | The 0x2f5d39 "execute fault" decode was WRONG: addr = ExceptionAddress, 0x26da = the memory operand of cmp [r14+0x26d8],0. It is a data READ through a clobbered movie pointer. The prologue preserves it from the caller's +0x38 load. |
+| G7-8/9/18 | FACT | Green static was the flip buffer itself: post-decoder draw sampled a command-buffer-range address as its I420 input; d88d1e3 restricts rendering to decoded surfaces - flip 384 clean, FNV f5a67921d44528ca. |
+| G7-29/30/33 | FACT | AB/BA deadlock (registry guard vs worker mutex) fixed by removing the pump from CondWait; runs pass 365 flips and read the real menu catalog. |
+| G7-31/32 | FACT | Fence writes were 64-bit where RELEASE_MEM's selector says 32-bit, clobbering the adjacent word; width regression landed (f800ebe). |
+
+Probe status: EF reject-stack snapshot, mprotect logger, menu BMP dump,
+g_selfImageBase all REVERTED (2026-12-09). In flight: VS/PS real
+register packets (committed wip; live verification pending).
 
 ### G7 hypotheses
 

@@ -30,11 +30,9 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **505 tests (clang) / 504 (MSVC)**
-(the delta vs the older MSVC count = the new HLE contract tests,
-including L140's direct-memory window, L141's HostFsScope, and the
-E87 FL_G5_DUMPDIR diagnostic; MSVC is second-class per ADR-003 and
-its count lags the clang suite).
+are documented in the header). Current suite: **506 tests (clang) / 505 (MSVC)**
+(MSVC is second-class per ADR-003 and its count lags the clang
+suite).
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
