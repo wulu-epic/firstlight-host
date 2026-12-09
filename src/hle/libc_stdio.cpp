@@ -5,6 +5,7 @@
 // The game's FILE* values are host FILE* (our fopen wraps host fopen);
 // _Stdout/_Stderr are DATA imports: slots hold the address of a FILE*.
 #include <cstdio>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <unordered_set>
@@ -80,10 +81,22 @@ bool Issued(void* f) {
 void NoteIssued(FILE* f) {
     std::lock_guard<std::mutex> lock(FileGuardMutex());
     IssuedFiles().insert(f);
+    // G7-46 probe (revert with investigation 9): correlate the fprintf
+    // REJECT address with the file's lifecycle - was it ever issued, and
+    // was it closed (freed -> CRT heap reuse makes stale guest FILE*
+    // handles point at unrelated objects)? Bounded to 32 events.
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 32) {
+        FL_LOG("fl: FILE-guard ISSUE file=%p", static_cast<void*>(f));
+    }
 }
 void NoteClosed(FILE* f) {
     std::lock_guard<std::mutex> lock(FileGuardMutex());
     IssuedFiles().erase(f);
+    static std::atomic<uint32_t> n{0};
+    if (n.fetch_add(1) < 32) {
+        FL_LOG("fl: FILE-guard CLOSE file=%p", static_cast<void*>(f));
+    }
 }
 
 const void* Caller() {
