@@ -500,9 +500,18 @@ instruction `c5 f9 7f 84 24 a0 00 00 00` = `vmovdqa [rsp+0xa0], xmm4`
 ### Gate C hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
 |---|---|---|---|---|---|---|
-| H1 | the worker's thread-pointer bookkeeping is wrong from the start: g_recordedTcb = the boot TCB (0x20000030) instead of its own TCB, so every heal writes the WRONG TCB and the thread's guest TLS aliases the main thread | the 5 heals all print "restored tcb=0000000020000030" for a worker; fsbase = 0 again at the crash (heals do not stick - the E69 resume-clobber family) | the heals may legitimately print the boot TCB for the main thread | find where guest workers are created and what they record (SetThreadPointer callers); log the recorded tcb per thread id at worker entry | a worker recording the boot TCB found = H1 | small |
-| H2 | the #UD is the XSAVE/AVX-state side of the same resume-clobber family: the exception-resume path (5 CONTINUE_EXECUTIONs) rewrites thread state and destroys the AVX XSAVE area like it destroys FS.base | E69 proved the resume clobbers FS.base; the faulting instruction is legal and the machine runs it fine; the fault fires only after the heal chain | no direct evidence yet of XSAVE damage | bounded probe: on the crash thread run the shellcode test from a VEH hook before reporting, and read the XSAVE state via GetThreadContext(CONTEXT_XSTATE) | the probe executes fine from the filter = state is per-thread-corrupt; it faults = the resume path broke AVX state | half session |
-| H3 | the guest call into FUN_009775c0 carried wrong arguments from our thunk glue (the guest rets are the 0x1ff0000 thunk chain, +59..+75) and the kernel's loop then uses garbage pointers | the thread's guest rets are all thunk offsets; rax holds a stack-shaped pointer | rsp IS 16-aligned at the fault (0x31f3dea1b0), so the common alignment bug is ruled out | identify the caller of FUN_009775c0 (Ghidra xrefs) and the thunk that leads to it; check the arg registers it passes | a thunk arg-marshalling bug = H3 | small |
+| H4 (RESOLVED) | the faulting instruction is SSE4a (EXTRQ/INSERTQ), which the PS4's AMD Jaguar CPU has but the host's Intel CPU does not: 66 0F 79 is undefined on Intel = #UD = 0xC000001D | capstone decode at the ANCHORED rip (0x978431): `66 0f 79 e7` = EXTRQ xmm4, xmm7, and 0x97843a = EXTRQ xmm6, xmm0; the crash dump's code@rip bytes match Ghidra's read_memory at the same VA byte-for-byte (the two-source anchor); the CPU executes the surrounding vmovdqas fine (proven by the standalone shellcode test AND by the fault landing exactly on the EXTRQ); the PS4 CPU is AMD Jaguar (SSE4a-capable) | none - every prior theory (AVX enablement, alignment, thread-state corruption, garbage rax) contradicted by the decode | none needed - the decode IS the discriminator | resolved |
+- H1 DISPROVEN (the "worker records the boot TCB" reading was wrong): tid 30016 IS the main boot thread; 0x20000030 is its own correct TCB (main.cpp:306 sets it at boot; the heals print it correctly).
+- The tp-heal #1..#5 chain and fsbase=0-at-crash are REAL observations but bystanders: the thread healed, ran on, and the fault is a CPU-feature gap unrelated to FS state.
+
+### Gate C fix direction (H4)
+Emulate the two SSE4a instructions the guest can execute (EXTRQ
+66 0F 78/79, INSERTQ F2 0F 78/79 - the reg/imm forms, mod=11 only) in
+the crash filter: decode the 4 bytes at rip, emulate on the CONTEXT's
+Xmm0..Xmm15 fields, advance rip, CONTINUE. An honest small HLE shim:
+the PS4 ABI guarantees SSE4a, the host CPU lacks it, and the guest
+code is fixed (the audio kernel FUN_009775c0 uses it for bit-field
+extraction).
 
 ### Hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
