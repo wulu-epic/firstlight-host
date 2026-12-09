@@ -151,6 +151,14 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
                                            iface.texBufBinding);
     const uint32_t vertIdx = c.RegVertexIndex();
     c.RegUserData(8);  // the VS's s0..s7 = the block's second half
+    // G7-54: v_cndmask_b32 reads vcc (Load(vccVar, tBool) in
+    // EmitValueOp); without RegVcc the VS emitted OpLoad with the
+    // pointer result-id 0 (invalid SPIR-V) - the NVIDIA compiler
+    // NULL-derefs it at vkCreateGraphicsPipelines (the Gate B
+    // fault: cmp byte[rdx+0x10],3 with rdx=NULL, measured in
+    // nvoglv64.dll). The PS path has registered vcc since the G4
+    // review; the VS path never did.
+    c.RegVcc();
     c.BeginPrelude();
     // The Position output's BuiltIn decoration is emitted inside the
     // prelude's annotation pass (layout decorations + builtins must
