@@ -83,6 +83,10 @@ const char* Pm4OpcodeName(uint32_t opcode) {
     return buf;
 }
 
+bool Pm4PlausibleHeader(uint32_t header, size_t remain) {
+    return PlausibleHeader(header, remain);
+}
+
 int Pm4DecodeBuffer(const uint32_t* words, size_t nWords, ICommandSink& sink) {
     if (words == nullptr || nWords == 0) return 0;
     size_t i = 0;

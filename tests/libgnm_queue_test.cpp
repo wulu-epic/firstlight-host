@@ -307,3 +307,152 @@ TEST(gnm_submit_command_buffers_execute_counters) {
     const uint64_t badPtrs[1] = {0x10u};
     CHECK_EQ(fl::hle::GnmExecuteCommandBuffers(badPtrs, sizes, 1), 0);
 }
+
+// ---- G7-40: the counter walk must never desync on packets it does not
+// execute. Every branch advances by the packet's TRUE span (the decoder
+// alignment law: type-3 total = count+2); a one-dword advance lets
+// payload dwords execute as (addr,value) writes - measured live as small
+// integers written into command buffers and shader addresses
+// (logs/g8_live3.log census + counter EXEC lines).
+
+namespace {
+
+// Builds one bait fence packet that writes |value| at |addr| - the shape
+// the desynced walk fabricates out of payload dwords.
+void WriteBaitFence(uint32_t* p, uint64_t addr, uint32_t value) {
+    p[0] = fl::hle::kPm4FenceHeader;
+    p[1] = 0x62f;
+    p[2] = 0x23000000;  // 64-bit data selector
+    p[3] = static_cast<uint32_t>(addr);
+    p[4] = static_cast<uint32_t>(addr >> 32);
+    p[5] = value;
+    p[6] = 0;
+}
+
+}  // namespace
+
+TEST(gnm_counter_walk_skips_unknown_family_by_its_true_span) {
+    alignas(8) uint64_t canary = 0x1111111111111111ull;
+    uint64_t counter = 0;
+    const auto ca = reinterpret_cast<uint64_t>(&canary);
+    const auto ka = reinterpret_cast<uint64_t>(&counter);
+    uint32_t buf[16] = {};
+    size_t i = 0;
+    // Unknown family, count=6 -> span 8 dwords; its PAYLOAD holds a
+    // complete bait fence the old one-dword advance executed.
+    buf[i++] = 0xc0022d00u | (6u << 16);  // DRAW_INDEX_AUTO-shaped, count 6
+    WriteBaitFence(buf + i, ca, 0x7f);
+    i += 7;
+    buf[i++] = 0;  // payload tail dword
+    WriteFence(buf + i, ka, 42, 0x600);
+    i += 7;
+    const int n = fl::hle::ExecuteCounterPackets(buf, buf + i);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(counter, 42u);
+    CHECK_EQ(canary, 0x1111111111111111ull);
+}
+
+TEST(gnm_set_sh_reg_span_covers_its_last_value_dword) {
+    alignas(8) uint64_t canary = 0x2222222222222222ull;
+    uint64_t counter = 0;
+    const auto ca = reinterpret_cast<uint64_t>(&canary);
+    const auto ka = reinterpret_cast<uint64_t>(&counter);
+    uint32_t buf[24] = {};
+    size_t i = 0;
+    // SET_SH_REG, base 0x2c00, two values; the LAST value dword is a
+    // bait fence header - the off-by-one advance re-scanned it as a
+    // packet header and executed the bait.
+    buf[i++] = 0xc0027600u;  // count=2 -> span 4 (header, base, v1, v2)
+    buf[i++] = 0x2c00u;      // base (SH rel law: user data)
+    buf[i++] = 0x1234u;      // v1
+    buf[i++] = fl::hle::kPm4FenceHeader;  // v2 = bait header
+    buf[i++] = 0x62f;        // bait flags
+    buf[i++] = 0x23000000;   // bait ctrl
+    buf[i++] = static_cast<uint32_t>(ca);
+    buf[i++] = static_cast<uint32_t>(ca >> 32);
+    buf[i++] = 0x7f;
+    buf[i++] = 0;
+    WriteFence(buf + i, ka, 42, 0x600);
+    i += 7;
+    const int n = fl::hle::ExecuteCounterPackets(buf, buf + i);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(counter, 42u);
+    CHECK_EQ(canary, 0x2222222222222222ull);
+}
+
+TEST(gnm_wait_reg_mem_and_event_release_mem_span_seven_dwords) {
+    alignas(8) uint64_t canary = 0x3333333333333333ull;
+    uint64_t counter = 0;
+    const auto ca = reinterpret_cast<uint64_t>(&canary);
+    const auto ka = reinterpret_cast<uint64_t>(&counter);
+
+    // WAIT_REG_MEM (7d) with the bait fence header inside its payload.
+    uint32_t buf[24] = {};
+    size_t i = 0;
+    buf[i++] = 0xC0053C00u;
+    buf[i++] = 0x5u;                       // ctrl
+    buf[i++] = 0x2c00u;                    // addr lo (register space)
+    buf[i++] = 0u;                         // addr hi
+    buf[i++] = fl::hle::kPm4FenceHeader;   // ref lo = bait
+    buf[i++] = 0x62f;                      // ref hi
+    buf[i++] = 0x23000000u;                // mask
+    buf[i++] = static_cast<uint32_t>(ca);
+    buf[i++] = static_cast<uint32_t>(ca >> 32);
+    buf[i++] = 0x7f;
+    buf[i++] = 0;
+    WriteFence(buf + i, ka, 42, 0x600);
+    i += 7;
+    const int n = fl::hle::ExecuteCounterPackets(buf, buf + i);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(counter, 42u);
+    CHECK_EQ(canary, 0x3333333333333333ull);
+
+    // RELEASE_MEM event-only (addr=0, 7d) with the bait in its payload.
+    uint32_t buf2[24] = {};
+    i = 0;
+    buf2[i++] = 0xC0055800u;
+    buf2[i++] = 0x5u;                      // ctrl
+    buf2[i++] = 0u;                        // addr lo = 0: event-only
+    buf2[i++] = 0u;                        // addr hi
+    buf2[i++] = fl::hle::kPm4FenceHeader;  // value lo = bait
+    buf2[i++] = 0x62f;                     // value hi
+    buf2[i++] = 0x23000000u;               // d6 ctrl
+    buf2[i++] = static_cast<uint32_t>(ca);
+    buf2[i++] = static_cast<uint32_t>(ca >> 32);
+    buf2[i++] = 0x7f;
+    buf2[i++] = 0;
+    WriteFence(buf2 + i, ka, 43, 0x600);
+    i += 7;
+    const int n2 = fl::hle::ExecuteCounterPackets(buf2, buf2 + i);
+    CHECK_EQ(n2, 1);
+    CHECK_EQ(counter, 43u);
+    CHECK_EQ(canary, 0x3333333333333333ull);
+}
+
+TEST(gnm_dma_data_packet_skipped_by_its_span_keeps_walk_aligned) {
+    // Live shape (logs/g8_fix1.log, per frame): a DMA_DATA-shaped
+    // 0xC0055000 packet is matched by the EOP branch and skipped as
+    // not-writable - the old one-dword advance desynced the walk 6
+    // dwords and the payload dwords then fabricated a fence write. The
+    // bait fence hides INSIDE the packet (d1..d6), so only the
+    // desynced walk can reach it; the aligned walk lands straight on
+    // the real fence that follows.
+    alignas(8) uint64_t canary = 0x4444444444444444ull;
+    uint64_t counter = 0;
+    const auto ca = reinterpret_cast<uint64_t>(&canary);
+    const auto ka = reinterpret_cast<uint64_t>(&counter);
+    uint32_t buf[24] = {};
+    buf[0] = 0xC0055000u;                  // EOP/DMA-shaped header
+    buf[1] = fl::hle::kPm4FenceHeader;     // d1 = bait header
+    buf[2] = 0x62f;                        // d2 = bait flags
+    buf[3] = 0x23000000u;                  // d3 = bait ctrl (addr!=0 too)
+    buf[4] = static_cast<uint32_t>(ca);    // d4 = bait addr lo
+    buf[5] = static_cast<uint32_t>(ca >> 32);
+    buf[6] = 0x7fu;                        // d6 = bait value lo
+    buf[7] = 0;                            // bait value hi
+    WriteFence(buf + 8, ka, 42, 0x600);
+    const int n = fl::hle::ExecuteCounterPackets(buf, buf + 15);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(counter, 42u);
+    CHECK_EQ(canary, 0x4444444444444444ull);
+}

@@ -20,4 +20,11 @@ int Pm4DecodeBuffer(const uint32_t* words, size_t nWords, ICommandSink& sink);
 // The census-backed opcode name ("unknown-0xNN" beyond the table).
 const char* Pm4OpcodeName(uint32_t opcode);
 
+// The resync acceptance test: a type-3 header with a KNOWN opcode and a
+// bounded count that fits |remain| payload dwords. Shared with the
+// instant-GPU counter walker (libgnm_queue) so both walks advance by
+// the packet's TRUE span and never desync into executing payload dwords
+// as (addr,value) writes (G7-40).
+bool Pm4PlausibleHeader(uint32_t header, size_t remain);
+
 }  // namespace fl::gpu

@@ -19,6 +19,7 @@
 
 #include "base/log.h"
 #include "base/sysv.h"
+#include "gpu/pm4_decode.h"
 #include "libgnm_stream_record.h"
 #include "nids/nid_derive.h"
 #include "nids/trap_map.h"
@@ -106,7 +107,13 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
         if (p[0] == kPm4FenceHeader && p + 7 <= end) {
             // d1 carries the 0x500/0x600 selector above the 6-bit type
             // (live ring dump E67: 0x62f = 0x600 | type 0x2f).
-            if ((p[1] & 0xF00) != 0x500 && (p[1] & 0xF00) != 0x600) continue;
+            if ((p[1] & 0xF00) != 0x500 && (p[1] & 0xF00) != 0x600) {
+                // A boundary dword matching the fence header without the
+                // selector is still a 7-dword packet shape: advance by its
+                // span, never by one dword (the G7-40 desync class).
+                p += 6;
+                continue;
+            }
             addr = static_cast<uint64_t>(p[3]) |
                    (static_cast<uint64_t>(p[4]) << 32);
             value = static_cast<uint64_t>(p[5]) |
@@ -147,7 +154,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  if (n < 1 || p + n + 1 > end) continue;
  const uint32_t base = p[1];
  for (int r = 0; r < n; ++r) GnmRegWrite(base + r, p[2 + r]);
- p += n;
+ p += n + 1;  // span = header + base + n values (count field = n)
  continue;
  } else if ((p[0] & 0xFFFFu) == 0x7600u && (p[0] >> 30) == 3) {
  // SET_CONTEXT_REG (0xC00x7600): same burst contract.
@@ -155,7 +162,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  if (n < 1 || p + n + 1 > end) continue;
  const uint32_t base = p[1];
  for (int r = 0; r < n; ++r) GnmRegWrite(base + r, p[2 + r]);
- p += n;
+ p += n + 1;  // span = header + base + n values (count field = n)
  continue;
  } else if (p[0] == 0xC0034800u && p + 5 <= end) {
  // REG-WRITE (4d: {ctrl, addr, flags, value}) - the census pair
@@ -176,6 +183,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  if (addr == 0) {
  FL_LOG("fl: gnm RELEASE_MEM event-only ctrl=%x - not a counter",
  p[1]);
+ p += size - 1;  // event-only is still a 7-dword packet: span, not 1
  continue;
  }
  } else if (p[0] == 0xC0053C00u && p + 7 <= end) {
@@ -189,6 +197,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  FL_LOG("fl: gnm WAIT_REG_MEM addr=%x ref=%x treated complete",
  p[2], p[4]);
  }
+ p += 6;  // 7-dword packet: advance by its span, never by one
  continue;
  } else {
             // ADR-006: an unhandled PM4 type-3 family is a hole in the
@@ -206,6 +215,18 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                            p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
                 }
             }
+            // Advance by the packet's TRUE span when the dword is a
+            // plausible type-3 header (the decoder's own acceptance
+            // test: known opcode, bounded count, fits the buffer) - a
+            // one-dword advance desyncs the walk and lets payload
+            // dwords execute as (addr,value) writes (G7-40: measured
+            // live as small integers written into command buffers and
+            // shader addresses). Non-header dwords are stream filler:
+            // step one dword, exactly like the decoder's noise rule.
+            if (fl::gpu::Pm4PlausibleHeader(
+                    p[0], static_cast<size_t>(end - p))) {
+                p += static_cast<int>((p[0] >> 16) & 0x3FFFu) + 1;
+            }
             continue;
         }
         if (writeBytes == 0) {
@@ -216,6 +237,12 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             FL_LOG("fl: gnm counter SKIP *%llx (not writable) - packet "
                    "left as-is",
                    static_cast<unsigned long long>(addr));
+            // The packet shape matched and occupies |size| dwords: skip
+            // its span, never one dword (G7-40: a 6-dword desync here
+            // fabricates fence matches out of payload dwords - measured
+            // live as small integers written into command buffers and
+            // shader addresses).
+            p += size - 1;
             continue;
         }
         std::memcpy(reinterpret_cast<void*>(addr), &value, writeBytes);
