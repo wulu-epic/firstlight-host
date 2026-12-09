@@ -541,6 +541,32 @@ targets; the engine's own presents tick at 30fps ("present frame
   already-open follow-up), translate the title shader pair per-frame
   (the Gate B fix made that possible), and copy the rendered CB into
   the flip buffer. This is the first-visible-title-screen arc.
+- EVIDENCE for the arc (g8_sse4a_live.log): the DrawPlan struct
+  already carries the draw-time user data (userDataPs[16] / userDataVs
+  [16], sampledSurfacePage = ud_PS_0, mrtBasePage = CB_COLOR0_BASE)
+  - the inputs the descriptor model needs are being SNAPSHOT per
+  draw; the [g5-ud] instrumentation (libgnm_stream_record.cpp:170,
+  libgnm_state.cpp:180) already derefs page-form user data and dumps
+  descriptor shapes - in the live log some PS slots point at SHADER
+  CODE (page 0x16da9e300 decodes as GCN: s_waitcnt shapes) and one
+  pair s[12]=01799e77 s[13]=02300000 reads as a 64-bit descriptor
+  pointer (deref page 0x1799e7700). The title draws are count=4 QUADS
+  with MANY distinct vs/ps program pairs (the full UI compositing
+  system), not one fullscreen blit.
+- PLAN (ordered, each milestone independently verifiable):
+  1. T# descriptor parser: decode the 8-dword GNM texture descriptor
+     (format, width/height, base address) at the userDataPs-derived
+     address; unit-test against the movie's known I420 T#.
+  2. Extend the SPIR-V iface from the single-image movie shape to
+     per-slot T# bindings (the PS's s# indices from the shader's own
+     resource layout, bounded to the slots the plan's user data
+     covers).
+  3. Generalize ExecuteDrawPlans: non-movie plans render via the same
+     pipeline (the game's own VS/PS pair), sampling the parsed T#s,
+     writing into the plan's CB (mrtBasePage) instead of the flip
+     buffer, then the CB -> flip copy at present.
+  4. Wire the movie path as a special case OF the general one (the
+     movie's T# parses to the I420 surface).
 - Window capture note: PrintWindow flag-0 captures the title window
   as WHITE while the user sees BLACK - the compositor path differs;
   use the user's eyes or the Gate-0 checksum for verdicts, not the
