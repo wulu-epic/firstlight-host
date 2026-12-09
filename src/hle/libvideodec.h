@@ -62,6 +62,9 @@ void InstallLibVideodec(nids::Registry* reg);
 // (other modules gate their post-decode diagnostics on this).
 uint32_t VideodecEmitCount();
 
+// True for an exact I420 output buffer emitted by a live decoder.
+bool IsDecodedMovieSurface(uint64_t address, int width, int height);
+
 }  // namespace fl::hle
 
 #endif  // FL_HLE_LIBVIDEODEC_H_

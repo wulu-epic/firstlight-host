@@ -121,6 +121,8 @@ TEST(videodec_create_decode_delete_lifecycle) {
              0);
     void* slot = *reinterpret_cast<void**>(g.decoder + 8);
     CHECK(slot != nullptr);  // our opaque lives at dec+8
+    const auto address = reinterpret_cast<uint64_t>(g.pixels.data());
+    CHECK(!fl::hle::IsDecodedMovieSurface(address, 32, 32));
 
     CHECK_EQ(g.Decode(), 0);
     // The g201 layout pin: the decoder must be fed exactly the AU the
@@ -131,10 +133,14 @@ TEST(videodec_create_decode_delete_lifecycle) {
     CHECK_EQ(g.width(), 32u);          // forwarded to the display item
     CHECK_EQ(g.height(), 32u);
     CHECK_EQ(g.pixels[0], 0x51);       // tight I420 copied to the game buffer
+    CHECK(fl::hle::IsDecodedMovieSurface(address, 32, 32));
+    CHECK(!fl::hle::IsDecodedMovieSurface(address + 256, 32, 32));
+    CHECK(!fl::hle::IsDecodedMovieSurface(address, 64, 32));
 
     CHECK_EQ(fl::hle::VideodecDeleteDecoder(reinterpret_cast<int64_t>(g.decoder)),
              0);
     CHECK_EQ(*reinterpret_cast<void**>(g.decoder + 8), nullptr);  // 0x2f6205
+    CHECK(!fl::hle::IsDecodedMovieSurface(address, 32, 32));
 }
 
 TEST(videodec_flush_drains_the_held_tail) {

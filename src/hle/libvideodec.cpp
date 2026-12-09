@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 
 #include "../base/log.h"
 #include "../host/tp.h"
@@ -19,6 +21,14 @@ namespace fl::hle {
 namespace {
 
 VideodecDecoderFactory g_factory = nullptr;
+
+struct MovieSurface {
+    const media::VideoDecoder* decoder;
+    int width;
+    int height;
+};
+std::mutex g_surfacesMutex;
+std::map<uint64_t, MovieSurface> g_surfaces;
 
 media::VideoDecoder* MakeDecoder() {
     return g_factory != nullptr ? g_factory() : nullptr;
@@ -66,6 +76,11 @@ int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
         return 0;
     }
     CopyTightI420(f, buffer);
+    {
+        std::lock_guard lock(g_surfacesMutex);
+        g_surfaces.insert_or_assign(reinterpret_cast<uint64_t>(buffer),
+                                    MovieSurface{dec, f.width, f.height});
+    }
     // Gate 0 (plan 2026-12-06): the decode output surface's guest address
     // - the anchor the visibility verdict compares the flip buffer
     // against. Bounded: the first 8 emissions only.
@@ -92,6 +107,13 @@ void SetVideodecDecoderFactory(VideodecDecoderFactory factory) {
 // G3: cross-module read of the movie decode progress (file-scope so
 // other modules can gate post-decode diagnostics on it).
 uint32_t VideodecEmitCount() { return g_decodeEmits.load(); }
+
+bool IsDecodedMovieSurface(uint64_t address, int width, int height) {
+    std::lock_guard lock(g_surfacesMutex);
+    const auto it = g_surfaces.find(address);
+    return it != g_surfaces.end() &&
+           it->second.width == width && it->second.height == height;
+}
 
 namespace {
 // L141: bounded decode-path tracer (the first calls only - the live
@@ -226,7 +248,14 @@ int32_t FL_SYSV_ABI VideodecFlush(int64_t decoder, int64_t output,
 int32_t FL_SYSV_ABI VideodecDeleteDecoder(int64_t decoder) {
     fl::host::HostFsScope flHostFsScope;
     if (decoder == 0) return kErrorEinval;
-    delete Slot(decoder);
+    auto* dec = Slot(decoder);
+    {
+        std::lock_guard lock(g_surfacesMutex);
+        std::erase_if(g_surfaces, [dec](const auto& entry) {
+            return entry.second.decoder == dec;
+        });
+    }
+    delete dec;
     Slot(decoder) = nullptr;
     FL_LOG("fl: sceVideodecDeleteDecoder -> 0");
     return 0;

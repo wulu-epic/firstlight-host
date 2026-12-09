@@ -12,6 +12,7 @@
 #include "libgnm_queue.h"
 #include "libgnm_regstate.h"
 #include "libgnm_shblob.h"
+#include "libvideodec.h"
 #include "nids/nid_derive.h"
 #include "video_out_state.h"
 
@@ -101,13 +102,14 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
     const uint64_t psAddr = PsProgramAddr(ps);
     for (const auto& plan : exec.plans()) {
         if (plan.vertexCount == 0) continue;
-        // The sampled surface = the decoded frame (page form).
+        // Only the decoder's actual I420 outputs can use the movie
+        // renderer. The same register also names draw data and MRTs.
         const uint64_t yuvAddr =
             static_cast<uint64_t>(plan.sampledSurfacePage) << 8;
         constexpr int kYuvW = 1920;
         constexpr int kYuvH = 1080;
-        if (yuvAddr < 0x1000000ull ||
-            !ReadableRange(yuvAddr,
+        if (!IsDecodedMovieSurface(yuvAddr, kYuvW, kYuvH)) continue;
+        if (!ReadableRange(yuvAddr,
                            static_cast<uint64_t>(kYuvW) * kYuvH * 3 / 2)) {
             static unsigned skipped = 0;
             if (skipped++ < 4) {

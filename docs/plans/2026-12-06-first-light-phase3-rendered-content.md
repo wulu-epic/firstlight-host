@@ -175,10 +175,12 @@ data. The kernel-side pthread/cond storage model was VERIFIED safe
 8-byte handle). mprotect is NOT involved (0 calls logged in 400s).
 The corrupting WRITER is unidentified; ASAN build attempted and
 parked (dynamic runtime segfaults the tests), page heap via IFEO
-needs admin. The user-visible window shows GREEN TILED GARBAGE after
-the logo cards while the guest flip buffer is clean at the movie
-cards - the menu-window frames have never been BMP-captured (crashes
-and run-drift kept landing before flip 384).
+needs admin. The recovered flip 384 BMP from g7_l contains the green
+tiled static, with a checksum matching the pre-present flip log. The
+movie renderer was interpreting command-buffer bytes as I420 after
+decoder teardown. It now accepts exact I420 surfaces produced by a live
+decoder. The real title-screen draw path and intermittent pointer
+corruption remain open.
 
 ## Standing constraints (unchanged from the repo rules)
 
