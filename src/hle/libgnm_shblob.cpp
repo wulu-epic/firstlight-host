@@ -2,6 +2,7 @@
 
 #include "base/log.h"
 #include "libgnm_queue.h"
+#include "libgnm_regstate.h"
 #include "shaders/gcn_inst.h"
 #include "shaders/gcn_names.h"
 #include "shaders/gcn_spirv.h"
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 namespace fl::hle {
 namespace {
@@ -20,6 +22,24 @@ uint64_t ProgramAddrFrom(uint32_t pgmLo, uint32_t pgmHi) {
     const uint64_t joined = (static_cast<uint64_t>(pgmHi) << 32) |
                            static_cast<uint64_t>(pgmLo);
     return joined << 8;
+}
+
+void RegisterPacket(uint32_t*& dst, uint32_t opcode, uint32_t first,
+                    std::initializer_list<uint32_t> values) {
+    *dst++ = 0xc0000000u | (static_cast<uint32_t>(values.size()) << 16) | (opcode << 8);
+    *dst++ = first;
+    for (const uint32_t value : values) *dst++ = value;
+}
+
+void PadRegisterSpan(uint32_t* dst, uint32_t* end) {
+    const auto remaining = static_cast<uint32_t>(end - dst);
+    if (remaining == 0) return;
+    if (remaining == 1) {
+        *dst = 0x80000000u;  // single-word type-2 padding
+        return;
+    }
+    *dst++ = 0xc0001000u | ((remaining - 2) << 16);
+    while (dst != end) *dst++ = 0;
 }
 
 } // namespace
@@ -188,6 +208,45 @@ bool DecodeVsStageRegs(const uint32_t* words, VsStageRegs* out) {
     out->pos_format = words[5];
     out->vs_out_ctl = words[6];
     return true;
+}
+
+void EmitVsShaderRegisters(uint32_t* buffer, uint32_t capacity,
+                           uint64_t payload, uint32_t modifier) {
+    constexpr uint32_t kRealWords = 15;
+    if (buffer == nullptr || capacity < kRealWords ||
+        !ReadableRange(payload, 7 * sizeof(uint32_t))) return;
+    VsStageRegs vs{};
+    if (!DecodeVsStageRegs(reinterpret_cast<const uint32_t*>(payload), &vs)) return;
+    constexpr uint32_t kModifierMask = 0x030003c0u;
+    if (modifier != 0 && (modifier & ~kModifierMask) == 0) {
+        vs.rsrc1 = (vs.rsrc1 & ~kModifierMask) | modifier;
+    }
+    auto* dst = buffer;
+    RegisterPacket(dst, 0x76, 0x48, {vs.pgm_lo, vs.pgm_hi, vs.rsrc1, vs.rsrc2});
+    RegisterPacket(dst, 0x69, 0x207, {vs.vs_out_ctl});
+    RegisterPacket(dst, 0x69, 0x1b1, {vs.vsout_config});
+    RegisterPacket(dst, 0x69, 0x1c3, {vs.pos_format});
+    PadRegisterSpan(dst, buffer + capacity);
+    RegStateOnSetVs(vs);
+    DumpShaderProgram("VS", VsProgramAddr(vs), vs.rsrc1, vs.rsrc2);
+}
+
+void EmitPsShaderRegisters(uint32_t* buffer, uint32_t capacity, uint64_t payload) {
+    constexpr uint32_t kRealWords = 26;
+    if (buffer == nullptr || capacity < kRealWords ||
+        !ReadableRange(payload, 12 * sizeof(uint32_t))) return;
+    PsStageRegs ps{};
+    if (!DecodePsStageRegs(reinterpret_cast<const uint32_t*>(payload), &ps)) return;
+    auto* dst = buffer;
+    RegisterPacket(dst, 0x76, 0x08, {ps.pgm_lo, ps.pgm_hi, ps.rsrc1, ps.rsrc2});
+    RegisterPacket(dst, 0x69, 0x1c4, {ps.z_format, ps.col_format});
+    RegisterPacket(dst, 0x69, 0x1b3, {ps.ps_in_ena, ps.ps_in_addr});
+    RegisterPacket(dst, 0x69, 0x1b6, {ps.ps_in_control});
+    RegisterPacket(dst, 0x69, 0x1b8, {ps.baryc_cntl});
+    RegisterPacket(dst, 0x69, 0x203, {ps.reserved0});  // DB_SHADER_CONTROL
+    RegisterPacket(dst, 0x69, 0x08f, {ps.reserved1});  // CB_SHADER_MASK
+    PadRegisterSpan(dst, buffer + capacity);
+    RegStateOnSetPs(ps);
 }
 
 uint64_t VsProgramAddr(const VsStageRegs& regs) {

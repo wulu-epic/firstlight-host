@@ -62,6 +62,10 @@ uint64_t PsProgramAddr(const PsStageRegs& regs);
 // Program address = (pgm_hi << 32 | pgm_lo) << 8 (256B aligned).
 uint64_t VsProgramAddr(const VsStageRegs& regs);
 
+void EmitVsShaderRegisters(uint32_t* buffer, uint32_t capacity,
+                           uint64_t payload, uint32_t modifier);
+void EmitPsShaderRegisters(uint32_t* buffer, uint32_t capacity, uint64_t payload);
+
 // GnmEsStageRegisters (0x10 bytes = 4 dwords): export shader stage
 // (hull-shader predecessor). ABI layout pinned from the published Gnm
 // reference (opengnm); NOT yet cross-verified against a live boot

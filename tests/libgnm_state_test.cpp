@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 
+#include "gpu/draw_executor.h"
 #include "gpu/pm4_decode.h"
 #include "gpu/pm4_recorder.h"
 #include "hle/libgnm_state.h"
@@ -45,6 +46,27 @@ TEST(gnm_state_emit_refuses_without_advancing) {
     uint32_t buf[4] = {0, 0, 0, 0};
     CHECK_EQ(GnmEmitStatePlaceholder(reinterpret_cast<int64_t>(buf), 0), 1u);
     CHECK_EQ(buf[0], 0u);  // nothing written on refusal
+}
+
+TEST(gnm_graphics_shader_emitters_bind_programs_in_command_stream_order) {
+    const uint32_t vs[7] = {0x1234567, 0, 0, 0, 1, 2, 3};
+    const uint32_t ps[12] = {0x765432, 0, 0, 0, 4, 5, 6, 7, 8, 9, 10, 11};
+    constexpr size_t kVsWords = 29;
+    constexpr size_t kPsWords = 40;
+    uint32_t commands[kVsWords + kPsWords + 3]{};
+    CHECK_EQ(fl::hle::GnmEmitVsState(reinterpret_cast<int64_t>(commands), kVsWords,
+                                    reinterpret_cast<int64_t>(vs)), 0u);
+    CHECK_EQ(fl::hle::GnmEmitPsState(reinterpret_cast<int64_t>(commands + kVsWords),
+                                    kPsWords, reinterpret_cast<int64_t>(ps)), 0u);
+    const size_t draw = kVsWords + kPsWords;
+    commands[draw] = 0xc0012d00u;
+    commands[draw + 1] = 3;
+    commands[draw + 2] = 2;
+    fl::gpu::FrameExecutor executor;
+    fl::gpu::Pm4DecodeBuffer(commands, draw + 3, executor);
+    CHECK_EQ(executor.plans().size(), 1u);
+    CHECK_EQ(executor.plans().front().vsProgramAddress, 0x123456700ull);
+    CHECK_EQ(executor.plans().front().psProgramAddress, 0x76543200ull);
 }
 
 TEST(gnm_state_names_derive_to_pinned_nids) {

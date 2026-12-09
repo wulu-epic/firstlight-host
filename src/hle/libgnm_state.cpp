@@ -7,8 +7,6 @@
 #include "libgnm_regstate.h"
 #include "libgnm_regs.h"
 #include "libgnm_shblob.h"
-#include "libvideodec.h"
-#include "libvideodec.h"
 #include "nids/nid_derive.h"
 
 namespace fl::hle {
@@ -51,33 +49,6 @@ uint64_t EmitStateSpanCore(int64_t cmd, int64_t sizeInDwords) {
 // per session 33's F-rows) as a raw blob and tries the given decoder
 // on it. Missing/zero pointers or a decode failure are logged (not
 // silently swallowed) and skipped - never a fabricated tracker entry.
-void TryPostVsFromPayload(int64_t a3) {
-    if (a3 == 0) return;
-    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
-    VsStageRegs vs{};
-    if (!DecodeVsStageRegs(raw, &vs)) {
-        FL_LOG("fl: gnm-state-emit VS decode FAILED a3=%llx (tracker NOT updated)",
-               static_cast<unsigned long long>(a3));
-        return;
-    }
-    RegStateOnSetVs(vs);
-    DumpShaderProgram("VS", VsProgramAddr(vs), vs.rsrc1, vs.rsrc2);
-}
-
-void TryPostPsFromPayload(int64_t a3) {
-    if (a3 == 0) return;
-    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
-    PsStageRegs ps{};
-    if (!DecodePsStageRegs(raw, &ps)) {
-        FL_LOG("fl: gnm-state-emit PS decode FAILED a3=%llx (tracker NOT updated)",
-               static_cast<unsigned long long>(a3));
-        return;
-    }
-    RegStateOnSetPs(ps);
-    if (VideodecEmitCount() >= 1)
-        DumpShaderProgram("PS", PsProgramAddr(ps), ps.rsrc1, ps.rsrc2);
-}
-
 void TryPostEsFromPayload(int64_t a3) {
     if (a3 == 0) return;
     const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
@@ -233,7 +204,11 @@ uint64_t FL_SYSV_ABI GnmEmitVsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3, int64_t a4, int64_t a5,
                                     int64_t a6) {
     const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
-    TryPostVsFromPayload(a3);
+    if (rc == 0) {
+        EmitVsShaderRegisters(reinterpret_cast<uint32_t*>(cmd),
+                              static_cast<uint32_t>(sizeInDwords), a3,
+                              static_cast<uint32_t>(a4));
+    }
     DumpEmitArgs("VS", a4, a5, a6);
     return rc;
 }
@@ -242,7 +217,10 @@ uint64_t FL_SYSV_ABI GnmEmitPsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3, int64_t a4, int64_t a5,
                                     int64_t a6) {
     const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
-    TryPostPsFromPayload(a3);
+    if (rc == 0) {
+        EmitPsShaderRegisters(reinterpret_cast<uint32_t*>(cmd),
+                              static_cast<uint32_t>(sizeInDwords), a3);
+    }
     DumpEmitArgs("PS", a4, a5, a6);
     return rc;
 }
