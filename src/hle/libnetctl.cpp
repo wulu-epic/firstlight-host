@@ -80,7 +80,7 @@ int64_t FL_SYSV_ABI NetctlRegisterCallback(int64_t handler, int64_t arg,
     return 0;
 }
 
-// G7-52 (revert with investigation 9): the generic -1 stubs sent the
+// G7-53 (fix, kept): the generic -1 stubs sent the
 // engine's wwsPlatform translator into its fatal "Unknown error -1" path.
 // Teardown of a never-started monitor is an honest success.
 int64_t FL_SYSV_ABI NetctlTerm() {

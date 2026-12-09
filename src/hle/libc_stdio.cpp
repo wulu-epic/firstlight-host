@@ -11,10 +11,8 @@
 #include <unordered_set>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <intrin.h>
-
-#include "hle/diag_hooks.h"
 #include <windows.h>
+#include <intrin.h>
 #endif
 
 #include "base/log.h"
@@ -72,36 +70,6 @@ bool ReadableCString(const char* p) {
 
 void Reject(const char* fn, const char* what, const void* observed, const void* caller) {
     FL_LOG("fl: FILE-guard %s REJECT %s=%p caller=%p", fn, what, observed, caller);
-    // G7-50 (revert with investigation 9): the death window's precursor
-    // - dump all threads so the corrupting writer's other activity is
-    // visible at the same instant. Bounded to the first 3 rejects.
-    static std::atomic<uint32_t> n{0};
-    if (n.fetch_add(1) < 3 && g_threadDumpFn != nullptr) g_threadDumpFn();
-    // G7-50 (revert with investigation 9): the rejecting thread's own
-    // stack - DumpThreadsNow cannot suspend the caller, yet the EH-trap
-    // chain (ret pointing into heap blocks) lives exactly here. Read
-    // 24 qwords at the caller's rsp (ReadProcessMemory never faults).
-    static std::atomic<uint32_t> m{0};
-    if (m.fetch_add(1) < 3) {
-        const void* retAddrSlot = _AddressOfReturnAddress();
-        const uintptr_t rsp = reinterpret_cast<uintptr_t>(retAddrSlot);
-        std::fprintf(stderr, "fl: FILE-guard reject rsp=%llx slots:",
-                     static_cast<unsigned long long>(rsp));
-        for (int i = 0; i < 24; ++i) {
-            uint64_t q = 0;
-            SIZE_T got = 0;
-            if (ReadProcessMemory(GetCurrentProcess(),
-                                  reinterpret_cast<const void*>(rsp + i * 8),
-                                  &q, sizeof q, &got) && got == sizeof q) {
-                std::fprintf(stderr, " %016llx",
-                             static_cast<unsigned long long>(q));
-            } else {
-                std::fprintf(stderr, " ??");
-            }
-        }
-        std::fprintf(stderr, "\n");
-        std::fflush(stderr);
-    }
 }
 
 bool Issued(void* f) {
@@ -113,22 +81,10 @@ bool Issued(void* f) {
 void NoteIssued(FILE* f) {
     std::lock_guard<std::mutex> lock(FileGuardMutex());
     IssuedFiles().insert(f);
-    // G7-46 probe (revert with investigation 9): correlate the fprintf
-    // REJECT address with the file's lifecycle - was it ever issued, and
-    // was it closed (freed -> CRT heap reuse makes stale guest FILE*
-    // handles point at unrelated objects)? Bounded to 32 events.
-    static std::atomic<uint32_t> n{0};
-    if (n.fetch_add(1) < 32) {
-        FL_LOG("fl: FILE-guard ISSUE file=%p", static_cast<void*>(f));
-    }
 }
 void NoteClosed(FILE* f) {
     std::lock_guard<std::mutex> lock(FileGuardMutex());
     IssuedFiles().erase(f);
-    static std::atomic<uint32_t> n{0};
-    if (n.fetch_add(1) < 32) {
-        FL_LOG("fl: FILE-guard CLOSE file=%p", static_cast<void*>(f));
-    }
 }
 
 const void* Caller() {
@@ -253,41 +209,7 @@ int32_t FL_SYSV_ABI LcFprintf(VA_PARAMS) {
         // Session 29, E50: the engine reached fprintf with a stream that
         // is not a host FILE*; fputs(stream) crashed inside the DEBUG
         // CRT's file-lock path. Reject honestly with the guest caller.
-        // G7-52 (revert with investigation 9): the rejected write is the
-        // engine's OWN error report - the format string and first args
-        // name what failed. Read them through ReadProcessMemory (never
-        // faults) and bound the dump.
         Reject("fprintf", "file", f, Caller());
-        {
-            static std::atomic<uint32_t> n{0};
-            if (n.fetch_add(1) < 8) {
-                auto safeStr = [](uint64_t p) {
-                    if (p == 0) return std::string("(null)");
-                    char b[96] = {};
-                    SIZE_T got = 0;
-                    if (!ReadProcessMemory(GetCurrentProcess(),
-                                           reinterpret_cast<const void*>(p),
-                                           b, sizeof b - 1, &got) ||
-                        got == 0)
-                        return std::string("(unreadable)");
-                    b[got] = 0;
-                    for (size_t i = 0; i < got; ++i) {
-                        if (b[i] == 0) break;
-                        if ((unsigned char)b[i] < 0x20 || (unsigned char)b[i] > 0x7e)
-                            b[i] = '?';
-                    }
-                    return std::string(b);
-                };
-                // SysV: file in rdi, fmt in rsi, integer args in rdx,rcx,r8,r9.
-                std::fprintf(stderr,
-                             "fl: fprintf-reject fmt=\"%s\" args=%llx %llx %llx "
-                             "%llx\n",
-                             safeStr(rsi).c_str(),
-                             (unsigned long long)rdx, (unsigned long long)rcx,
-                             (unsigned long long)r8, (unsigned long long)r9);
-                std::fflush(stderr);
-            }
-        }
         return -1;
     }
     char buf[4096];

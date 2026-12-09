@@ -46,9 +46,7 @@ const auto kTrapFns = MakeTraps(std::make_index_sequence<TrapMap::kCapacity>{});
 }  // namespace
 
 TrapMap::PreRecordHook TrapMap::preRecordHook_ = nullptr;
-TrapMap::PreRecordHook TrapMap::postRecordHook_ = nullptr;
 
-void TrapMap::SetPostRecordHook(PreRecordHook hook) { postRecordHook_ = hook; }
 
 void TrapMap::SetPreRecordHook(PreRecordHook hook) { preRecordHook_ = hook; }
 
@@ -68,7 +66,6 @@ uint64_t TrapMap::Record(uint64_t id, uint64_t ret, uint64_t xa, uint64_t xb,
     if (live_ == nullptr || id >= live_->used_) return 0xFFFFFFFFull;
     Context& c = live_->contexts_[id];
     if (preRecordHook_ != nullptr) preRecordHook_(c.key.module.c_str());
-    if (postRecordHook_ != nullptr) postRecordHook_(c.key.module.c_str());
     c.count += 1;
     const std::string nid = NidString11(c.key.nid);
     const char* name = NidDb::FindName(nid);

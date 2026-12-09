@@ -31,7 +31,6 @@
 #include "base/sysv.h"
 #include "elf/elf_image.h"
 #include "elf/self_image.h"
-#include "hle/diag_hooks.h"
 #include "hle/libc_all.h"
 #include "hle/archive_ops.h"
 #include "hle/fios2_core.h"
@@ -301,18 +300,6 @@ int main(int argc, char** argv) {
     // kicks and waits before the next kick, so kick-time-only execution
     // deadlocks the frame loop; every GNM trap processes pending fences.
     fl::hle::GnmQueueInstallTrapHook();
-    fl::hle::SetThreadDumpFn(&fl::bootdiag::DumpThreadsNow);
-    // G7-50 (revert with investigation 9): the libc trap class hosts the
-    // EH machinery deaths (XKRegsFpEpk catchReturnFromMain); dump all
-    // threads at the first 2 libc traps so the torn chain is visible
-    // with every thread's RA at the same instant.
-    fl::nids::TrapMap::SetPostRecordHook([](const char* module) {
-        static std::atomic<uint32_t> n{0};
-        if (module != nullptr && std::strcmp(module, "libc") == 0 &&
-            n.fetch_add(1) < 2 && fl::hle::g_threadDumpFn != nullptr) {
-            fl::hle::g_threadDumpFn();
-        }
-    });
     // ADR-014 revision: fios2 completions are delivered on the runtime
     // worker thread (the real-hardware async contract).
     fl::hle::Fios2CompletionStartWorker();

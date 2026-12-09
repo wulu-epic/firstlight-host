@@ -26,7 +26,7 @@ int64_t FL_SYSV_ABI NetSocket(int64_t namePtr, int64_t domain, int64_t type,
     return -1;
 }
 
-// G7-52 (revert with investigation 9): sceNetTerm returning the generic -1
+// G7-53 (fix, kept): sceNetTerm returning the generic -1
 // sent the engine's wwsPlatform error translator into its fatal "Unknown
 // error -1" path, which cascaded through the EH unwind into the crash.
 // Teardown of a stack that was never started is an honest success.

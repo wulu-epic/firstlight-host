@@ -52,11 +52,6 @@ class TrapMap {
     using PreRecordHook = void (*)(const char* module);
     static void SetPreRecordHook(PreRecordHook hook);
     static PreRecordHook preRecordHook_;
-    // G7-50: a second slot so the boot harness can observe libc traps
-    // (the death window's EH-trap precursors) without displacing the
-    // GnmDriver pump hook.
-    static void SetPostRecordHook(PreRecordHook hook);
-    static PreRecordHook postRecordHook_;
     static TrapMap* live_;  // the map receiving Record() calls
 };
 
