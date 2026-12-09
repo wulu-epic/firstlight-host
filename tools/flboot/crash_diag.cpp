@@ -10,6 +10,7 @@
 #endif
 
 #include "host/crash_guard.h"
+#include "sse4a.h"
 #include "host/tp.h"
 #include "host/tp_heal.h"
 #include "nids/nid_db.h"
@@ -117,6 +118,14 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         if (code == 0x4001000aul || code == 0x40010006ul ||
             code == 0x406d1388ul) {
             return EXCEPTION_CONTINUE_SEARCH;
+        }
+        // Gate C (G7-54): SSE4a bit-field instructions (EXTRQ/INSERTQ)
+        // are undefined on the Intel host CPU and #UD as 0xC000001D -
+        // the PS4's AMD Jaguar CPU has them. Emulate on the CONTEXT and
+        // resume; anything else falls through to the real report.
+        if (code == 0xC000001Dul &&
+            fl::bootdiag::TryEmulateSse4a(ex)) {
+            return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
     const char* stub = "?";
@@ -469,6 +478,7 @@ bool TryEmulateFsRead(PCONTEXT c, void* tcb) {
 
 void InstallCrashFilter(const fl::nids::Registry* reg, uint64_t tlsTcb,
                         uint64_t loadBias) {
+    fl::bootdiag::SetSse4aLoadBias(loadBias);
     g_reg = reg;
     g_tlsTcb = tlsTcb;
     g_loadBias = loadBias;

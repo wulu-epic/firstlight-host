@@ -204,6 +204,8 @@ add_executable(fl_tests
   tests/host_tp_test.cpp
   tests/crash_guard_test.cpp
   tests/safe_read_test.cpp
+  tests/sse4a_test.cpp
+  tools/flboot/sse4a.cpp
   tests/tls_template_test.cpp
   tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
@@ -294,6 +296,7 @@ target_link_libraries(flpkg PRIVATE fl_host)
 add_executable(flboot
   tools/flboot/main.cpp
   tools/flboot/crash_diag.cpp
+  tools/flboot/sse4a.cpp
   tools/flboot/thread_dump.cpp
   tools/flboot/boot_splash.cpp
   tools/flboot/scene_probe.cpp
