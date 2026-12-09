@@ -81,6 +81,13 @@ TEST(pm4_decode_truncated_tail_stops_cleanly) {
     CHECK_EQ(rec.records()[0].opcode, 0x69u);
 }
 
+TEST(pm4_decode_does_not_read_payload_past_a_trailing_nop_header) {
+    const uint32_t cb[] = {0xc0001000u, 0, 0xc0001000u};
+    Pm4Recorder rec;
+    CHECK_EQ(Pm4DecodeBuffer(cb, 3, rec), 1);
+    CHECK_EQ(rec.records().size(), 1u);
+}
+
 TEST(pm4_decode_histogram_counts_every_opcode) {
     std::vector<uint32_t> cb;
     for (int i = 0; i < 3; ++i) {

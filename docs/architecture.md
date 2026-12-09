@@ -63,6 +63,11 @@ chain and skipped a required engine phase (PROGRESS.md session 26).
 packets -> command processor interprets (DCB draw / CCB state / ACB compute)
 -> Vulkan calls (runtime-loaded loader; the measured runtime is
 1.4-class); GCN shader binaries -> SPIR-V on first sight (cached).
+The PM4 draw planner snapshots VS and PS program addresses and shader
+user data for auto-indexed, indexed, and indirect draws. It records
+indexed buffer addresses and resolves indirect argument offsets against
+the active `SET_BASE` packet. The movie Vulkan path consumes auto-indexed
+plans from live decoder surfaces.
 The G5 movie draw renders into the registered flip buffer. The Vulkan
 presenter fits that BGRA frame to the current swapchain extent while
 preserving its aspect ratio.

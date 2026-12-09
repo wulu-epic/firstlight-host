@@ -29,6 +29,7 @@ struct NameEntry {
 // the 0x69/0x76 swap and the 0x40/0x47/0x48/0x49/0x50/0x58 names.
 constexpr NameEntry kNames[] = {
     {0x10, "NOP"},              // count-0 shape = the platform NOP pad
+    {0x11, "SET_BASE"},
     {0x15, "DISPATCH_DIRECT"},  // compute group dimensions and initiator
     {0x20, "unk-0x20"},         // the pred CB-tail packet (g203)
     {0x24, "DRAW_INDIRECT"},
@@ -122,6 +123,7 @@ int Pm4DecodeBuffer(const uint32_t* words, size_t nWords, ICommandSink& sink) {
         // a plausible header (type-3, known opcode, small count, fits
         // the buffer). Logged so the heuristic is never silent.
         if (h == 0xC0001000u) {
+            if (nWords - i < 2) break;
             Pm4Packet np{};
             np.header = h;
             np.opcode = Opcode3(h);

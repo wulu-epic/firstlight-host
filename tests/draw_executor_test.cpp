@@ -141,6 +141,46 @@ TEST(draw_executor_draw_packet_decodes_and_names) {
     CHECK_EQ(rec.records()[1].payload[0], 3u);
 }
 
+TEST(draw_executor_captures_indexed_and_indirect_draws_in_packet_order) {
+    std::vector<uint32_t> cb;
+    SetSh(cb, 0x48, {0x12345678, 1});
+    SetSh(cb, 0x08, {0x01234567, 0});
+    SetContext(cb, 0x318, {0x900});
+    cb.insert(cb.end(), {Type3Header(4, 0x27), 8, 0x02345678, 2, 6, 0});
+    cb.insert(cb.end(), {Type3Header(2, 0x11), 1, 0x02345900, 2});
+    SetSh(cb, 0x08, {0x11111111});
+    cb.insert(cb.end(), {Type3Header(3, 0x24), 32, 0x4e, 0x4f, 2});
+    Pm4Recorder rec;
+    FrameExecutor exec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    const auto& indexed = exec.plans()[0];
+    CHECK(indexed.kind == fl::gpu::DrawKind::Indexed);
+    CHECK_EQ(indexed.vsProgramAddress, 0x11234567800ull);
+    CHECK_EQ(indexed.psProgramAddress, 0x123456700ull);
+    CHECK_EQ(indexed.mrtBasePage, 0x900u);
+    CHECK_EQ(indexed.indexAddress, 0x202345678ull);
+    CHECK_EQ(indexed.vertexCount, 6u);
+    const auto& indirect = exec.plans()[1];
+    CHECK(indirect.kind == fl::gpu::DrawKind::Indirect);
+    CHECK_EQ(indirect.psProgramAddress, 0x1111111100ull);
+    CHECK_EQ(indirect.indirectArgumentsAddress, 0x202345920ull);
+    CHECK_EQ(indirect.indirectBaseVertexSgpr, 0x4eu);
+    CHECK_EQ(indirect.indirectStartInstanceSgpr, 0x4fu);
+}
+
+TEST(draw_executor_ignores_draw_packets_with_short_bodies) {
+    std::vector<uint32_t> cb{
+        Type3Header(0, 0x2d), 4,
+        Type3Header(3, 0x27), 4, 0, 0, 4,
+        Type3Header(2, 0x24), 0, 0, 0,
+    };
+    Pm4Recorder rec;
+    FrameExecutor exec;
+    Run(cb, exec, rec);
+    CHECK_TRUE(exec.plans().empty());
+}
+
 TEST(draw_executor_reset_clears_everything) {
     std::vector<uint32_t> cb;
     SetSh(cb, 0x0C, {0x42});

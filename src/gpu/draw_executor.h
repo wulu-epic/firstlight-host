@@ -1,6 +1,6 @@
 // G5 slice 2: the frame-executor seam. The decoded PM4 stream feeds a
 // STATE MODEL (the user-data slots, the sampled surface, the MRT base)
-// plus one DrawPlan per DRAW_INDEX_AUTO - the state snapshot at
+// plus one DrawPlan per supported draw packet - the state snapshot at
 // the draw moment. The Vulkan executor plugs into this model (the
 // instant-GPU counter executor runs BESIDE it, unchanged).
 //
@@ -29,14 +29,24 @@
 
 namespace fl::gpu {
 
+enum class DrawKind { Auto, Indexed, Indirect };
+
 struct DrawPlan {
+    DrawKind kind = DrawKind::Auto;
+    uint64_t vsProgramAddress = 0;
+    uint64_t psProgramAddress = 0;
+    uint64_t indexAddress = 0;
+    uint64_t indirectArgumentsAddress = 0;
     uint32_t vertexCount = 0;
+    uint32_t maxIndexCount = 0;
     uint32_t drawInitiator = 0;
-    uint32_t userDataPs[8] = {};   // SH rel 0x0C..0x13 at draw time
-    uint32_t userDataVs[8] = {};   // SH rel 0x4C..0x53 at draw time
+    uint32_t indirectBaseVertexSgpr = 0;
+    uint32_t indirectStartInstanceSgpr = 0;
+    uint32_t userDataPs[16] = {};  // SH rel 0x0C..0x1B at draw time
+    uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
-    uint32_t indexType = 0;           // INDEX_TYPE payload (0 = none)
+    uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
 };
 
 class FrameExecutor : public ICommandSink {
@@ -51,6 +61,7 @@ class FrameExecutor : public ICommandSink {
 
   private:
     DrawPlan state_{};
+    uint64_t indirectBaseAddress_ = 0;
     std::vector<DrawPlan> plans_;
 };
 

@@ -101,7 +101,7 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
     const uint64_t vsAddr = VsProgramAddr(vs);
     const uint64_t psAddr = PsProgramAddr(ps);
     for (const auto& plan : exec.plans()) {
-        if (plan.vertexCount == 0) continue;
+        if (plan.kind != fl::gpu::DrawKind::Auto || plan.vertexCount == 0) continue;
         // Only the decoder's actual I420 outputs can use the movie
         // renderer. The same register also names draw data and MRTs.
         const uint64_t yuvAddr =
