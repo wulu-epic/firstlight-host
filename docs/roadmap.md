@@ -122,6 +122,15 @@ restricting movie rendering to decoded surfaces). Runs now pass the
 365-flip deadlock into the title world; open items: per-draw VS/PS
 register bindings (the state emitters wrote NOPs) and the still
 unidentified corrupting writer (PROGRESS.md G7 standing block).
+Resolution (session 43): the "corrupting writer" was the guest's own
+teardown - the shader-cache open failed ENOENT silently (empty fios2
+mount without --game-root, plus the silent -1 net stubs), the boot
+gate failed, guest main skipped init, and the CRT global disposer
+zeroed the GNM fence table under live workers. With --game-root set
+the boot gate passes and the engine presents 150+ frames at
+1920x1080 (window captures are black = the correct pre-draw state).
+The G7 gate is now the nvoglv64 fault at the first real shader
+pipeline (PROGRESS.md INVESTIGATION 10, G7-54).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

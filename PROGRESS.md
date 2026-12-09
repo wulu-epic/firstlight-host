@@ -2,20 +2,24 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-08 - **Phase 3, G5 splash verified.**
-  With `--no-splash`, the engine renders the decoded movie through its
-  own translated Vulkan draws. Window capture shows the upright, fully
-  fitted publisher title and legal text. E127-E136 pin the PM4 register,
-  shader interface, vertex fetch, and packed color export fixes. Clang-cl
-  and MSVC CTest finish cleanly (480 / 479 unit tests).
-- **Next gate: G6, the first post-splash screen.** Capture the first
-  submissions after movie decode stops and identify the intended first
-  screen, the current render target, and which draw or state is missing.
-  The G5 renderer still uses the first executable movie plan and host
-  I420-to-BGRA staging. Track color parity and general render-target
-  routing as separate follow-ups.
-- Still open: bootdiag first-chance exception labeling and self-fault
-  (E113), plus the fios2 completion queue growth fault from the AG run.
+- **Last updated:** 2026-12-09 - **Phase 3, G7: the boot gate PASSES and
+  the engine presents.** The long "EH corruption" crash family resolved
+  as NEITHER: the guest was silently quitting because the shader-cache
+  open returned silent ENOENT (two roots: test runs omitting
+  `--game-root`, so the fios2 mount was empty; plus the silent generic
+  -1 net stubs feeding the wws error translator at teardown). With the
+  mount set, the all_shaders.xpp gate object reaches state 4, 30+ fios2
+  ops deliver st=0, and the engine presents 150+ frames at 1920x1080
+  (window-owned capture: logs/g8_live_*.png, black = the correct
+  pre-draw state). The GNM fence-table zeroing is the guest's own
+  legitimate teardown path (page-guard proof, G7-53). Suite 518 clang /
+  517 MSVC; probes of the closed arc reverted (02b3f2f).
+- **Next gate: G7-54 (new INVESTIGATION 10).** The first REAL shader
+  pair translates (vs 563 / ps 955 words) and the process faults
+  DETERMINISTICALLY inside nvoglv64.dll at the first in-process
+  vkCreateGraphicsPipelines (rip 0x212b63a9 constant across runs;
+  the canary's synthetic pair passes). Open items carried: G6-29
+  descriptor-model follow-ups and the E113 bootdiag labeling notes.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -108,12 +112,19 @@ Legend: ? done - ? in progress - ? blocked (needs user input) - ? planned
 
 ## Current Phase
 
-**Phase 3, G7 (2026-12-09).** The post-logo green static is resolved at
-the captured flip 384 (G7-18). The live title load reaches indexed and
-indirect draw calls; their emission is tested, and the VS/PS real
-register packets land in the state emitters (wip a8bedfb). Title
-rendering and the intermittent guest pointer fault (the corrupting
-writer, G7-27) remain open.
+**Phase 3, G7 (2026-12-09, session 43 close).** The post-logo green
+static is resolved at the captured flip 384 (G7-18); the PM4 walker
+advances every packet by its TRUE span (G7-40, 10018d3); the granule
+lifetime is process-global and Commit hands zeroed pages (G7-48/49,
+7eadc99); and the long "EH corruption" death chain is RESOLVED as a
+silent guest quit plus a teardown race (G7-52/53, 8f2772f): the
+shader-cache open returned silent ENOENT, the all_shaders.xpp gate
+object never reached state 4, guest main (FUN_0030ca70) skipped init,
+and the CRT global teardown disposed the GNM fence table under live
+workers. With --game-root set the engine now boots through the gate
+and presents 150+ frames at 1920x1080. REMAINING G7 gate: the first
+real shader pipeline faults deterministically inside nvoglv64.dll
+(INVESTIGATION 10 below, G7-54).
 
 **The boot pipeline reaches real draw calls (session 30).** The long
 cascade that owned sessions 28e-30 is fully root-caused and closed:
@@ -429,11 +440,52 @@ the vkCreateShaderModule crash.** RESOLVED (L156).
     own MRT->flip blit is our stand-in; a known-difference to record).
 ## Open investigation (skill ?3/?5) - STANDING BLOCK
 
+**INVESTIGATION 10 (session 43, opened 2026-12-09): the first REAL
+shader pipeline faults deterministically inside nvoglv64.dll.**
+OBJECTIVE: the title-load path's first in-process
+vkCreateGraphicsPipelines (the game's own shaders, vs 563 / ps 955
+words) faults (0xc0000005, rip nvoglv64+0x212b63a9 constant across
+runs); the disposable canary child with the synthetic pair passes
+(ADR-023 gate, exit=0 ok=1). This is investigation 8's fault FAMILY
+recurring at the title-load stage with the real game's pipeline
+inputs - prior art E85-E113 (the destroyed-attachment-view verdict,
+the driver-object sentinel shapes, the implicit-layer exonerations).
+- CONFIRMED FACTS: with --game-root set the boot gate passes and the
+  engine presents 150+ frames 1920x1080 (G7-53); the crash lands
+  right after the first real vs/ps translation logs (g8_shaders3
+  line 17719..17753, g8_time3 line 10802, g8_noguard2 line ...)
+  with the rip constant across independent runs; the presents
+  continue up to ~1.5s after the first frame and the process dies
+  inside the driver call. Window-owned captures of the live window
+  are pure black = the correct pre-draw state (no pipeline has ever
+  been created).
+
+### Hypotheses (skill ?3)
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H1 | our in-process pipeline INPUTS for the real pair (vertex input state, render pass formats, descriptor/push layout, texel-buffer buffer views) hit a driver validation path the canary's synthetic pair never takes | the crash follows the first real translation only; the canary passes 3/3 | the crash could be process-state pollution (H2) rather than input shape | dump the exact VkGraphicsPipelineCreateInfo + dependent objects of the first real create (bounded probe), then replay those inputs in canharness 'rec'-style with the real shaders | fault reproduces outside flboot = H1; no fault = H2/H3 | half session |
+| H2 | process-state pollution (investigation 8's E100/E105 class): the driver's own arena/heap object carries a garbage or uncommitted-reserve value because of OUR low-VA 1:1 maps, the VEH filter, or the guest-TCB wrfsbase bystanders | E100 measured the driver faulting on a 267MB MEM_RESERVE+PAGE_NOACCESS arena; E105 dumped the interior-cleared object with the 0x0000000F00000000 sentinel | investigation 8's environmental family was DISPROVEN down to the lifetime bug (E112/E113) - the fault had an OUR-code cause after all | memory-query the new fault's access address + dump the faulting object's bytes at the crash (extend the GUEST CRASH diag for nvoglv64-frame faults) | the access shape names the culprit class (uncommitted reserve vs freed object) | one run + diag extension |
+| H3 | a destroyed-too-early object lifetime (the E112 class recurring): a descriptor pool/set, buffer view, sampler, or render-pass object is destroyed before the driver reads it during the real pipeline create | E112 proved exactly this class for the framebuffer view; the G7 descriptor model (INVESTIGATION 9's texel-buffer bindings) creates NEW view objects the old code never had | the fault fires at CREATE not RECORD, so render-pass attachment lifetimes are not in scope | lifetime audit of the first real create path (grep destroys in vulkan_draw_pipe between translation and create) | a destroy-before-create-consumes found = H3 | small |
+
+### Evidence ledger (skill ?5)
+| Row | Class | Observation |
+|---|---|---|
+| G7-52 | FACT | the rejected fprintf was the engine's OWN error report: fmt="wwsPlatformNetworkTranslateError: Unknown error %d %s:%i" args=(-1, 0xa9b662, 0xb7, 0x40) - a service returned the generic -1 and the wws translator entered its fatal path (probe reverted 02b3f2f; g8_watch6.log line 766 + Ghidra FUN_0084e0c0 = the TCB-chain walk at 0x84e0e1 on the same thread) |
+| G7-53 | FACT |FULL CHAIN decoded and fixed: fios2 mount empty (test runs without --game-root) -> all_shaders.xpps open = 0x80020002 ENOENT -> the all_shaders.xpp registry object (FUN_00387f00, class via FUN_00387730/FUN_00383c50, state field +0x88) never reaches state 4 -> boot gate FUN_004ea670 returns 0 -> guest main FUN_0030ca70 skips init -> CRT global teardown (FUN_001c5770 via FUN_0030d670/FUN_0030ca70) disposes the GNM fence table (FUN_0018d1f0 NULLs DAT_00f2e0b0) under live workers -> FUN_0018d5e0's slot push faults at address 0x8 (evidence: g8_shaders1/2 logs - ENOENT with no game-root, the RESOLVE-FAIL line; g8_shaders3 - st=0 ops + 150+ presents with game-root; Ghidra decompiles FUN_004ea670/FUN_0030cc00/FUN_0030ccd0/FUN_004efaf0/FUN_001c5770) resolved|
+| G7-54 | FACT |the NEW gate: rip = nvoglv64+... (host 0x7ffc212b63a9) CONSTANT across independent runs (g8_shaders3 line 17753, g8_time3 line 10802, g8_cap2/cap3); code@rip bytes are a clean function prologue (the crash diag's rip-32 dump); the crash lands right after "[g5-draw] vs translate=1 words=563" + "ps translate=1 words=955" with the canary already ok=1 (logs g8_shaders3/g8_time3/g8_noguard2/g8_time8) open - the G7-54 first action|
+
+## Superseded - INVESTIGATION 9 (closed, kept as the defect record)
+
 **INVESTIGATION 9 (session 42, opened 2026-12-08; supersedes the G5
 slice-1 block here - its slice-1 questions closed in L163-L165):
 the engine's own draws render BLACK with bright I420 input.**
-OBJECTIVE: make the engine's own draws produce visible, correct
-pixels (the E114/E115 defect list below).
+RESOLVED (session 42 close, E129): the EXP-source decode bug and the
+MTBUF vdata writeback bug were both fixed with SPIR-V + live proof;
+the readback gate ACHIEVED (out-nz 8160/8160, content pixels through
+the engine's own path). Retained below as the defect record; the
+G7 arc (session 43) superseded this block with the title-load
+investigations G7-40..53 (see the standing block below and the
+Recent Log).
 - CONFIRMED FACTS: the draws execute every frame (E113: the lifetime
   fix landed; a 150s run ticks with 765 draws); the I420 input is
   fully bright at draw time (E114: y-nz 8160/8160) and the readback
@@ -1545,7 +1597,15 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
-### G5 frame-rate investigation before G6
+### G7-54 - the nvoglv64 fault at the first real pipeline (INVESTIGATION 10, opens the session)
+
+First action: dump the first real create's exact inputs (bounded probe in
+the g5-draw path) and replay them in canharness to split H1 (input shape)
+from H2 (process state). Then the memory-query/object-dump extension of
+the GUEST CRASH diag for nvoglv64-frame faults (H2), then the lifetime
+audit (H3, the E112 class). See the INVESTIGATION 10 standing block.
+
+### G5 frame-rate investigation before G6 (carried baseline; see the G5-P6 row)
 
 | Cause | Supporting | Contradicting | Test | Expected | Cost |
 |---|---|---|---|---|---|
@@ -2711,6 +2771,35 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+- **2026-12-09 (session 43, G7-40..53 - the death chain SOLVED and the
+  boot gate PASSES):** the PM4 counter walker advances every packet by
+  its TRUE span (five advance bugs, G7-40, 10018d3); the process-global
+  granule set survives the probe bring-up and Commit hands zeroed pages
+  (G7-48/49, 7eadc99; zero [mem] FREE events, ~90s survival). The
+  "EH corruption" crash family (XKRegsFpEpk ret=, the 0x18d603 fault,
+  the registry-cond memset) resolved as a SILENT GUEST QUIT + teardown
+  race, not corruption: the page-guard instrument (added then reverted,
+  02b3f2f) proved the GNM fence-table lifecycle is init-write
+  (0xc8000000) -> alloc/free churn -> teardown NULLing by
+  FUN_0018d1f0, called from the CRT global disposer FUN_001c5770 when
+  guest main FUN_0030ca70 skips init. WHY it skipped: the
+  all_shaders.xpps open returned silent ENOENT (0x80020002) - two
+  roots: test runs omitted --game-root (empty fios2 mount) and the
+  silent generic -1 net stubs (sceNetTerm/sceNetCtlTerm/
+  sceNetCtlGetInfo/sceNetInetNtop) fed the wws translator at teardown
+  (the captured "wwsPlatformNetworkTranslateError: Unknown error -1"
+  message). Fixed honestly (8f2772f, +7 tests = 518 clang / 517 MSVC):
+  real net contracts + fios2 RESOLVE-FAIL/FOPEN-FAIL logging. With
+  --game-root: the gate object reaches state 4, 30+ fios2 ops deliver
+  st=0, the engine presents 150+ frames at 1920x1080, then dies
+  DETERMINISTICALLY inside nvoglv64.dll at the first real
+  vkCreateGraphicsPipelines (rip 0x212b63a9 across runs; the canary's
+  synthetic pair passes) - INVESTIGATION 10 opened (G7-54). Window
+  captures (logs/g8_live_*.png, PrintWindow flag-0 fallback;
+  PW_RENDERFULLCONTENT returns 0 on this Vulkan window) are pure black
+  = the correct pre-draw state. All investigation-9 transient probes
+  reverted (02b3f2f); tree clean.
 
 - **2026-12-09 (G7 green static):** flip 384 matched the exact logged
   hash in both the broken and corrected runs. Restricting the movie
