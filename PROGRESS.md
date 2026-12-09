@@ -14,11 +14,13 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   pre-draw state). The GNM fence-table zeroing is the guest's own
   legitimate teardown path (page-guard proof, G7-53). Suite 518 clang /
   517 MSVC; probes of the closed arc reverted (02b3f2f).
-- **Next gate: G7-54 (new INVESTIGATION 10).** The first REAL shader
-  pair translates (vs 563 / ps 955 words) and the process faults
-  DETERMINISTICALLY inside nvoglv64.dll at the first in-process
-  vkCreateGraphicsPipelines (rip 0x212b63a9 constant across runs;
-  the canary's synthetic pair passes). Open items carried: G6-29
+- **Next gate: G7-54 Gate C (INVESTIGATION 10).** Gates A and B are
+  RESOLVED (event-flag null result + the VS vcc registration, both
+  verified: 0/3 nvoglv64 faults, 3600+ live draws through the title
+  render loop). The run now dies in the guest's own AVX kernel
+  FUN_009775c0 (audio worker): vmovdqa [rsp+rax*4] with rax = a
+  pointer -> #GP -> Windows 0xC000001D "illegal instruction"
+  (deterministic 3/3, g8_fix_run1..3). Open items carried: G6-29
   descriptor-model follow-ups and the E113 bootdiag labeling notes.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
@@ -442,14 +444,26 @@ the vkCreateShaderModule crash.** RESOLVED (L156).
 
 **INVESTIGATION 10 (session 43, opened 2026-12-09): the first REAL
 shader pipeline faults deterministically inside nvoglv64.dll.**
-OBJECTIVE: the title-load path's first in-process
-vkCreateGraphicsPipelines (the game's own shaders, vs 563 / ps 955
-words) faults (0xc0000005, rip nvoglv64+0x212b63a9 constant across
-runs); the disposable canary child with the synthetic pair passes
-(ADR-023 gate, exit=0 ok=1). This is investigation 8's fault FAMILY
-recurring at the title-load stage with the real game's pipeline
-inputs - prior art E85-E113 (the destroyed-attachment-view verdict,
-the driver-object sentinel shapes, the implicit-layer exonerations).
+RESOLVED (session 43 close) in TWO independent root causes, both in
+our code, both verified:
+- **Gate A - the whole G7 death family**: EventFlag::Wait returned
+  EINVAL when result == nullptr, but nullptr result is LEGAL on
+  Orbis (the engine's AkEvent path waits (ef, 1, 0x12, NULL, NULL),
+  Tier B decode at FUN_008dfcf0 0x8dfdbf..0x8dfdc9). Every AkEvent
+  wait died; late completions wrote status into RECYCLED stack
+  slots (the 0x5326fd clobber, the MSVCP140 sync faults, the
+  0xe981b0 tail call). FIX: allow null result (bcd08c5).
+- **Gate B - the nvoglv64 NULL deref**: TranslateVsToSpirv never
+  called RegVcc (the PS path did, gcn_spirv_ps.cpp:160), so every
+  v_cndmask_b32 in a VS emitted OpLoad with the pointer result-id 0
+  (invalid SPIR-V); the driver's compiler dereferences id 0 at
+  pipeline create = the exact Gate B signature (rip
+  nvoglv64+0xf63a9, cmp byte[rdx+0x10],3, rdx=NULL). Found by
+  truncating the GCN stream (FL_TRUNC_GCN, reverted) until even a
+  1-instruction pair still crashed, then diffing the dumped modules
+  against the rendering movie pair (OpLoad ptr0 x2, unique to the
+  title VS). FIX: RegVcc in the VS path (commit after bcd08c5).
+  Verified: nvoglv64 faults 0/3, 3600+ g5-exec draws, canary ok.
 - CONFIRMED FACTS: with --game-root set the boot gate passes and the
   engine presents 150+ frames 1920x1080 (G7-53); the crash lands
   right after the first real vs/ps translation logs (g8_shaders3
@@ -459,6 +473,26 @@ the driver-object sentinel shapes, the implicit-layer exonerations).
   inside the driver call. Window-owned captures of the live window
   are pure black = the correct pre-draw state (no pipeline has ever
   been created).
+
+**GATE C (new standing block, session 43 close): the guest's own AVX
+kernel faults with garbage rax.** With A+B fixed every run passes the
+pipeline create and the render loop (g8_fix_run1..3: 3600+ draws,
+changing shader pairs) and then dies on a worker thread inside the
+GUEST function FUN_009775c0 (an AVX bit-pack/interleave kernel, audio
+path): vmovdqa [rsp+rax*4], xmm4 with rax = 0x97778180 (a pointer into
+the emulated stack, not an index) -> rsp + rax*4 is non-canonical ->
+#GP -> Windows reports STATUS_ILLEGAL_INSTRUCTION 0xC000001D at
+rip=host 0x988431 (g=0x978431). Deterministic 3/3. The machine has
+AVX/AVX2 enabled (IsProcessorFeaturePresent PF_AVX=1 PF_AVX2=1); a
+#GP on a non-canonical store target is reported as 0xC000001D, NOT an
+AVX capability problem.
+
+### Gate C hypotheses (skill ?3)
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H1 | an upstream caller passes a pointer where FUN_009775c0's loop index belongs (the recycled-slot class again - the audio requestor's out-slots) | the value 0x97778180 is exactly the shape of the emulated stack addresses the recycled-slot family wrote (rsp-window 0x977781c8/0x977781f0 nearby); the crash follows the audio init | the kernel may compute rax itself (uVar13 loop) | identify the caller of FUN_009775c0 (Ghidra xrefs) + the thread's guest return chain in g8_fix_run1 | a caller passing a stack address in rax's source register = H1 | small |
+| H2 | the kernel's own computation of rax consumed garbage state (a buffer descriptor filled by our stubs returned wrong cursors - the "rax-field" dump shows a ring-descriptor shape: cursors 1/2/4) | the rax-field dump (00 00 01 80 c0 60 ... cursors 1,2,4) looks like a ring buffer the kernel reads | the loop index usually comes from param_1 (count), not the descriptor | decompile the rax assignment site (disassemble around 0x978431) and trace rax's producer | a stub-fed wrong value traced = H2 | half session |
+| H3 | the thread never received sane guest TLS/args (a fresh worker whose boot args were wrong) | the thread's rsp is a fresh host stack, its guest rets are our 0x1ff0000 thunk chain | the ret chain looks like a normal import path | extend the crash diag to dump the full guest return chain with guest VA labels (already: "guest rets" line) and match each to a caller | a thunk arg-marshalling bug = H3 | small |
 
 ### Hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
@@ -1597,13 +1631,14 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
-### G7-54 - the nvoglv64 fault at the first real pipeline (INVESTIGATION 10, opens the session)
+### G7-54 Gate C - the guest AVX kernel's garbage rax (INVESTIGATION 10, opens the session)
 
-First action: dump the first real create's exact inputs (bounded probe in
-the g5-draw path) and replay them in canharness to split H1 (input shape)
-from H2 (process state). Then the memory-query/object-dump extension of
-the GUEST CRASH diag for nvoglv64-frame faults (H2), then the lifetime
-audit (H3, the E112 class). See the INVESTIGATION 10 standing block.
+Gates A and B are closed (event-flag null result, VS RegVcc). First
+action: identify the caller of FUN_009775c0 (Ghidra xrefs) and match
+the crash thread's guest return chain (the "guest rets" 0x1ff0000
+thunk offsets in g8_fix_run1) to it, splitting H1 (caller passes a
+pointer where an index belongs) from H2 (a stub-fed descriptor) and
+H3 (thunk arg marshalling). See the Gate C standing block.
 
 ### G5 frame-rate investigation before G6 (carried baseline; see the G5-P6 row)
 
@@ -2772,6 +2807,24 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+- **2026-12-09 (session 43 cont., G7-54 Gates A+B SOLVED):** Gate A
+  root cause: our EventFlag::Wait returned EINVAL on result==nullptr
+  while Orbis allows it (AkEvent waits (ef,1,0x12,NULL,NULL), Tier B
+  decode at FUN_008dfcf0); every AkEvent wait died and late
+  completions wrote status into recycled stack slots - the whole
+  death family. Fixed (bcd08c5). Gate B root cause: TranslateVsToSpirv
+  never registered vcc, so every VS v_cndmask_b32 emitted OpLoad with
+  pointer result-id 0 (invalid SPIR-V) and the NVIDIA compiler
+  NULL-derefs it at pipeline create (the nvoglv64+0xf63a9 fault).
+  Found via FL_TRUNC_GCN truncation bisect (even a 1-instruction pair
+  crashed) + module diff against the rendering movie pair (2 unique
+  OpLoad-ptr0). Fixed (c7c8e86); FL_DUMP_SPIRV/FL_TRUNC_GCN/g7 DR0
+  probes and [trap-pre] reverted. Verified 3/3 runs: 0 nvoglv64
+  faults, 3600+ live draws through the title render loop, canary ok.
+  NEW Gate C (standing block): deterministic 3/3 crash in the guest's
+  own AVX kernel FUN_009775c0 (audio worker) - vmovdqa
+  [rsp+rax*4] with rax = a pointer (0x97778180) -> #GP reported as
+  0xC000001D (g8_fix_run1..3). Investigation opened.
 - **2026-12-09 (session 43, G7-40..53 - the death chain SOLVED and the
   boot gate PASSES):** the PM4 counter walker advances every packet by
   its TRUE span (five advance bugs, G7-40, 10018d3); the process-global
