@@ -159,6 +159,27 @@ capture the guest ret chain + rsp window at 0x305d39, and trace the
 guest's ef-handle container (what writes the pointers the SET stubs
 receive) with a bounded probe.
 
+Status after session 42's G7 rounds (g7_a..g7_m): the crash diag is
+now fault-free itself (IsFsPrefixedCode + code@rip read via
+ReadProcessMemory, TDD) and reported the real faults: (1) guest
+0x305d39 - the guest CALLS real eboot code (file bytes match) and
+faults on execute; (2) guest thread stack corruption - an ios_base
+callback list head smashed with torn pointers (call through NULL
+from ostringstream teardown inside the watch-gated mutex trace);
+(3) a corrupted rip 0x7ffcffffffff (torn pointer, low half
+0xffffffff). The ef handles the SET stubs reject are mid-pool .rdata
+POINTERS ("rw", "_ZSt4_Fpz", a [g1-draw] log literal, a bad_alloc
+RTTA slot) - the guest reads host-module pointers from its own
+data. The kernel-side pthread/cond storage model was VERIFIED safe
+(host-heap objects, live-set validated, guest memory holds only an
+8-byte handle). mprotect is NOT involved (0 calls logged in 400s).
+The corrupting WRITER is unidentified; ASAN build attempted and
+parked (dynamic runtime segfaults the tests), page heap via IFEO
+needs admin. The user-visible window shows GREEN TILED GARBAGE after
+the logo cards while the guest flip buffer is clean at the movie
+cards - the menu-window frames have never been BMP-captured (crashes
+and run-drift kept landing before flip 384).
+
 ## Standing constraints (unchanged from the repo rules)
 
 - No game data in repo - synthetic PM4/ISA fixtures only.
