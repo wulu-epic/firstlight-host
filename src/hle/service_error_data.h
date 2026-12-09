@@ -17,7 +17,7 @@ struct ServiceStubEntry {
     int32_t code;
 };
 
-constexpr int kServiceStubCount = 147;
+constexpr int kServiceStubCount = 143;
 extern const ServiceStubEntry kServiceStubs[kServiceStubCount];
 
 // The return-code stub for a code (0 when unknown).

@@ -45,5 +45,23 @@ TEST(netctl_register_callback_rejects_null_id_pointer) {
              static_cast<int64_t>(hle::kErrorEinval));
 }
 
+TEST(netctl_term_returns_success) {
+    // G7-52: teardown returning -1 sent the engine's wwsPlatform translator
+    // into its fatal "Unknown error -1" path at death.
+    CHECK_EQ(hle::NetctlTerm(), 0);
+}
+
+TEST(netctl_get_info_zero_fills_and_returns_zero) {
+    uint8_t buf[256];
+    for (int i = 0; i < 256; ++i) buf[i] = 0xAB;
+    CHECK_EQ(hle::NetctlGetInfo(1, reinterpret_cast<int64_t>(buf)), 0);
+    for (int i = 0; i < 256; ++i) CHECK_EQ(buf[i], 0);
+}
+
+TEST(netctl_get_info_rejects_null_pointer) {
+    CHECK_EQ(hle::NetctlGetInfo(1, 0),
+             static_cast<int64_t>(hle::kErrorEinval));
+}
+
 }  // namespace
 }  // namespace fl::tests

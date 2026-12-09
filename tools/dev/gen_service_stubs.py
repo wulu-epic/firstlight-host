@@ -42,6 +42,17 @@ CODES = {
     "libSceAppContent": 0x80D90001,  # ORBIS_APP_CONTENT_ERROR_NOT_INITIALIZED
 }
 
+SKIP_NAMES = {
+    # Hand-implemented in libnet.cpp / libnetctl.cpp (G7-52): returning the
+    # generic -1 made the engine's wwsPlatform error translator take its
+    # fatal "Unknown error -1" path at teardown, which cascaded into the
+    # EH-unwind corruption death.
+    "sceNetInetNtop",
+    "sceNetCtlGetInfo",
+    "sceNetCtlTerm",
+    "sceNetTerm",
+}
+
 SKIP_LIBS = {
     "libc", "libkernel", "libScePosix", "libSceGnmDriver", "libSceFios2",
     "libSceVideoOut", "libScePad", "libSceJson2", "libSceRtc",
@@ -56,7 +67,7 @@ def main() -> None:
     for e in items:
         mod, lib = e["module"], e["library"]
         name = e.get("name")
-        if not name or lib in SKIP_LIBS or lib not in CODES:
+        if not name or lib in SKIP_LIBS or name in SKIP_NAMES or lib not in CODES:
             continue
         entries.append((mod, lib, name, CODES[lib]))
     entries.sort()

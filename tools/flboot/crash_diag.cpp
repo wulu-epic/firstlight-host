@@ -1,3 +1,4 @@
+#include <chrono>
 #include "crash_diag.h"
 
 #include <cstdio>
@@ -53,6 +54,14 @@ static bool StepUnwind(CONTEXT* ctx, DWORD64* imageBase) {
     return ctx->Rip != 0 && ctx->Rip != ip;
 }
 #endif
+
+// G7-53: wall-clock seconds since process start (crash timing).
+double CrashSeconds() {
+    static const std::chrono::steady_clock::time_point t0 =
+        std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+        .count();
+}
 
 namespace {
 
@@ -231,10 +240,11 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ex) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     std::fprintf(stderr,
-                 "flboot: GUEST CRASH code=0x%08lx addr=%p rip=%016llx(g=0x%llx) "
+                 "flboot: GUEST CRASH t=%.1fs code=0x%08lx addr=%p rip=%016llx(g=0x%llx) "
                  "rsp=%016llx rax=%016llx rbx=%016llx rcx=%016llx "
                  "rdi=%016llx rsi=%016llx rdx=%016llx "
                  "stub=%s in=%s off=0x%llx access=%s%p tid=%lu\n",
+                 CrashSeconds(),
                  ex->ExceptionRecord->ExceptionCode,
                  ex->ExceptionRecord->ExceptionAddress,
                  static_cast<unsigned long long>(c->Rip),

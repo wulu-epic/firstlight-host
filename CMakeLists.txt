@@ -294,6 +294,7 @@ target_link_libraries(flpkg PRIVATE fl_host)
 add_executable(flboot
   tools/flboot/main.cpp
   tools/flboot/crash_diag.cpp
+  tools/flboot/page_guard.cpp
   tools/flboot/thread_dump.cpp
   tools/flboot/boot_splash.cpp
   tools/flboot/scene_probe.cpp

@@ -45,6 +45,10 @@ int64_t FL_SYSV_ABI NetctlGetState(int64_t statePtr);
 int64_t FL_SYSV_ABI NetctlRegisterCallback(int64_t handler, int64_t arg,
                                            int64_t idPtr);
 
+// G7-52: info query and teardown (the fatal "-1 cascade" fix).
+int64_t FL_SYSV_ABI NetctlGetInfo(int64_t code, int64_t infoPtr);
+int64_t FL_SYSV_ABI NetctlTerm();
+
 void InstallLibnetctl(nids::Registry* reg);
 
 }  // namespace fl::hle

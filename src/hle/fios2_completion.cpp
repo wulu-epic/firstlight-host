@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -46,6 +47,16 @@ bool& Pumping() {
 void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
                             int32_t status) {
     if (cb == nullptr) return;
+    // G7-53 (revert with investigation 9): the shader-cache load depends
+    // on this delivery; verify the enqueue/deliver pair end to end.
+    {
+        static std::atomic<uint32_t> n{0};
+        const uint32_t i = n.fetch_add(1);
+        if (i < 32)
+            std::fprintf(stderr, "fl: [fios2-enq] cb=%llx op=%llx st=%d\n",
+                         (unsigned long long)(uintptr_t)cb,
+                         (unsigned long long)op, status);
+    }
     {
         std::lock_guard<std::mutex> lock(WorkMutex());
         Queue().push_back(Pending{cb, userPtr, op, status});
@@ -68,6 +79,13 @@ void Fios2PumpCompletions() {
         // The completion is guest code; the host blocking primitives above
         // may have destroyed the thread pointer (ADR-013). Re-establish
         // the guest TCB before the first guest instruction.
+        {
+            static std::atomic<uint32_t> n{0};
+            if (n.fetch_add(1) < 32)
+                std::fprintf(stderr, "fl: [fios2-deliver] cb=%llx op=%llx st=%d\n",
+                             (unsigned long long)(uintptr_t)p.cb,
+                             (unsigned long long)p.op, p.status);
+        }
         fl::host::EnsureThreadPointer();
         p.cb(p.userPtr, p.op, 1, p.status);
     }

@@ -10,6 +10,7 @@
 #include "../gpu/vulkan_swapchain.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -159,7 +160,12 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
     if (bgraPixels == nullptr || width <= 0 || height <= 0) return;
     const unsigned n = ++g_presented;
     if (n <= 3 || n % 30 == 0) {  // first-pixels telemetry (bounded)
-        FL_LOG("fl: present frame #%u %dx%d%s", n, width, height,
+        static const std::chrono::steady_clock::time_point t0 =
+            std::chrono::steady_clock::now();
+        const double t = std::chrono::duration<double>(
+                             std::chrono::steady_clock::now() - t0)
+                             .count();
+        FL_LOG("fl: present frame #%u %dx%d at %.1fs%s", n, width, height, t,
                g_headless.load() ? " (headless)" : "");
     }
     if (g_headless.load()) return;

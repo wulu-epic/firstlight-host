@@ -80,6 +80,29 @@ int64_t FL_SYSV_ABI NetctlRegisterCallback(int64_t handler, int64_t arg,
     return 0;
 }
 
+// G7-52 (revert with investigation 9): the generic -1 stubs sent the
+// engine's wwsPlatform translator into its fatal "Unknown error -1" path.
+// Teardown of a never-started monitor is an honest success.
+int64_t FL_SYSV_ABI NetctlTerm() {
+    FL_LOG("fl: sceNetCtlTerm");
+    return 0;
+}
+
+// int sceNetCtlGetInfo(int code, SceNetCtlInfo* info): the caller passes a
+// union sized by code; zero-fill what is writable (a disconnected report)
+// and return 0.  Zeroed is a valid "no network" answer; -1 was not.
+int64_t FL_SYSV_ABI NetctlGetInfo(int64_t code, int64_t infoPtr) {
+    auto* info = reinterpret_cast<uint8_t*>(infoPtr);
+    if (!Writable(info, 256)) {
+        Reject("GetInfo", "info", info);
+        return kErrorEinval;
+    }
+    for (int i = 0; i < 256; ++i) info[i] = 0;
+    FL_LOG("fl: sceNetCtlGetInfo code=%lld -> 0 (zeroed)",
+           static_cast<long long>(code));
+    return 0;
+}
+
 void InstallLibnetctl(nids::Registry* reg) {
     uint64_t nid = 0;
     if (nids::NidValueFrom11("uBPlr0lbuiI", &nid)) {
@@ -88,6 +111,13 @@ void InstallLibnetctl(nids::Registry* reg) {
     if (nids::NidValueFrom11("UJ+Z7Q+4ck0", &nid)) {
         reg->RegisterFn({"libSceNetCtl", "libSceNetCtl", nid},
                        &NetctlRegisterCallback);
+    }
+    // G7-52: the worklist NIDs for GetInfo / Term.
+    if (nids::NidValueFrom11("obuxdTiwkF8", &nid)) {
+        reg->RegisterFn({"libSceNetCtl", "libSceNetCtl", nid}, &NetctlGetInfo);
+    }
+    if (nids::NidValueFrom11("Z4wwCFiBELQ", &nid)) {
+        reg->RegisterFn({"libSceNetCtl", "libSceNetCtl", nid}, &NetctlTerm);
     }
 }
 

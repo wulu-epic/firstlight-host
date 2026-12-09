@@ -29,6 +29,11 @@ int64_t FL_SYSV_ABI NetErrnoLoc();
 int64_t FL_SYSV_ABI NetSocket(int64_t namePtr, int64_t domain, int64_t type,
                               int64_t proto);
 
+// G7-52: teardown and address formatting (the fatal "-1 cascade" fix).
+int64_t FL_SYSV_ABI NetTerm();
+int64_t FL_SYSV_ABI NetInetNtop(int64_t af, int64_t srcPtr, int64_t dstPtr,
+                                int64_t size);
+
 void InstallLibnet(nids::Registry* reg);
 
 }  // namespace fl::hle

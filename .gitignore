@@ -26,3 +26,6 @@ worklist_test_out.json
 Thumbs.db
 Desktop.ini
 /vendor/
+
+# Evidence/capture output (gitignored; the ledger references them)
+logs/

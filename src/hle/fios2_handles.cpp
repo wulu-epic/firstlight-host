@@ -1,3 +1,4 @@
+#include <cerrno>
 #include "hle/fios2_handles.h"
 
 #include <algorithm>
@@ -113,10 +114,18 @@ int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
     if (params != nullptr) flags = static_cast<const Fios2OpenParams*>(params)->openFlags;
     std::string resolved, err;
     if (!Fios2GetMount().Resolve(path, &resolved, &err)) {
+        // G7-53 (keep): a failed resolve silently starved the shader-cache
+        // load (all_shaders.xpps), which failed the boot gate and quit the
+        // engine into the teardown race. Name the resolve failure.
+        FL_LOG("fios2: open RESOLVE-FAIL '%s' err=%s", path, err.c_str());
         return static_cast<int32_t>(c.Done(kFiosErrorEnoent));
     }
     std::FILE* f = std::fopen(resolved.c_str(), (flags & kFiosOpenWrite) ? "r+b" : "rb");
-    if (f == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEnoent));
+    if (f == nullptr) {
+        FL_LOG("fios2: open FOPEN-FAIL '%s' -> '%s' errno=%d", path,
+               resolved.c_str(), errno);
+        return static_cast<int32_t>(c.Done(kFiosErrorEnoent));
+    }
     const Fios2Fh fh = g_nextFh++;
     Slot(fh) = f;
     *outFh = fh;

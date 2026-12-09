@@ -9,6 +9,8 @@
 #include <string>
 
 #include "nids/import_registry.h"
+
+#include "page_guard.h"
 #include "nids/nid_derive.h"
 #include "safe_read.h"
 
@@ -292,6 +294,24 @@ void DumpAllThreads() {
 
 DWORD WINAPI WatchdogMain(LPVOID param) {
     const unsigned seconds = *static_cast<unsigned*>(param);
+    // G7-52 (revert with investigation 9): arm the one-shot page guard on
+    // the GNM fence-table cell (guest 0xf2e0b0) 45 s in - the deaths land
+    // at ~90 s, so healthy early traffic stays unwatched; only WRITES are
+    // reported (fence queries read the cell every frame).
+    // G7-52 (revert with investigation 9): retry - the guest image section
+    // is not committed at watchdog start.  Only WRITES are reported.
+    // FL_NO_PGWATCH=1 disables (the single-step walk is invasive on the
+    // GPU driver threads; used for clean runs).
+    if (std::getenv("FL_NO_PGWATCH") == nullptr) {
+        std::fprintf(stderr, "watchdog: thread up, arming page guard\n");
+        std::fflush(stderr);
+        for (;;) {
+            if (fl::diag::ArmOneShotPageGuard(0xf2e0b0)) break;
+            Sleep(1000);
+        }
+        std::fprintf(stderr, "watchdog: fence-table page guard armed\n");
+        std::fflush(stderr);
+    }
     for (;;) {
         Sleep(seconds * 1000u);
         std::fprintf(stderr, "watchdog: ---- thread sample ----\n");
