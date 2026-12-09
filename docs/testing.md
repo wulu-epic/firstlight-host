@@ -111,6 +111,9 @@ generator disagree, regenerate and commit both.
   (flag = bit 8) and the live ctrl 0x13 = flag-0 variant.
 - `libgnm_relmem_test`: the RELEASE_MEM/eop_write_data contract
   - 6-dword layout, strtoul-backed addresses.
+- `libgnm_boot_test`: the direct-dispatch import emits the compute
+  packet and trailing NOP in exactly nine dwords. The fixture checks
+  invalid arguments leave the command buffer untouched.
 ## The integration bar
 
 `tests/loader_integration_test.cpp` executes generated x86-64 code in-process

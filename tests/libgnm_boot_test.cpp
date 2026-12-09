@@ -31,6 +31,31 @@ TEST(dispatch_init_default_hardware_state_writes_zero_words) {
     for (auto b : buf) CHECK_EQ(b, 0xAB);
 }
 
+TEST(dispatch_direct_emits_compute_packet_with_balanced_padding) {
+    fl::nids::Registry reg;
+    fl::hle::InstallLibGnmBoot(&reg);
+    using DispatchFn = int32_t(FL_SYSV_ABI*)(uint32_t*, uint32_t, uint32_t,
+                                            uint32_t, uint32_t, uint32_t);
+    const auto dispatch = reinterpret_cast<DispatchFn>(reg.Resolve(
+        {"libSceGnmDriver", "libSceGnmDriver", fl::nids::NidValue("sceGnmDispatchDirect")}));
+    CHECK(dispatch != nullptr);
+    uint32_t words[10];
+    for (auto& word : words) word = 0xfeedface;
+    CHECK_EQ(dispatch(words, 8, 1, 1, 1, 0), -1);
+    CHECK_EQ(dispatch(words, 9, 0x80000000, 1, 1, 0), -1);
+    for (auto word : words) CHECK_EQ(word, 0xfeedfaceu);
+
+    CHECK_EQ(dispatch(words, 9, 2, 3, 4, 0x19), 0);
+    CHECK_EQ(words[0], 0xc0031503u);  // compute + enabled predicate
+    CHECK_EQ(words[1], 2u);
+    CHECK_EQ(words[2], 3u);
+    CHECK_EQ(words[3], 4u);
+    CHECK_EQ(words[4], 0x19u);  // ordered append fields and start bit
+    CHECK_EQ(words[5], 0xc0021000u);  // three-dword NOP payload
+    CHECK_EQ(words[6], 0u);
+    CHECK_EQ(words[9], 0xfeedfaceu);
+}
+
 // ADR-015 boot-advance no-op (session 28e): sceGnmSubmitDone is reached
 // only through the engine's indirect method dispatch (no static call
 // site), with observed shape (0, workload obj, stack ctx). The trap's

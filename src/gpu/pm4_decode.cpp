@@ -29,6 +29,7 @@ struct NameEntry {
 // the 0x69/0x76 swap and the 0x40/0x47/0x48/0x49/0x50/0x58 names.
 constexpr NameEntry kNames[] = {
     {0x10, "NOP"},              // count-0 shape = the platform NOP pad
+    {0x15, "DISPATCH_DIRECT"},  // compute group dimensions and initiator
     {0x20, "unk-0x20"},         // the pred CB-tail packet (g203)
     {0x2A, "INDEX_TYPE"},       // (census: 1 payload dword)
     {0x2D, "DRAW_INDEX_AUTO"},  // E-G5.3: {index_count, initiator=2}
