@@ -475,24 +475,34 @@ our code, both verified:
   been created).
 
 **GATE C (new standing block, session 43 close): the guest's own AVX
-kernel faults with garbage rax.** With A+B fixed every run passes the
-pipeline create and the render loop (g8_fix_run1..3: 3600+ draws,
-changing shader pairs) and then dies on a worker thread inside the
-GUEST function FUN_009775c0 (an AVX bit-pack/interleave kernel, audio
-path): vmovdqa [rsp+rax*4], xmm4 with rax = 0x97778180 (a pointer into
-the emulated stack, not an index) -> rsp + rax*4 is non-canonical ->
-#GP -> Windows reports STATUS_ILLEGAL_INSTRUCTION 0xC000001D at
-rip=host 0x988431 (g=0x978431). Deterministic 3/3. The machine has
-AVX/AVX2 enabled (IsProcessorFeaturePresent PF_AVX=1 PF_AVX2=1); a
-#GP on a non-canonical store target is reported as 0xC000001D, NOT an
-AVX capability problem.
+kernel faults on a thread whose thread-pointer state broke.** With
+A+B fixed every run passes the pipeline create and the render loop
+(g8_fix_run1..3: 3600+ draws, changing shader pairs) and then dies on
+worker tid=30016 inside the GUEST function FUN_009775c0 (an AVX
+bit-pack/interleave kernel, audio path): rip=host 0x988431
+(g=0x978431), code 0xC000001D (Windows maps #UD AND #GP to this),
+instruction `c5 f9 7f 84 24 a0 00 00 00` = `vmovdqa [rsp+0xa0], xmm4`
+- a LEGAL sequence. DETERMINISTIC 3/3 (g8_fix_run1..3, same rip).
+- The machine executes the exact 24-byte sequence fine standalone
+  (VirtualAlloc'd shellcode test, AVX/AVX2 enabled: PF_AVX=1,
+  PF_AVX2=1) - not an OS/CPU capability problem.
+- The thread's state broke BEFORE the crash: tp-heal #1..#5 on the
+  SAME thread (fs access faults, fsbase = 0, "restored
+  tcb=0000000020000030"), and at the crash fsbase = 0 AGAIN. The
+  recorded tcb printed is the BOOT TCB (0x20000030) for a WORKER
+  thread - the exact case ADR-013's crash_diag comment warns about
+  ("applying it to a worker made guest TLS reads land in the main
+  thread's slots").
+- rax = 0x97778180 is a POINTER into the emulated stack area
+  (rsp-window entries 0x977781c8/0x977781f0 nearby); the crash diag's
+  rax-field dump shows a ring-buffer-shaped record (cursors 1/2/4).
 
 ### Gate C hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
 |---|---|---|---|---|---|---|
-| H1 | an upstream caller passes a pointer where FUN_009775c0's loop index belongs (the recycled-slot class again - the audio requestor's out-slots) | the value 0x97778180 is exactly the shape of the emulated stack addresses the recycled-slot family wrote (rsp-window 0x977781c8/0x977781f0 nearby); the crash follows the audio init | the kernel may compute rax itself (uVar13 loop) | identify the caller of FUN_009775c0 (Ghidra xrefs) + the thread's guest return chain in g8_fix_run1 | a caller passing a stack address in rax's source register = H1 | small |
-| H2 | the kernel's own computation of rax consumed garbage state (a buffer descriptor filled by our stubs returned wrong cursors - the "rax-field" dump shows a ring-descriptor shape: cursors 1/2/4) | the rax-field dump (00 00 01 80 c0 60 ... cursors 1,2,4) looks like a ring buffer the kernel reads | the loop index usually comes from param_1 (count), not the descriptor | decompile the rax assignment site (disassemble around 0x978431) and trace rax's producer | a stub-fed wrong value traced = H2 | half session |
-| H3 | the thread never received sane guest TLS/args (a fresh worker whose boot args were wrong) | the thread's rsp is a fresh host stack, its guest rets are our 0x1ff0000 thunk chain | the ret chain looks like a normal import path | extend the crash diag to dump the full guest return chain with guest VA labels (already: "guest rets" line) and match each to a caller | a thunk arg-marshalling bug = H3 | small |
+| H1 | the worker's thread-pointer bookkeeping is wrong from the start: g_recordedTcb = the boot TCB (0x20000030) instead of its own TCB, so every heal writes the WRONG TCB and the thread's guest TLS aliases the main thread | the 5 heals all print "restored tcb=0000000020000030" for a worker; fsbase = 0 again at the crash (heals do not stick - the E69 resume-clobber family) | the heals may legitimately print the boot TCB for the main thread | find where guest workers are created and what they record (SetThreadPointer callers); log the recorded tcb per thread id at worker entry | a worker recording the boot TCB found = H1 | small |
+| H2 | the #UD is the XSAVE/AVX-state side of the same resume-clobber family: the exception-resume path (5 CONTINUE_EXECUTIONs) rewrites thread state and destroys the AVX XSAVE area like it destroys FS.base | E69 proved the resume clobbers FS.base; the faulting instruction is legal and the machine runs it fine; the fault fires only after the heal chain | no direct evidence yet of XSAVE damage | bounded probe: on the crash thread run the shellcode test from a VEH hook before reporting, and read the XSAVE state via GetThreadContext(CONTEXT_XSTATE) | the probe executes fine from the filter = state is per-thread-corrupt; it faults = the resume path broke AVX state | half session |
+| H3 | the guest call into FUN_009775c0 carried wrong arguments from our thunk glue (the guest rets are the 0x1ff0000 thunk chain, +59..+75) and the kernel's loop then uses garbage pointers | the thread's guest rets are all thunk offsets; rax holds a stack-shaped pointer | rsp IS 16-aligned at the fault (0x31f3dea1b0), so the common alignment bug is ruled out | identify the caller of FUN_009775c0 (Ghidra xrefs) and the thunk that leads to it; check the arg registers it passes | a thunk arg-marshalling bug = H3 | small |
 
 ### Hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
