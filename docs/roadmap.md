@@ -110,9 +110,18 @@ movie-to-menu transition completes and the post-splash legal card
 and Sucker Punch logo card render fully recognizable at 1920x1080
 through the engine path (ADR-024 for the kernel-boundary handle
 validation that got the guest past the poisoned event-flag crash).
-G7 starts at the post-logo world load (garbage ef handles from the
-guest's own container + one crash at guest 0x305d39 executing
-unmapped memory).
+G7 is the post-logo world load (opened 2026-12-08). Early decode
+theories were corrected by instrumentation: the garbage ef handles
+are host-module pointers leaking into the guest's handle slots (the
+ADR-024 guard rejects them), the 0x305d39/0x2f5d39 fault is a DATA
+read through a clobbered movie-request pointer (ExceptionAddress is
+the instruction, not the access - PROGRESS.md G7-26), and the green
+tiled static was the flip buffer itself (the post-decoder draw
+sampled a command-buffer-range address as its I420 input; fixed by
+restricting movie rendering to decoded surfaces). Runs now pass the
+365-flip deadlock into the title world; open items: per-draw VS/PS
+register bindings (the state emitters wrote NOPs) and the still
+unidentified corrupting writer (PROGRESS.md G7 standing block).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

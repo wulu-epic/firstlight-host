@@ -54,10 +54,18 @@ record loudly (ADR-006).
 **Fios2 completions (ADR-014 revision):** guest submit -> the op completes
 at submit (data copied) -> Fios2FireCallback ENQUEUES the completion -> the
 runtime worker thread (the real fios2 worker's role) delivers it via
-Fios2PumpCompletions() (also pumped at the clock/fios2 entries). Tests pump
-explicitly (deterministic). This preserves the engine's per-tick
-state-machine interleaving - the synchronous variant collapsed the workload
-chain and skipped a required engine phase (PROGRESS.md session 26).
+Fios2PumpCompletions(). Tests pump explicitly (deterministic). This preserves
+the engine's per-tick state-machine interleaving - the synchronous variant
+collapsed the workload chain and skipped a required engine phase (PROGRESS.md
+session 26).
+
+**Pump doctrine (sessions 41-42, ADR-025):** guest code may run only on guest
+threads, so completions pump from the frame-gated tick probe (primary) plus a
+non-blocking HLE-entry backup, and from the fios2 worker's host park wake when
+the frame loop is parked; every pump entry shares one process-global
+non-blocking guard, and nothing may pump from inside a wait path (a pump from
+CondWait before the mutex release deadlocked the movie registry guard against
+the worker mutex - PROGRESS.md G7-29/30; the pump was removed from CondWait).
 
 **GPU (phase 3):** game calls `sceGnm*` -> our GNM driver emits/consumes PM4
 packets -> command processor interprets (DCB draw / CCB state / ACB compute)
@@ -67,7 +75,12 @@ The PM4 draw planner snapshots VS and PS program addresses and shader
 user data for auto-indexed, indexed, and indirect draws. It records
 indexed buffer addresses and resolves indirect argument offsets against
 the active `SET_BASE` packet. The movie Vulkan path consumes auto-indexed
-plans from live decoder surfaces.
+plans from live decoder surfaces (the G7 lesson: restrict movie rendering
+to decoder-owned I420 surfaces - the engine sampled a command-buffer-range
+address as its input after decoder teardown and produced the green static).
+The GNM state emitters emit the real VS/PS register packets into the stream
+(the TDD'd replacement of the NOP-filled slots that left plans without
+shader addresses, PROGRESS.md G7-34/35).
 The G5 movie draw renders into the registered flip buffer. The Vulkan
 presenter fits that BGRA frame to the current swapchain extent while
 preserving its aspect ratio.

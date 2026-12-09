@@ -522,3 +522,37 @@ on), the host stays alive, and the REJECTED lines double as the
 trace of where the guest's handle source goes bad. New kernel
 objects (semaphores, mutexes, condvars, ...) inherit the same law:
 create registers, delete unregisters, users validate.
+
+## ADR-025: guest-code pumps run only on guest threads, frame-gated, never under a lock (2026-12-09, G6-20..G6-25, G7-29/30)
+
+**Status:** Accepted, standing (delivery-law).
+
+**Context:** Fios2 completions must be delivered to the guest (guest
+callbacks, deliveries, condition broadcasts are guest code). Early
+delivery paths ran guest code from host-side contexts and produced three
+failure classes: concurrent re-entry racing single-instance statics
+(fsbase=0 MSVCP140 crash, G6-22), host waitable transitions clobbering
+wrfsbase FS.base under a guest thread (G6-22, fixed by EnsureThreadPointer),
+and - the subtlest - a pump scheduled from inside a wait path: CondWait ran
+DeliverPendingOps before cv_.wait had released the caller's mutex, so the
+delivery tried to take another guest lock while the caller still held the
+first one, deadlocking the movie registry guard (0x1f70d40) against the
+worker mutex (0x1f70d80) across four threads (G7-29).
+
+**Decision:** guest code runs ONLY on guest threads. The delivery pump is
+FRAME-GATED: the primary pump fires from the game's frame-loop tick probe;
+a single non-blocking HLE-entry backup shares one process-global
+non-blocking guard (a skipped entry is delivered by the next tick); and a
+host-side park wake (the fios2 completion worker's periodic loop) releases
+the frame loop when it parks outside the pump path. No wait path, no lock
+holder, and no host-only context may call the pump: if a wait must deliver,
+it wakes another thread that owns the delivery. Pumping from CondWait is
+removed outright.
+
+**Consequences:** delivery latency is bounded by the frame loop (or the
+wake cadence when parked) instead of being immediate, which is acceptable:
+the guest polls its own pending state. The frame-gate explainability
+requirement holds: a stalled frame loop stalls delivery, so the park wake
+exists precisely for the case where the loop stops flipping while it waits
+for a completion (G6-20). Every new HLE wait/lock combination must be
+audited against this ADR before adding pump calls.
