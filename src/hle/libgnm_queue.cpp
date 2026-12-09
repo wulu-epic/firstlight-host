@@ -29,22 +29,31 @@ namespace {
 uint64_t g_writerRuntime = 0;
 uint64_t g_tableCellRuntime = 0;
 
-// Honest guard: only write through addresses that are committed host
-// memory and dword-aligned (a fence writes a u32; the engine's counter
-// table slots are 8-byte stride but the store requirement is 4).
-bool WritableCounterAddr(uint64_t addr) {
+// A fence may write four or eight bytes. Check the whole store.
+bool WritableCounterAddr(uint64_t addr, size_t bytes) {
     if (addr < 0x10000 || (addr & 3) != 0) return false;
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) == 0)
         return false;
-    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0) return false;
+    const uint64_t offset = addr - reinterpret_cast<uint64_t>(mbi.BaseAddress);
+    if (mbi.RegionSize - offset < bytes) return false;
     const DWORD prot = mbi.Protect & 0xFF;
     return prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE ||
            prot == PAGE_WRITECOPY || prot == PAGE_EXECUTE_WRITECOPY;
 #else
+    (void)bytes;
     return true;
 #endif
+}
+
+size_t FenceDataWidth(uint32_t control) {
+    switch (control >> 29) {
+    case 1: return sizeof(uint32_t);
+    case 2: return sizeof(uint64_t);
+    default: return 0;
+    }
 }
 
 }  // namespace
@@ -84,6 +93,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
         uint64_t addr = 0;
         uint64_t value = 0;
         int size = 0;
+        size_t writeBytes = sizeof(value);
         if (((p[0] >> 8) & 0xFFu) == 0x10 && (p[0] >> 30) == 3) {
             // CONTEXT_CONTROL class, incl. the count-preserving NOPs the
             // executor leaves behind (G1): skip count+1 payload dwords
@@ -101,6 +111,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                    (static_cast<uint64_t>(p[4]) << 32);
             value = static_cast<uint64_t>(p[5]) |
                     (static_cast<uint64_t>(p[6]) << 32);
+            writeBytes = FenceDataWidth(p[2]);
             size = 7;
             FL_LOG("fl: gnm fence kFence addr=%llx val=%llx",
                    static_cast<unsigned long long>(addr),
@@ -113,6 +124,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                    ((static_cast<uint64_t>(p[3]) & 0xFFFFu) << 32);
             value = static_cast<uint64_t>(p[4]) |
                     (static_cast<uint64_t>(p[5]) << 32);
+            writeBytes = FenceDataWidth(p[3]);
             size = 6;
             FL_LOG("fl: gnm fence evt-write addr=%llx val=%llx",
                    static_cast<unsigned long long>(addr),
@@ -196,13 +208,17 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             }
             continue;
         }
-        if (!WritableCounterAddr(addr)) {
+        if (writeBytes == 0) {
+            p += size - 1;
+            continue;
+        }
+        if (!WritableCounterAddr(addr, writeBytes)) {
             FL_LOG("fl: gnm counter SKIP *%llx (not writable) - packet "
                    "left as-is",
                    static_cast<unsigned long long>(addr));
             continue;
         }
-        *reinterpret_cast<uint64_t*>(addr) = value;
+        std::memcpy(reinterpret_cast<void*>(addr), &value, writeBytes);
         // Consumed: idempotent rescans. The NOP PRESERVES the count
         // field (G1, g207): a bare 0xC0001000 desyncs any later stream
         // walk (the payload of the consumed packet then reads as packet
@@ -367,7 +383,7 @@ void SatisfyFenceWaitContract() {
     uint64_t target = 0;
     std::memcpy(&target, obj + kQoTarget, sizeof target);
     const uint64_t cell = table + static_cast<uint64_t>(slot) * 8;
-    if (!WritableCounterAddr(cell)) return;
+    if (!WritableCounterAddr(cell, sizeof target)) return;
     uint64_t cur = 0;
     std::memcpy(&cur, reinterpret_cast<const void*>(cell), sizeof cur);
     if (cur < target) {

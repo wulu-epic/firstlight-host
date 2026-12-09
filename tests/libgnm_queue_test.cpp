@@ -31,6 +31,25 @@ TEST(gnm_fence_executes_write_packet) {
     CHECK_EQ(counter, 42u);
 }
 
+TEST(gnm_fence_32_bit_writes_keep_the_neighbouring_word) {
+    alignas(8) uint32_t destination[] = {0, 0xfeedface};
+    const auto addr = reinterpret_cast<uint64_t>(destination);
+    uint32_t ring[7]{};
+    WriteFence(ring, addr, 42, 0x600);
+    ring[6] = 0xffffffffu;  // ignored on a 32-bit data selector
+    CHECK_EQ(fl::hle::ExecuteFencePackets(ring, ring + 7), 1);
+    CHECK_EQ(destination[0], 42u);
+    CHECK_EQ(destination[1], 0xfeedfaceu);
+
+    uint32_t eop[] = {
+        0xc0044700u, 0x504u, static_cast<uint32_t>(addr),
+        0x20000000u | static_cast<uint32_t>(addr >> 32), 7, 0xffffffffu,
+    };
+    CHECK_EQ(fl::hle::ExecuteFencePackets(eop, eop + 6), 1);
+    CHECK_EQ(destination[0], 7u);
+    CHECK_EQ(destination[1], 0xfeedfaceu);
+}
+
 TEST(gnm_fence_stamps_consumed_packets_idempotent) {
     uint64_t counter = 0;  // 8-byte slot: the engine waits with qword compares
     uint32_t ring[16];

@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **504 tests (clang) / 503 (MSVC)**
+are documented in the header). Current suite: **505 tests (clang) / 504 (MSVC)**
 (the delta vs the older MSVC count = the new HLE contract tests,
 including L140's direct-memory window, L141's HostFsScope, and the
 E87 FL_G5_DUMPDIR diagnostic; MSVC is second-class per ADR-003 and
@@ -117,6 +117,8 @@ generator disagree, regenerate and commit both.
 - `libgnm_draw_test`: indexed and indirect draw emission preserves
   command-span boundaries, index addresses, stage offsets, and the
   indirect draw's seventh argument.
+- `libgnm_queue_test`: the 32-bit release and end-of-pipe selectors
+  preserve the adjacent dword.
 ## The integration bar
 
 `tests/loader_integration_test.cpp` executes generated x86-64 code in-process
