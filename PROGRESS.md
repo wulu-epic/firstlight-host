@@ -108,6 +108,11 @@ Legend: ? done - ? in progress - ? blocked (needs user input) - ? planned
 
 ## Current Phase
 
+**Phase 3, G7 (2026-12-09).** The post-logo green static is resolved at
+the captured flip 384 (G7-18). The live title load reaches indexed and
+indirect draw calls. Their emission is tested; title rendering and the
+intermittent guest pointer fault remain open.
+
 **The boot pipeline reaches real draw calls (session 30).** The long
 cascade that owned sessions 28e-30 is fully root-caused and closed:
 
@@ -524,6 +529,14 @@ pixels (the E114/E115 defect list below).
 | G7-13 | FACT | The surface guard passes both toolchain suites. Its first live replay exited on a NULL execute at flip 3, before the new pixel verdict. Crash thread's first guest return is 0x21889d, with rbx pointing to the movie work object. Retry the same binary and pin the early indirect call from the guest return address. | OBS | g7-surface-fixed-err.log lines 4685 and 4900 | retry and decode |
 | G7-14 | FACT | Guest 0x218898 calls 0x1fe540, which tail-jumps through [work.vptr+0x10] when both refcounts reach zero. At the NULL execute, work is 0x80783258 and its loaded vptr is 0x80783688, within the same object. The frame probe calls DeliverPendingOps directly while the backup path only guards itself; a new frame can enter mid-backup even with the frame time gate. Test mutual exclusion for both entry points. Whether overlap caused the observed bad vptr remains unproven. | OBS | guest instruction decode and current pump call sites | shared guard regression |
 | G7-15 | FACT | The dispatch emitter passes the optimized suite. The frame-tick regression failed to link on the absent entry, then passed with the frame and backup paths sharing one nonblocking guard. The standalone surface retry is decoding the movie; the combined replay has started. | OBS | g7-dispatch-red.log, g7-frame-pump-red.log, g7-combined-tests.log | compare post-decoder flips |
+| G7-16 | FACT | Final suites pass with 499 clang-cl and 498 MSVC unit tests plus four CLI checks each. Running the suites together exposed their shared PFS temp fixture; a serial MSVC rerun passed. The live replays are independent of these fixtures. | OBS | g7-final-build-clang-test.log and g7-final-build-serial-test.log | wait for post-decoder frames |
+| G7-17 | FACT | The native Vulkan control capture at flip 128 in the standalone corrected replay still shows the Sony legal card. The renderer logs successful draws from actual decoder outputs 0xd1000000 and 0xd1400000. At this point the combined replay has also produced real I420 frames with no crash. | OBS | g7-surface-retry-err.log lines 8362-8718 and 16111-16113 | inspect corrected post-decoder buffer |
+| G7-18 | FACT | Green static removed at the matched sample. The standalone replay's post-decoder flip 384 is the retained dark logo frame with the magenta star and no green tiled noise. BMP FNV f5a67921d44528ca matches the flip log. The pre-fix flip 384 has the full green tile pattern. This verifies the I420 input fix; an interactive title frame still needs evidence. | OBS | g7-surface-retry-err.log lines 31009, 32316-32318; paired flip 384 BMPs | sample title load |
+| G7-19 | FACT | The standalone run advanced through at least 396 submissions and opened world_title.xpps. Live thread sampling caught the main thread at the 0x2398d0 drain loop. That loop compares guest counters at manager+0xdf0ef4 and +0xdf0ef0 and participates in worker processing until they match. Multiple unresolved compute requests continue during title load, including 120 x 68 x 1 and 15 x 15 x 1 groups. | OBS | g7-surface-retry-err.log, g7-surface-after384-threads.txt and raw guest decode | compare combined replay |
+| G7-20 | FACT | The combined replay has passed decoder teardown and its flip 384 agrees with the clean-frame head bytes. It reached a new unresolved sceGnmDrawIndirect call (buffer 0xc8f2a6d0, span 9, data offset 0, stage 2, no optional SGPRs or flags). The standalone replay's sampled worker totals had already converged to 45/45, so that sampled drain is not a permanent block. | OBS | g7-combined-err.log lines 30758, 31917, 32570; standalone counters | identify first title draw |
+| G7-21 | FACT | Live read-only ring sample from the combined replay shows seven actual DISPATCH_DIRECT packets for (11,1,1) and no DispatchDirect traps. Both runs have entered the title world and reached sceGnmDrawIndirect and sceGnmDrawIndex; the latter takes a 10-word span with a live index address and six indices. Submit counts paused at 396 with the old movie VS/PS pair as the last completed frame. Implement the observed draw packet producers and keep execution as a separate check. | OBS | g7-combined-err.log, g7-surface-retry-err.log, compute ring at 0xcbe84000 | draw packet regression |
+| G7-22 | FACT | The draw regressions reproduced missing registration, then passed on clang-cl with a packet writer for each draw. The MSVC indirect test exposed a different ABI for its direct host call to the seven-argument entry. Read the named flags argument in that MSVC-only test path and keep the SysV trampoline-aware offset for native boots. | OBS | g7-draw-red.log, g7-draw-final-build.log | serial suites |
+| G7-23 | FACT | Final clang-cl (501) and MSVC (500) unit tests and the four CLI checks per toolchain pass. The bridge-disabled replays reached 401 and 400 submit-and-flips with no logged crashes in those two attempts. The last pipeline records still name the movie pair, so the visual title milestone remains open. The indexed and indirect packet writers landed after the live replays were built. | OBS | g7-draw-verified logs and replay logs | consume title draw state |
 
 ### G7 hypotheses
 
@@ -2637,6 +2650,12 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+- **2026-12-09 (G7 green static):** flip 384 matched the exact logged
+  hash in both the broken and corrected runs. Restricting the movie
+  renderer to live decoder outputs removed the tiled static. The
+  shared guest pump guard and GNM packet writers cover the next
+  post-logo calls. The real title renderer remains open (G7-8..23).
 
 - **2026-12-08 (G5 performance pass):** timed bridge-disabled playback
   before G6. Cached coherent readback cuts the median CPU copy from

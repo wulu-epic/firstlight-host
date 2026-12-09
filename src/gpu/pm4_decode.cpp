@@ -31,6 +31,8 @@ constexpr NameEntry kNames[] = {
     {0x10, "NOP"},              // count-0 shape = the platform NOP pad
     {0x15, "DISPATCH_DIRECT"},  // compute group dimensions and initiator
     {0x20, "unk-0x20"},         // the pred CB-tail packet (g203)
+    {0x24, "DRAW_INDIRECT"},
+    {0x27, "DRAW_INDEX_2"},
     {0x2A, "INDEX_TYPE"},       // (census: 1 payload dword)
     {0x2D, "DRAW_INDEX_AUTO"},  // E-G5.3: {index_count, initiator=2}
     {0x37, "WRITE_DATA"},

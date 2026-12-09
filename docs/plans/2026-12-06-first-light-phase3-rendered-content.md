@@ -179,8 +179,16 @@ needs admin. The recovered flip 384 BMP from g7_l contains the green
 tiled static, with a checksum matching the pre-present flip log. The
 movie renderer was interpreting command-buffer bytes as I420 after
 decoder teardown. It now accepts exact I420 surfaces produced by a live
-decoder. The real title-screen draw path and intermittent pointer
-corruption remain open.
+decoder. The replay preserved the legal card at flip 128 and showed the
+clean final logo frame in place of static at post-decoder flip 384.
+The real title-screen draw path and intermittent pointer corruption
+remain open.
+
+The live title load now emits direct compute packets. Indexed and
+indirect draw packet emission is covered by synthetic tests. The next
+rendering work is to consume those draws with their own shader state,
+index and argument buffers, and render targets. The Vulkan executor
+currently supports the movie path.
 
 ## Standing constraints (unchanged from the repo rules)
 
