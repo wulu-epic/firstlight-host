@@ -728,13 +728,45 @@ targets; the engine's own presents tick at 30fps ("present frame
      Fixed: case 32 => fma(src0, K, src1); case 3 => FAdd(src0,src1)
      (+ kOpFAdd = 129 grammar-pinned). decode_probe_chain_vop2_words
      pins the decoder behavior. 546 tests.
-- STILL OPEN in investigation 11: the OTHER chain programs (16da9f100
-  with its byte-address ud0, the composite passes sampling targets)
-  are skipped or fail; the UI atlas quads (2419 count=4 at 16x16) are
-  next; the movie special case should become a chain special case.
-  The revert-marked probes (FL_G7_CLEAR/2, FL_G7_TESTPAT,
-  FL_G7_SHDBG_OK, the readback/px/plane/in logs, the psdbg prints)
-  come out when the arc closes.
+- **ARC CLOSED (2026-12-10, this session)**: investigation 11's
+  acceptance met - the engine's own composite chain renders the title
+  screen end to end, and the 600s zero-crash gate passes. The route
+  work, in order:
+  1. chain_route.{h,cpp} (TDD, tests pin the measured descriptor
+     words): every title pass routes by PS program - kVideoPresent
+     (16da94400), kBufferFill (16da9f100, the byte-address V# at ud0
+     resolved as a Y#-shaped vertex fetch), kComposite (16da92000),
+     kAtlas (16da98f00) - and FAILS CLOSED on unparseable
+     descriptors (never a guessed input target).
+  2. The renderer renders all four classes: chain targets keyed by
+     mrt page with TRANSFER_SRC/SHADER_READ_ONLY layout tracking
+     (barriered both ways), the video pass's UV plane from the
+     s_load-reloaded descriptor block, per-program PS resource
+     surfaces (the composite and the atlas share the single-image
+     iface), and the atlas writing into EXTENT-KEYED SCRATCH PAGES
+     (the real atlas pages rotate unboundedly; no observed pass
+     samples an atlas page - a future consumer fails closed loudly
+     through the composite's HasChainTarget check).
+  3. Live (g11_atlas_run3.log): 0 pass failures, all four pipeline
+     classes build, flip fnv variance alive, 0 crashes.
+  4. The 600s acceptance run (g11_final600.log): ZERO crashes/faults
+     for the full 600s with the validation layer on; the canary child
+     validated the first compile (ADR-023 exercised live).
+  5. Arc-close cleanup: the revert-marked probes are OUT
+     (FL_G7_CLEAR/2, FL_G7_TESTPAT, FL_G7_SHDBG_OK, the shdbg/psdbg
+     prints, the readback/px/plane/in logs, the chain-graph probe);
+     FL_G7_CHAIN_DRAW's gate is gone (the chain is the path); the
+     files are split by responsibility (chain_route, chain_res,
+     chain_atlas, libgnm_chain_exec) - all under Hard Rule 2.
+  - **BOUNDARY (next arc's door)**: every run (runY pre-rewrite,
+    run3, final600) parks at the same place: ~400 flips (~13s, the
+    title video's end), then the engine stops submitting - no more
+    gathers, pipeline builds, or gate0 flips; guest threads idle in
+    a cond heartbeat for the rest of the run. Pre-dates the chain
+    rewrite (runY shows the same signature). The UI atlas overlay's
+    path into the display chain is also unobserved (no pass samples
+    the atlas pages in this phase). Next: find the post-video park's
+    wait (investigation 12 candidate), then G5-P6 frame rate.
 - PLAN (ordered, each milestone independently verifiable):
   1. DONE (2026-12-10): decode the 8-dword GNM T# image descriptor.
      The movie submits now validate the decoded base and dimensions
@@ -751,12 +783,15 @@ targets; the engine's own presents tick at 30fps ("present frame
      cannot handle the SMRD in PS 16da9f400. The 562-word PS at
      16dab0500 motivated removing the 64-instruction reader cap.
      It still requires instruction coverage before it can render.
-  3. Generalize ExecuteDrawPlans: non-movie plans render via the same
-     pipeline (the game's own VS/PS pair), sampling the parsed T#s,
-     writing into the plan's CB (mrtBasePage) instead of the flip
-     buffer, then the CB -> flip copy at present.
-  4. Wire the movie path as a special case OF the general one (the
-     movie's T# parses to the I420 surface).
+  3. DONE (2026-12-10, this session): non-movie plans render via the
+     chain (the game's own VS/PS pairs, sampled T#s, per-target
+     offscreen images, the last display pass copied into the flip
+     buffer).
+  4. DEFERRED: the movie path keeps its own single-plan special
+     case. The chain routes AROUND it (the composite's T# decode
+     recognizes decoded movie surfaces and skips them), so folding
+     it in is churn without acceptance value; revisit if a phase
+     mixes movie and chain draws in one submit.
 - Window capture note: PrintWindow flag-0 captures the title window
   as WHITE while the user sees BLACK - the compositor path differs;
   use the user's eyes or the Gate-0 checksum for verdicts, not the
@@ -774,6 +809,10 @@ targets; the engine's own presents tick at 30fps ("present frame
 |---|---|---|
 | G7-52 | FACT | the rejected fprintf was the engine's OWN error report: fmt="wwsPlatformNetworkTranslateError: Unknown error %d %s:%i" args=(-1, 0xa9b662, 0xb7, 0x40) - a service returned the generic -1 and the wws translator entered its fatal path (probe reverted 02b3f2f; g8_watch6.log line 766 + Ghidra FUN_0084e0c0 = the TCB-chain walk at 0x84e0e1 on the same thread) |
 | G7-53 | FACT |FULL CHAIN decoded and fixed: fios2 mount empty (test runs without --game-root) -> all_shaders.xpps open = 0x80020002 ENOENT -> the all_shaders.xpp registry object (FUN_00387f00, class via FUN_00387730/FUN_00383c50, state field +0x88) never reaches state 4 -> boot gate FUN_004ea670 returns 0 -> guest main FUN_0030ca70 skips init -> CRT global teardown (FUN_001c5770 via FUN_0030d670/FUN_0030ca70) disposes the GNM fence table (FUN_0018d1f0 NULLs DAT_00f2e0b0) under live workers -> FUN_0018d5e0's slot push faults at address 0x8 (evidence: g8_shaders1/2 logs - ENOENT with no game-root, the RESOLVE-FAIL line; g8_shaders3 - st=0 ops + 150+ presents with game-root; Ghidra decompiles FUN_004ea670/FUN_0030cc00/FUN_0030ccd0/FUN_004efaf0/FUN_001c5770) resolved|
+| G7-55 | FACT | All four title-chain pass classes route and render by PS program (chain_route tests pin the measured descriptor words): video-present 16da94400, buffer-fill 16da9f100 (byte-address V# at ud0), composite 16da92000 (samples the prior target, fades into ec5680/ecd600), atlas 16da98f00 (BC1/BC3 mip chains into extent-keyed scratch pages). logs/g11_atlas_run3.log: 0 pass failures, flip fnv variance alive, 0 crashes. |
+| G7-56 | FACT | 600s acceptance (logs/g11_final600.log, validation layer on): zero guest/host crashes or faults for the full 600s; the canary child validated the first compile (ADR-023); all draw-path logging ends ~13s in. |
+| G7-57 | FACT | The post-video park pre-dates the chain rewrite: logs/g11_chain_runY.log (pre-rewrite) shows the same signature (flips stop at n=416, gathers stop, guest threads idle in a cond heartbeat). Every run parks at ~400 flips, the title video's end. Next arc's door. |
+| G7-58 | FACT | No observed pass samples the atlas scratch pages in the title-video phase; the composite samples only the video chain (c8e8a290/ca68a290/ebd700). The UI overlay's path into the display chain is unobserved; a future consumer of a scratch page fails closed loudly (composite HasChainTarget). |
 | G7-54 | FACT |the NEW gate: rip = nvoglv64+... (host 0x7ffc212b63a9) CONSTANT across independent runs (g8_shaders3 line 17753, g8_time3 line 10802, g8_cap2/cap3); code@rip bytes are a clean function prologue (the crash diag's rip-32 dump); the crash lands right after "[g5-draw] vs translate=1 words=563" + "ps translate=1 words=955" with the canary already ok=1 (logs g8_shaders3/g8_time3/g8_noguard2/g8_time8) open - the G7-54 first action|
 
 ## Superseded - INVESTIGATION 9 (closed, kept as the defect record)

@@ -143,13 +143,16 @@ now renders the game's boot logo video through the engine's own
 YUV->RGB shader via the chain renderer (d24c702/532e08e; the VOP2
 literal-op law and the 8-dword inline T# law are recorded in
 PROGRESS.md "CHAIN VIDEO LIVE"; user-visible as the fading star).
-The remaining gate is title COMPOSITION: the other chain programs
-(16da9f100 = a buffer-descriptor pass; the composite passes that
-sample prior targets), the UI atlas (16x16 quads whose textures are
-BC1/BC3 thin-1D compressed - a compression/untile path is needed;
-atlas shaders already pass spirv-val and the driver canary), and
-general pipeline identity/topology (ffd9d1e landed the captured
-topology + full-key identity).
+topology + full-key identity). Resolution (2026-12-10): the
+composition gate fell - all four chain pass classes route by PS
+program (chain_route) and render (buffer-fill, YUV video-present,
+composite fade, UI-atlas mip chains into extent-keyed scratch pages),
+the 600s zero-crash acceptance passed with the validation layer on
+(4d5f64e; PROGRESS.md "ARC CLOSED"). Boundary carried forward: every
+run parks at ~400 flips (the title video's end) with guest threads in
+a cond heartbeat - the post-video park is the next investigation;
+the UI overlay's path into the display chain is unobserved in this
+phase.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

@@ -2,7 +2,7 @@
 
 **Read this FIRST at every wake-up and compaction recovery.** It is one
 screen of current state; the full historical record and evidence ledger is
-`PROGRESS.md` (~3800 lines) - do NOT load it wholesale, follow the
+`PROGRESS.md` (~3900 lines) - do NOT load it wholesale, follow the
 retrieval map at the bottom. `PROGRESS.md` is the source of truth for
 history; this file is the source of truth for "what is true now".
 Update it the moment a material finding or next action changes, and at
@@ -20,130 +20,110 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: docs audit; code state bad7079)
-- **HEAD:** `bad7079` (main) - **Tests:** 557 clang / 556 MSVC, CTest green
+- **Last synced:** 2026-12-10 (session: investigation 11 arc close; code 4d5f64e)
+- **HEAD:** `4d5f64e` (main) - **Tests:** 567 clang / 556 MSVC, CTest green
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
 - Codex delegation profile: `.codex/README.md` (project trust required).
 
 ## Milestone
 
-Phase 3, G7 title composition. The G7-54 crash-gate arc is CLOSED
-(Gates A/B/C: EventFlag null result, VS RegVcc, SSE4a EXTRQ/INSERTQ -
-see PROGRESS.md "G7-54" + commits bcd08c5, 26525be, 3eafcc8). The title
-render loop runs crash-free (25k-35k draws, 30fps presents at
-1920x1080). **The chain video is LIVE (2026-12-10):** the game's own
-YUV->RGB chain pass renders the menu background video into the flip
-buffer - the first engine-rendered title pixels. Position-varying
-colors, frame-varying content, flip fnv changes across presents, zero
-crashes. Evidence: `logs/g11_chain_runY.log`, PROGRESS.md
-"CHAIN VIDEO LIVE" block, commits d24c702 + 532e08e.
+Phase 3. **G7 title composition: ARC CLOSED (2026-12-10).** The
+engine's own composite chain renders the title screen: buffer-fill ->
+YUV video-present -> composite fade into the display buffers, plus the
+UI-atlas mip-chain quads. All four pass classes route and render, 0
+pass failures, flip fnv variance alive. 600s acceptance run
+(logs/g11_final600.log, validation layer on): ZERO crashes/faults for
+the full 600s; the canary child validated the first compile (ADR-023
+exercised live). Evidence: logs/g11_atlas_run3.log +
+g11_final600.log, PROGRESS.md "ARC CLOSED" block, commit 4d5f64e.
 
-## Active investigation: INVESTIGATION 11 (the chain render)
+## Boundary (next arc's door - the honest state of "menu renders")
 
-The title composite is a fullscreen pass chain ping-ponging between the
-game's own MRT pages (ebd700/ec5680/ecd600; ~822 passes/frame plus
-2419 count=4 UI-atlas quads at 16x16). Status: the video-present PS
-(16da94400 + vs 16da9a500) renders end to end. Remaining sub-items,
-in the order they block:
+Every run parks at ~400 flips (~13s, the title video's END): the engine
+stops submitting (no gathers, no pipeline builds, no gate0 flips) and
+guest threads idle in a cond heartbeat for the rest of the run. This
+pre-dates the chain rewrite (runY, the pre-rewrite verdict run, shows
+the same signature). Also: no observed pass samples the atlas pages in
+this phase - the UI overlay's path into the display chain is
+unobserved; a future consumer of a scratch page fails closed loudly
+(composite HasChainTarget). The "interactive menu screen renders"
+acceptance line is therefore NOT claimable yet; what IS claimable is
+the composition + zero-crash gates above.
 
-1. The other chain programs. ps=16da9f100 has a byte-address-shaped
-   ud0 (c8e8a290 - NOT a Y-plane page) and is skipped by the
-   readability gate; the composite passes that sample prior targets
-   are skipped via the movie-pair guard. Each program needs its own
-   user-data iface (the per-program doctrine).
-2. UI atlas draws use BC1/BC3 thin 1D textures. The observed shader
-   pair validates and builds in the canary; untile and pixel checks remain.
-3. The movie special case (vs 16da9d200 / ps 16da92000) should become
-   a special case of the chain, not a separate path.
-4. Probe cleanup when the arc closes: FL_G7_CLEAR/2, FL_G7_TESTPAT,
-   FL_G7_SHDBG_OK, the readback/px/plane/in logs, the psdbg prints,
-   the shdbg OK dump - all revert-marked "(revert with investigation
-   11)". Also the file-length drift: vulkan_draw_pipe.cpp 390,
-   libgnm_submit.cpp 358+ (Hard Rule 2 - justify or split).
+## Active investigation: the post-video park (candidate 12)
 
-## Verified findings this investigation (the laws that outlive it)
+The game reaches the end of its title background video and parks. First
+actions: (1) timestamp a short run (pipe through a wall-clock stamper)
+to pin WHEN submits stop relative to the last flip; (2) sample the
+parked threads' guest RIPs (the cond heartbeat pair tid 12760/32180 is
+the only visible loop) and match them in Ghidra; (3) split "waiting on
+a host stub" (a syscall we never answer) from "waiting on guest work"
+(a load/event that never fired). After it, the gate is G5-P6 frame
+rate (PROGRESS.md "Next Actions" -> the G5-P6 standing rows).
 
-- **VOP2 literal-op law (the big one):** op 0x20 (word 0x40......) with
-  a literal is `dst = src0*K + src1` (the literal is the multiplier);
-  op 0x06 (word 0x06......) with a literal is `dst = src0 + src1`. The
-  proof is the coefficient match: the four 0x20 literals are exactly
-  the BT.601 limited-range matrix (-0.8156 = -0.813*V, -0.3906 =
-  -0.391*U, 1.5953 = +1.596*V, 2.0178 = +2.018*U) and the three 0x06
-  literals are exactly the G/R/B offset terms (0.5297/-0.8707/-1.0817).
-  The old fma(a,b,acc) / mov readings produced the constant-green
-  frame. Evidence: `logs/g11_chain_runX.log` (raw-word dump),
-  spirv-dis of `logs/spv/ps_f6ba77092b36d90d.spv`, test
-  decode_probe_chain_vop2_words, commit d24c702.
+## Verified laws that outlive investigation 11
+
+- **VOP2 literal-op law:** op 0x20 (word 0x40......) with a literal is
+  `dst = src0*K + src1` (literal = multiplier); op 0x06 with a literal
+  is `dst = src0 + src1`. Proof: the literals ARE the BT.601
+  limited-range matrix + the G/R/B offsets. Commit d24c702, test
+  decode_probe_chain_vop2_words.
 - **8-dword inline T# law:** the PS inline image descriptor is
-  ud[0..7] (8 dwords), NOT ud[0..3]; ud4 is word 4 (pitch 1920).
-  Therefore srsrc/ssamp are 4-SGPR SLOT indices: srsrc=4 => s[16:23].
-  Evidence: runO descriptor decode, DecodeGnmImageDescriptor.
-- **The chain PS's second image is the NV12 UV plane:** the T# the PS
-  s_loads from the block at ud12 decodes VALID: base d11fa400 (= Y
-  plane end at d1000000), 960x540, fmt 3 (R8G8). blk[8..11] is a
-  buffer descriptor (base c8e82260) feeding the s_buffer_load
-  constant. Evidence: runO "[g7-chain] s_load block" lines.
-- **The scalar constant is read through the RELOADED descriptor:**
-  dword 0x3a resolves to memory[descBase+0xE8] (=1.0f), not to
-  ud12+0xE8. The renderer patches it (revert-marked).
-- **The game rotates the decode buffer per frame:** the chain's ud0
-  Y base cycles d1000000 -> d1400000 -> d1800000 -> ... (8 surfaces,
-  matching the [gate0-dec] emission order). Evidence: runR "in y=" log.
-- **Coverage-discrimination doctrine:** FL_G7_CLEAR=2 (clear-only,
-  draw skipped) separates "the clear never landed" from "the draw
-  covers everything and writes black". runK proved the clear lands;
-  the blackness was the shader's constant output.
-- Prior session laws still standing: the movie pair
-  (16da9d200/16da92000) renders via its own path; the flip verdict is
-  the gate0 checksum, never PrintWindow; flboot.exe holds the exe
-  lock (kill it before relinking).
+  ud[0..7]; srsrc/ssamp are 4-SGPR SLOT indices (srsrc=4 => s[16:23]).
+- **Chain scalar law:** the PS reloads its descriptor block via s_load
+  and reads the YUV constant through the RELOADED descriptor (dword
+  0x3a = memory[descBase+0xE8]); the renderer patches that dword.
+- **Route doctrine:** every title pass routes by PS program
+  (chain_route.{h,cpp}) and fails closed on unparseable descriptors;
+  per-program PS resource surfaces; the atlas writes extent-keyed
+  scratch pages (real pages rotate unboundedly).
+- **Layout law:** chain targets track TRANSFER_SRC/SHADER_READ_ONLY
+  with barriers both ways (the composite failed on exact-layout checks
+  before this).
+- Prior laws standing: the movie pair keeps its own path (the chain
+  routes around it; folding it in = deferred, see PROGRESS.md PLAN 4);
+  the flip verdict is the gate0 checksum, never PrintWindow;
+  flboot.exe holds the exe lock (kill before relinking); instant-GPU
+  flip completion advances the engine's frame loop (sceVideoOut
+  GetFlipStatus).
 
-## Open hypotheses / open questions
+## Open questions
 
-- What is ps=16da9f100? Its ud0 (c8e8a290) is byte-address-shaped
-  (like the V# law in EnsureVbuf's comment), not a page-form base.
-  Its captured program loads four dwords from the buffer at s0 and
-  exports packed color; it has no image sample through endpgm. The
-  isolated probe submitted it and read black. The live scalar values were
-  (0,0,0,1), consistent with black; the next pass samples that target.
-  GPU target handoff, blending and UI remain open (PROGRESS.md ledger).
-- Are the remaining chain programs per-frame stable or do they rotate
-  like the decode buffers? (The scalar block already ping-pongs
-  ea800000/e9e00000 - two descriptor blocks.)
+- Does the post-video park involve a host stub (unimplemented syscall
+  answering a load/state machine) or guest-internal work? The cond
+  heartbeat pair is the only visible loop.
+- Do the remaining chain programs' descriptor blocks rotate per frame
+  like the decode buffers (the scalar block already ping-pongs
+  ea800000/e9e00000)? Per-program ifaces are pipeline-keyed; if
+  rotation matters it shows as stale sampling, not crashes.
 
 ## Blockers
 
-None. No user input, no external failure, no decision is owed. (Hard
-Rule 8: the arc's named gate - title composition - is resolvable with
-what is in hand.)
+None. No user input, no external failure, no decision is owed.
 
 ## Next actions (ordered)
 
-1. Route ps=16da9f100 into its native chain target and let the next pass
-   sample it. Verify target preservation, blending and output.
-2. Un-skip the composite passes: a chain pass whose sampled image is
-   another chain target should sample the renderer's offscreen target
-   for that page (EnsureChainTarget already keys by mrtBasePage).
-3. UI atlas quads (count=4 at 16x16): four captured samples use VS
-   16da9e300 and PS 16da98f00; normal draw routing is still needed.
-4. Fold the movie pair into the chain as a special case.
-5. Close the arc: revert-marked probes out, hypothesis-table refresh,
-   file-length splits, then the next gate (frame rate - see the G5-P6
-   standing rows in PROGRESS.md "Next Actions").
+1. Investigate the post-video park (timestamped short run + parked-
+   thread guest RIP sample + Ghidra match; see the standing block).
+2. Then the G5-P6 frame-rate gate (the standing rows in PROGRESS.md
+   "Next Actions"; baseline 380ms median submit interval).
+3. When a phase mixes UI overlay draws into the display chain, the
+   atlas scratch consumer fails closed loudly - route it then.
 
 ## Retrieval map (read PROGRESS.md selectively)
 
-- Current-session full ledger: PROGRESS.md, grep "CHAIN VIDEO LIVE"
-  and "INVESTIGATION 11" (the standing block + the plan).
+- Current-session arc close: grep "ARC CLOSED" (the route narrative +
+  the boundary) and "G7-55..G7-58" (the ledger rows).
+- The chain-video arc: grep "CHAIN VIDEO LIVE" (commits d24c702/532e08e).
 - The G7-54 closed arc: grep "G7-54"; commits bcd08c5/26525be/3eafcc8.
-- The movie pipeline arc: grep "G4 DONE" (session 36) and
-  "splash_after_texture_decoder.log".
+- The movie pipeline arc: grep "G4 DONE" (session 36).
 - Frame-rate baseline: PROGRESS.md "Next Actions" -> the G5-P6 rows.
-- Architectural decisions: docs/decisions.md (ADR-017 the Vulkan seam,
-  ADR-020 honest delivery, ADR-021 the copy-clip + semaphore laws).
-- Raw evidence logs: logs/g11_chain_run2..Y.log (runX = the raw-word
-  dump, runO = the descriptor decode, runY = the verdict run).
+- Architectural decisions: docs/decisions.md (ADR-019 instant-GPU
+  fences, ADR-023 canary child, ADR-024/025 kernel-boundary laws).
+- Raw evidence logs: logs/g11_chain_run2..Y.log (runY = the pre-rewrite
+  verdict), g11_atlas_run3.log (the route verdict),
+  g11_final600.log (the 600s acceptance run).
 - The skill of record for any Tier-2 work:
   project-skills/smart-debugging/SKILL.md (hypothesis table + ledger
   live in PROGRESS.md; this file only mirrors the snapshot).
