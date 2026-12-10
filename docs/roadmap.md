@@ -129,8 +129,17 @@ gate failed, guest main skipped init, and the CRT global disposer
 zeroed the GNM fence table under live workers. With --game-root set
 the boot gate passes and the engine presents 150+ frames at
 1920x1080 (window captures are black = the correct pre-draw state).
-The G7 gate is now the nvoglv64 fault at the first real shader
-pipeline (PROGRESS.md INVESTIGATION 10, G7-54).
+Resolution (session 43 cont.): INVESTIGATION 10 resolved in three
+independent root causes, all ours - Gate A: EventFlag::Wait rejected
+the Orbis-legal null result pointer (bcd08c5); Gate B: the VS
+translator never registered vcc, emitting OpLoad with pointer id 0
+that the NVIDIA compiler NULL-derefs (26525be); Gate C: the guest's
+own SSE4a EXTRQ/INSERTQ are undefined on the Intel host CPU, now
+emulated in the crash filter (3eafcc8). The title render loop runs
+with zero crashes (25k-35k draws, 30fps presents). The current gate
+is the BLACK TITLE FRAME: ExecuteDrawPlans renders only the movie
+surface; the fix arc (T# descriptor parser -> per-slot bindings ->
+generalized ExecuteDrawPlans) is planned in PROGRESS.md.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

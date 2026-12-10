@@ -2,26 +2,28 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-09 - **Phase 3, G7: the boot gate PASSES and
-  the engine presents.** The long "EH corruption" crash family resolved
-  as NEITHER: the guest was silently quitting because the shader-cache
-  open returned silent ENOENT (two roots: test runs omitting
-  `--game-root`, so the fios2 mount was empty; plus the silent generic
-  -1 net stubs feeding the wws error translator at teardown). With the
-  mount set, the all_shaders.xpp gate object reaches state 4, 30+ fios2
-  ops deliver st=0, and the engine presents 150+ frames at 1920x1080
-  (window-owned capture: logs/g8_live_*.png, black = the correct
-  pre-draw state). The GNM fence-table zeroing is the guest's own
-  legitimate teardown path (page-guard proof, G7-53). Suite 518 clang /
-  517 MSVC; probes of the closed arc reverted (02b3f2f).
-- **Next gate: G7-54 Gate C (INVESTIGATION 10).** Gates A and B are
-  RESOLVED (event-flag null result + the VS vcc registration, both
-  verified: 0/3 nvoglv64 faults, 3600+ live draws through the title
-  render loop). The run now dies in the guest's own AVX kernel
-  FUN_009775c0 (audio worker): vmovdqa [rsp+rax*4] with rax = a
-  pointer -> #GP -> Windows 0xC000001D "illegal instruction"
-  (deterministic 3/3, g8_fix_run1..3). Open items carried: G6-29
-  descriptor-model follow-ups and the E113 bootdiag labeling notes.
+- **Last updated:** 2026-12-09 - **Phase 3, G7: the crash gates are
+  CLOSED and the title render loop runs.** The G7-54 death chain
+  resolved in three independent root causes, all in our code, all
+  verified: Gate A - EventFlag::Wait returned EINVAL on a null result
+  pointer (Orbis-legal; the AkEvent path) so late completions wrote
+  into recycled stack slots (bcd08c5); Gate B - the VS translator
+  never registered vcc, so every v_cndmask_b32 emitted OpLoad with
+  pointer id 0 and the NVIDIA compiler NULL-derefs it at pipeline
+  create (26525be); Gate C - the guest's own SSE4a EXTRQ/INSERTQ are
+  undefined on the Intel host CPU and #UD as 0xC000001D, now emulated
+  in the crash filter (3eafcc8). Verified: zero crashes 6/6 runs,
+  25k-35k title-loop draws, 30fps presents at 1920x1080. Suite 529
+  clang / 528 MSVC; probes of the closed arcs reverted.
+- **Next gate: the BLACK TITLE FRAME.** The title loop presents
+  30fps but the frame is opaque black: ExecuteDrawPlans renders ONLY
+  IsDecodedMovieSurface plans, so every engine draw is skipped
+  (code-inspection FACT; the flip buffer fills with 00 00 00 ff per
+  Gate-0 telemetry). The fix arc (T# descriptor parser -> per-slot
+  SPIR-V bindings -> generalized ExecuteDrawPlans) is planned in the
+  standing block below; milestone 1 is the next session's first
+  action. Open items carried: G6-29 descriptor-model follow-ups and
+  the E113 bootdiag labeling notes.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -114,19 +116,21 @@ Legend: ? done - ? in progress - ? blocked (needs user input) - ? planned
 
 ## Current Phase
 
-**Phase 3, G7 (2026-12-09, session 43 close).** The post-logo green
-static is resolved at the captured flip 384 (G7-18); the PM4 walker
-advances every packet by its TRUE span (G7-40, 10018d3); the granule
-lifetime is process-global and Commit hands zeroed pages (G7-48/49,
-7eadc99); and the long "EH corruption" death chain is RESOLVED as a
-silent guest quit plus a teardown race (G7-52/53, 8f2772f): the
-shader-cache open returned silent ENOENT, the all_shaders.xpp gate
-object never reached state 4, guest main (FUN_0030ca70) skipped init,
-and the CRT global teardown disposed the GNM fence table under live
-workers. With --game-root set the engine now boots through the gate
-and presents 150+ frames at 1920x1080. REMAINING G7 gate: the first
-real shader pipeline faults deterministically inside nvoglv64.dll
-(INVESTIGATION 10 below, G7-54).
+**Phase 3, G7 (2026-12-09, session 43 close).** The G7-54 crash chain
+is CLOSED: Gate A (event-flag null result, bcd08c5), Gate B (VS vcc
+registration, 26525be) and Gate C (SSE4a EXTRQ/INSERTQ emulation in
+the crash filter, 3eafcc8) all fixed and verified - the title render
+loop runs with ZERO crashes (25k-35k draws, 30fps presents at
+1920x1080, 6/6 clean runs). Earlier arc results stand: the post-logo
+green static resolved at the captured flip 384 (G7-18); the PM4
+walker advances every packet by its TRUE span (G7-40, 10018d3); the
+granule lifetime is process-global (G7-48/49, 7eadc99); the "EH
+corruption" chain was the silent guest quit + teardown race
+(G7-52/53, 8f2772f). REMAINING G7 gate: the BLACK TITLE FRAME -
+ExecuteDrawPlans renders only the movie surface; the fix arc (T#
+descriptor parser -> per-slot bindings -> generalized
+ExecuteDrawPlans) is planned in the standing block; milestone 1 (the
+T# parser) is the next session's first action.
 
 **The boot pipeline reaches real draw calls (session 30).** The long
 cascade that owned sessions 28e-30 is fully root-caused and closed:
