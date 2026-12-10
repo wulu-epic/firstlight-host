@@ -792,10 +792,14 @@ targets; the engine's own presents tick at 30fps ("present frame
      recognizes decoded movie surfaces and skips them), so folding
      it in is churn without acceptance value; revisit if a phase
      mixes movie and chain draws in one submit.
-- Window capture note: PrintWindow flag-0 captures the title window
-  as WHITE while the user sees BLACK - the compositor path differs;
-  use the user's eyes or the Gate-0 checksum for verdicts, not the
-  PrintWindow color.
+- Window capture note (CORRECTED 2026-12-10): PrintWindow flag-0
+  captures the title window as WHITE; PrintWindow flag-2
+  (PW_RENDERFULLCONTENT) captures the real DWM content without focus
+  - win_8s.png shows the "Sony Computer Entertainment presents" boot
+  logo card rendered through the chain (user-visible). The black
+  captures at 12s/18s are the real post-video park, matching what
+  the user sees. Verdict captures: flag-2 PrintWindow + the Gate-0
+  checksum + the user's eyes.
 
 ### Hypotheses (skill ?3)
 | # | cause | supporting | contradicting | test | expected | cost |
