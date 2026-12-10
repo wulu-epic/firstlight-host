@@ -20,8 +20,8 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: investigation 11 arc close; code 4d5f64e)
-- **HEAD:** `4d5f64e` (main) - **Tests:** 567 clang / 556 MSVC, CTest green
+- **Last synced:** 2026-12-10 (session: investigation 12 opened; code de9d0d1)
+- **HEAD:** `de9d0d1` (main) - **Tests:** 567 clang / 566 MSVC, CTest green
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
 - Codex delegation profile: `.codex/README.md` (project trust required).
@@ -94,9 +94,9 @@ G5-P6 crawl). Evidence: logs/g12_cbdump4.log, PROGRESS.md
 
 ## Open questions
 
-- Does the post-video park involve a host stub (unimplemented syscall
-  answering a load/state machine) or guest-internal work? The cond
-  heartbeat pair is the only visible loop.
+- Confirm H1a with the double dump (cb entry vs first-unknown, diff
+  the bytes) - then size the ring-fencing fix (defer consumption until
+  the game's own barrier) and check it against the G5-P6 crawl.
 - Do the remaining chain programs' descriptor blocks rotate per frame
   like the decode buffers (the scalar block already ping-pongs
   ea800000/e9e00000)? Per-program ifaces are pipeline-keyed; if
@@ -108,17 +108,19 @@ None. No user input, no external failure, no decision is owed.
 
 ## Next actions (ordered)
 
-1. Investigate the post-video park (timestamped short run + parked-
-   thread guest RIP sample + Ghidra match; see the standing block).
+1. Confirm H1a (the double dump, STATE.md's standing block) and fix
+   the ring-consumption semantics. That is the door to the title menu.
 2. Then the G5-P6 frame-rate gate (the standing rows in PROGRESS.md
-   "Next Actions"; baseline 380ms median submit interval).
+   "Next Actions"; baseline 380ms median submit interval) - re-measure
+   after the ring fix, the cadence may move with it.
 3. When a phase mixes UI overlay draws into the display chain, the
    atlas scratch consumer fails closed loudly - route it then.
 
 ## Retrieval map (read PROGRESS.md selectively)
 
-- Current-session arc close: grep "ARC CLOSED" (the route narrative +
-  the boundary) and "G7-55..G7-58" (the ledger rows).
+- Current investigations: PROGRESS.md "INVESTIGATION 12" (the park,
+  ledger rows G12-1/2), "ARC CLOSED" (the route narrative) and
+  "G7-55..G7-58" (the ledger rows).
 - The chain-video arc: grep "CHAIN VIDEO LIVE" (commits d24c702/532e08e).
 - The G7-54 closed arc: grep "G7-54"; commits bcd08c5/26525be/3eafcc8.
 - The movie pipeline arc: grep "G4 DONE" (session 36).

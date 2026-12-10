@@ -102,8 +102,10 @@ readback and falls back to another compatible coherent type.
 Pixel shader translation accepts explicit Vulkan bindings indexed by
 the first SGPR of each image or sampler group. The layout is part of
 the shader cache key. The movie path uses the default single image
-and sampler. Title rendering still needs to supply its own resource
-maps and bind the corresponding Vulkan views.
+and sampler. The title chain supplies per-program resource maps
+(chain_route + the pipeline-keyed PS interfaces in vulkan_draw_pipe)
+and binds the corresponding Vulkan views; unparseable descriptors
+fail closed (a pass is skipped loudly, never guessed).
 
 The live shader reader is bounded by the OrbShdr header search.
 The shader cache distinguishes stages and hashes complete decoded

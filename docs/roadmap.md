@@ -148,11 +148,15 @@ composition gate fell - all four chain pass classes route by PS
 program (chain_route) and render (buffer-fill, YUV video-present,
 composite fade, UI-atlas mip chains into extent-keyed scratch pages),
 the 600s zero-crash acceptance passed with the validation layer on
-(4d5f64e; PROGRESS.md "ARC CLOSED"). Boundary carried forward: every
-run parks at ~400 flips (the title video's end) with guest threads in
-a cond heartbeat - the post-video park is the next investigation;
-the UI overlay's path into the display chain is unobserved in this
-phase.
+(4d5f64e; PROGRESS.md "ARC CLOSED"). Boundary carried forward (refined in
+investigation 12, 2026-12-10): every run parks at ~384 flips (the
+title video's end) - not a crash and not a blocked wait: the guest
+spins in a loader poll loop. The g12-cbdump entry dump of the
+world-load command buffer hand-decodes clean while the live walk
+desynced - the game rewrites its ring mid-walk and the eager
+instant-GPU reads a hybrid stream, so the world-load completion never
+executes (PROGRESS.md "INVESTIGATION 12"; commit 06938bd). The UI
+overlay's path into the display chain is unobserved in this phase.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

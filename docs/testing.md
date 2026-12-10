@@ -30,7 +30,7 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **557 tests (clang) / 556
+are documented in the header). Current suite: **567 tests (clang) / 566
 tests (MSVC)** (MSVC is second-class per ADR-003).
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
@@ -154,3 +154,21 @@ actual window.
 
 Set `FL_G7_TITLE_PROBE=hdr` to restrict the probe to the RGBA16
 float title attachment. The probe reports eight bytes per pixel.
+
+### G12 park-probe command-buffer dump (revert-marked)
+
+Set `FL_G12_CBDUMP=1` to retain the walk-entry bytes of every command
+buffer submitted after the video decoder is deleted and hex-dump the
+last four at the first unknown-family hit (`[g12-cbdump]` lines). This
+is investigation 12's evidence probe: the dump caught the post-video
+park's command buffer mid-walk mutation (the entry bytes hand-decode
+clean while the live walk desynced - the game rewrites its ring while
+the instant-GPU consumer walks it). Remove with the arc.
+
+### Chain routing unit tests
+
+`tests/chain_route_test.cpp` pins the four title pass classes by PS
+program (video-present, buffer-fill, composite, atlas) with the
+measured descriptor words, and the fail-closed behavior on unparseable
+descriptors. `chain_route` has no Vulkan dependency and runs on both
+toolchains.
