@@ -214,8 +214,9 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
             if (!ok) return false;
+            const uint32_t ops[2] = {a, b};
             VStore(inst.dst[0].code,
-                   w.EmitOp(tF32, kOpFAdd, (uint32_t[2]){a, b}, 2));
+                   w.EmitOp(tF32, kOpFAdd, ops, 2));
             return true;
         }
         case 8: {  // v_mul_f32

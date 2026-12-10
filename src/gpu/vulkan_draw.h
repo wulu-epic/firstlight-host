@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "gpu/draw_executor.h"
+#include "gpu/draw_topology.h"
 #include "gpu/vulkan_loader.h"
 
 namespace fl::gpu {
@@ -167,7 +168,7 @@ class VulkanDrawRenderer {
   static inline VkPipeline canary_pipe_scratch = VK_NULL_HANDLE;
   VkShaderModule vsMod_ = VK_NULL_HANDLE;
   VkShaderModule psMod_ = VK_NULL_HANDLE;
-  uint64_t pipeKey_ = 0;
+  DrawPipelineIdentity pipeKey_{};
 
   char deviceName_[256] = {};
   bool probeClearMagenta_ = false;

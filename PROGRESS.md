@@ -596,6 +596,31 @@ targets; the engine's own presents tick at 30fps ("present frame
   verified: builds green both toolchains, logs match claims, no game
   data, honest reporting. The old walker bug is CORROBORATED by the
   g8-era "eop-write addr=16da9e300" lines.
+### Investigation 11 - current shader interface hypotheses
+
+| Hypothesis | Supporting evidence | Contradicting evidence | Discriminating check | Expected result | Cost |
+|---|---|---|---|---|---|
+| H1: PS 16da9f100 reads a buffer descriptor in user data | runY records byte-address-shaped ud0; captured shader contains c2800100, similar to the synthetic scalar buffer load test | exact source and live buffer contents not yet verified | decode the captured stream and descriptor, correlate the loaded words to the resulting attachment | immediate buffer load and valid readable range | one focused inspection |
+| H2: PS 16da9f100 obtains a sampled texture indirectly | other chain PS uses a loaded texture descriptor | captured short stream appears to have no image sample | decode every instruction through endpgm | MIMG sample instruction or descriptor-based indirect path | same inspection |
+| H3: correct shader execution alone completes the frame | fullscreen passes precede UI phase | run2/3 also report thousands of UI quads and other skipped programs | compare full frame plan and presentation after restoring this pass | remaining passes affect the final image | later live run |
+| H4: 16x16 atlas draws use a small reusable shader family | log records many count=4 atlas targets with similar descriptors | shader IDs and full descriptors were not logged per draw | capture bounded per-draw shader IDs and user data during the same live run | shared IDs and decodable resources support reuse | one controlled run |
+
+| Evidence | Classification | Observation | Status |
+|---|---|---|---|
+| logs/g11_chain_runY.log, shader page 16da9f100 | FACT | Captured dwords include c2800100, moves, packed exports and endpgm | decode and resource provenance pending |
+| src/hle/libgnm_submit.cpp ExecuteChainPasses | FACT | Current probe admits only PS 16da94400, limits passes to 32 and copies its last result into the flip buffer | full chain and native presentation remain open |
+| runY shader words; gcn_inst.cpp SMRD fields | FACT | c2800100 decodes to opcode 10, base s0, destination s0, immediate offset 0, four dwords. The captured stream has no image sample through endpgm. | H1 supported; H2's sampled-texture interpretation contradicted by this stream |
+| runY user data and gnm_image_descriptor.cpp | FACT | The recorded s0 descriptor decodes to base c8e8a290, stride 16, one record; the scalar path accepts a 16-byte buffer. | Confirm live values and composition effect before integrating |
+| logs/g11_chain_runY.log g7-title-probe | FACT | The existing isolated scalar probe submitted PS 16da9f100 to ebd700 and returned ok=1, nonblack=0. | Submission alone does not establish correct composition or expected color |
+| logs/g7_scalar_trace_live.log | FACT | At the captured title draw, the scalar buffer at ca68a290 contains 00000000 00000000 00000000 3f800000; the probe returned ok=1, nonblack=0. | Black agrees with the captured RGB values; coverage and blending remain unverified |
+| logs/g7_scalar_trace_live.log, first post-movie plans | FACT | First draw writes ebd700 with prim=4 and blend=40000504; the next samples ebd700 and writes ecd600 with prim=4 and blend=0. The existing isolated CPU handoff returned ok=1 for the second draw. | Live GPU target handoff and visual equivalence remain unverified |
+| src/gpu/vulkan_draw_pipe.cpp pipeline assembly | FACT | Input assembly currently uses triangle strip unconditionally, and recorded primitiveType is not used by the pipeline. | Primitive state correction requires separate TDD verification |
+| EnsureObjects / EnsureRenderPass / EnsureChainTarget | FACT | Chain framebuffers use the shared render pass; EnsureRenderPass destroys it when changing formats without first destroying chain framebuffers. | Preserve render-pass/framebuffer lifetime before mixing target formats |
+| vulkan_draw_pipe.cpp and vulkan_draw_res.cpp | FACT | The color blend attachment is zero-initialized (blend disabled), and the render pass uses CLEAR loadOp on every draw. | Recorded blend state and target preservation need implementation before general composition |
+| logs/g7_atlas_topology_live.log | FACT | Four captured 16x16 count=4 draws share VS 16da9e300 and PS 16da98f00, primitive 6, blend 0; their MRTs and image descriptors vary. The preceding scalar and sampled probes both returned ok=1; run reached flip 416. | H4 supported for these four samples; atlas shader behavior and output remain unverified |
+| DrawPipelineKey arithmetic | FACT | XOR key collides for VS 16da9dc00/list and VS 66da9dc00/strip with identical PS and kind. | Replace hash-as-identity with full key equality before accepting topology change |
+| logs/g7_key_red.log; clang and MSVC suites | FACT | The collision regression failed before full identity comparison and passes after it. Title topology 4 maps to triangle list, 6 to triangle strip; unsupported title modes fail closed. Clang 550 and MSVC 549 unit tests and five CTest entries per toolchain passed. | Topology implementation verified synthetically; full G7 presentation remains open |
+
 - INVESTIGATION 11 opened (the chain render): the title composite is
   a sequence of fullscreen count=3 passes ping-ponging between the
   game's own targets (the live [g5-exec] chain: yuv=ebd700 ->
@@ -3029,6 +3054,16 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - G7 topology and atlas investigation.** A live scalar
+probe recorded black with alpha one, and four 16x16 atlas draws shared
+the same shader pair. The title pipeline now selects captured triangle
+list or strip and compares full shader/kind/topology cache identities.
+The collision test failed before the fix. A pre-existing compound literal
+in the shader translator failed MSVC and was replaced by a C++ array.
+Clang 550 and MSVC 549 unit tests plus all five CTest entries passed.
+The temporary atlas and scalar probes were removed from source. G7 title
+composition, interactive menu and 600-second acceptance remain open.
 
 **2026-12-10 - project-local Codex delegation.** Added `.codex/`
 coordinator instructions and researcher, implementer, and specialist roles.

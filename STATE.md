@@ -20,9 +20,8 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: local Codex delegation setup)
-- **HEAD:** `8053f3a` (main) - **Tests:** 546 clang, all green
-  (MSVC `build.bat` green; its count drifts behind clang)
+- **Last synced:** 2026-12-10 (session: G7 topology and atlas evidence)
+- **HEAD:** `8bc4e3d` (main) - **Tests:** 550 clang / 549 MSVC, CTest green
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
 - Codex delegation profile: `.codex/README.md` (project trust required).
@@ -104,10 +103,11 @@ in the order they block:
 
 - What is ps=16da9f100? Its ud0 (c8e8a290) is byte-address-shaped
   (like the V# law in EnsureVbuf's comment), not a page-form base.
-  Hypothesis H1: it is a composite pass whose T# is fetched from a
-  pointer table like 16da94400's; H2: it is a UI/blur pass with a
-  different iface. No discriminating evidence yet - next probe:
-  the same descriptor-decode block keyed to this PS.
+  Its captured program loads four dwords from the buffer at s0 and
+  exports packed color; it has no image sample through endpgm. The
+  isolated probe submitted it and read black. The live scalar values were
+  (0,0,0,1), consistent with black; the next pass samples that target.
+  GPU target handoff, blending and UI remain open (PROGRESS.md ledger).
 - Are the remaining chain programs per-frame stable or do they rotate
   like the decode buffers? (The scalar block already ping-pongs
   ea800000/e9e00000 - two descriptor blocks.)
@@ -120,14 +120,13 @@ what is in hand.)
 
 ## Next actions (ordered)
 
-1. Decode the ps=16da9f100 stream (the shdbg OK dump is keyed to
-   16da94400 - extend or generalize it), classify its iface, and add
-   the per-program route in ExecuteChainPasses.
+1. Route ps=16da9f100 into its native chain target and let the next pass
+   sample it. Verify target preservation, blending and output.
 2. Un-skip the composite passes: a chain pass whose sampled image is
    another chain target should sample the renderer's offscreen target
    for that page (EnsureChainTarget already keys by mrtBasePage).
-3. UI atlas quads (count=4 at 16x16): they are NOT fullscreen; they
-   need the normal pipeline path, not the chain renderer.
+3. UI atlas quads (count=4 at 16x16): four captured samples use VS
+   16da9e300 and PS 16da98f00; normal draw routing is still needed.
 4. Fold the movie pair into the chain as a special case.
 5. Close the arc: revert-marked probes out, hypothesis-table refresh,
    file-length splits, then the next gate (frame rate - see the G5-P6

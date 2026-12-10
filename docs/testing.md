@@ -30,9 +30,8 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **529 tests (clang) / 528 (MSVC)**
-(MSVC is second-class per ADR-003 and its count lags the clang
-suite).
+are documented in the header). Current suite: **550 tests (clang) / 549
+tests (MSVC)** (MSVC is second-class per ADR-003).
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
@@ -50,6 +49,10 @@ BGRA aspect fit on wider and taller swapchains. The submit suite also
 exercises renderer shutdown through the CTest process exit status.
 The readback allocation test checks cached coherent memory preference,
 allowed memory indices, and the coherent fallback.
+The G7 draw-topology tests pin the observed guest values (4 = triangle
+list, 6 = triangle strip), reject unsupported values for title draws, and
+preserve the movie path's legacy triangle strip. A regression verifies full
+pipeline identity comparison for shader addresses, input kind and topology.
 Media tests (8) cover the I420->BGRA
 converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled

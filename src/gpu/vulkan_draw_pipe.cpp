@@ -4,6 +4,7 @@
 // sibling vulkan_draw.cpp.
 #include "gpu/vulkan_draw.h"
 
+#include "gpu/draw_topology.h"
 #include "gpu/gnm_image_descriptor.h"
 
 #include "../base/log.h"
@@ -30,7 +31,11 @@ constexpr uint32_t kSynthStrip[16] = {
 
 bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
                                        InputKind kind) {
-  const uint64_t key = (vsAddr << 24) ^ psAddr ^ static_cast<uint64_t>(kind);
+  const auto topology =
+      ResolveDrawTopology(job_.plan.primitiveType, kind == InputKind::Movie);
+  if (!topology) return false;
+  const auto key = DrawPipelineKey(
+      vsAddr, psAddr, static_cast<uint64_t>(kind), *topology);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) {
@@ -122,7 +127,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   VkPipelineInputAssemblyStateCreateInfo ia{
       VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+  ia.topology = *topology;
   VkPipelineViewportStateCreateInfo vp{
       VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
   vp.viewportCount = 1;
