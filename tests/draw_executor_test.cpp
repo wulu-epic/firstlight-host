@@ -231,3 +231,20 @@ TEST(draw_executor_captures_color_extent_only_after_target_setup) {
     CHECK_EQ(exec.plans()[1].color0.width, 0u);
     CHECK_EQ(exec.plans()[1].color0.height, 0u);
 }
+
+TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {
+    std::vector<uint32_t> cb{Type3Header(2, 0x79), 0x241, 0, 4};
+    SetContext(cb, 0x1e0, {0x40000504});
+    DrawIndexAuto(cb, 24);
+    cb.insert(cb.end(), {Type3Header(1, 0x79), 0x242, 6});
+    SetContext(cb, 0x1e0, {0});
+    DrawIndexAuto(cb, 4);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    CHECK_EQ(exec.plans()[0].primitiveType, 4u);
+    CHECK_EQ(exec.plans()[0].blendControl, 0x40000504u);
+    CHECK_EQ(exec.plans()[1].primitiveType, 6u);
+    CHECK_EQ(exec.plans()[1].blendControl, 0u);
+}

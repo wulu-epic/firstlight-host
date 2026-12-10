@@ -57,6 +57,8 @@ struct DrawPlan {
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
     ColorBufferLayout color0;        // CTX rel 0x319..0x31d
+    uint32_t primitiveType = 0;     // UCONFIG rel 0x242
+    uint32_t blendControl = 0;      // CTX rel 0x1e0
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
 };
 

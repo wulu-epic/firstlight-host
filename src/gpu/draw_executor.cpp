@@ -24,6 +24,7 @@ constexpr uint32_t kOpIndexType = 0x2A;
 constexpr uint32_t kOpDrawIndexAuto = 0x2D;
 constexpr uint32_t kOpSetSh = 0x76;
 constexpr uint32_t kOpSetContext = 0x69;
+constexpr uint32_t kOpSetUconfig = 0x79;
 
 void WriteProgramAddress(uint64_t& address, uint32_t part, uint32_t value) {
     // The 32-bit low and 8-bit high registers encode 256-byte pages.
@@ -48,6 +49,13 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     if (extentFollows && packet.header == 0xc0001000u && packet.count == 1) {
         state_.color0.width = packet.dwords[0] & 0xffffu;
         state_.color0.height = packet.dwords[0] >> 16;
+        return;
+    }
+    if (packet.opcode == kOpSetUconfig) {
+        const uint32_t first = packet.dwords[0] & 0xffffu;
+        if (first <= 0x242 && 0x242 - first < packet.count - 1) {
+            state_.primitiveType = packet.dwords[1 + 0x242 - first];
+        }
         return;
     }
     if (packet.opcode == kOpSetSh || packet.opcode == kOpSetContext) {
@@ -81,6 +89,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 }
             } else {
                 switch (rel) {
+                case 0x1e0: state_.blendControl = v; break;
                 case 0x318:
                     state_.mrtBasePage = v;
                     state_.color0.width = 0;
@@ -137,12 +146,13 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         plan.drawInitiator = packet.dwords[1];
         plans_.push_back(plan);
         FL_LOG("[g5-exec] draw #%zu count=%u init=%x yuv=%x mrt=%x "
-               "cb=%x/%x/%x/%x/%x extent=%ux%u ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
+               "cb=%x/%x/%x/%x/%x extent=%ux%u prim=%x blend=%x ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
                plans_.size() - 1, plan.vertexCount, plan.drawInitiator,
                plan.sampledSurfacePage, plan.mrtBasePage,
                plan.color0.pitch, plan.color0.slice, plan.color0.view,
                plan.color0.info, plan.color0.attrib,
                plan.color0.width, plan.color0.height,
+               plan.primitiveType, plan.blendControl,
                plan.userDataPs[0], plan.userDataPs[5],
                plan.userDataVs[0], plan.userDataVs[1],
                plan.userDataVs[2]);
