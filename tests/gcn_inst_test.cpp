@@ -242,3 +242,27 @@ TEST(gcn_inst_walk_with_literals) {
     };
     CHECK_EQ(WalkInstructionsToEndpgm(vs, 20), 18);
 }
+
+TEST(gcn_inst_smrd_separates_offset_mode_and_register_pair) {
+    const uint32_t words[] = {
+        (0x18u << 27) | (10u << 22) | (8u << 15) | (6u << 9) | 0x120u,
+        (0x18u << 27) | (2u << 22) | (16u << 15) | (5u << 9) | 0xffu,
+        0x100u,
+    };
+    const auto immediate = DecodeInstruction(words, 3);
+    CHECK_EQ(immediate.encoding, fl::shaders::InstEncoding::SMRD);
+    CHECK_EQ(immediate.opcode, 10u);
+    CHECK_EQ(immediate.dst[0].code, 8u);
+    CHECK_EQ(immediate.src[0].code, 12u);
+    CHECK(immediate.smrdImm);
+    CHECK_EQ(immediate.smrdOffset, 32u);
+    CHECK_EQ(immediate.smrdCount, 4u);
+    CHECK_EQ(immediate.lengthDwords, 1u);
+
+    const auto literal = DecodeInstruction(words + 1, 2);
+    CHECK_EQ(literal.src[0].code, 10u);
+    CHECK(!literal.smrdImm);
+    CHECK(literal.hasLiteral);
+    CHECK_EQ(literal.literalDword, 0x100u);
+    CHECK_EQ(literal.lengthDwords, 2u);
+}

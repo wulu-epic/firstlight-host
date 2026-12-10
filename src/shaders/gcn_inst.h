@@ -54,7 +54,7 @@ struct GcnInst {
     // Control fields (only the ones the movie shaders use now).
     uint32_t literalDword;  // the consumed literal (0 when none)
     bool hasLiteral;
-    // SMRD: the byte offset / immediate flag / loaded dword count.
+    // SMRD: raw offset field, immediate flag, and loaded dword count.
     uint32_t smrdOffset;
     bool smrdImm;
     uint32_t smrdCount;

@@ -547,3 +547,10 @@ pitch in word 4 are encoded minus one.
 The movie draw supplies an inline descriptor at PS user-data slot 0.
 Its base and extent must match a surface registered by the video
 decoder before the movie pipeline reads it.
+
+#### Scalar memory operands
+
+Sea Islands SMRD encodes the first base SGPR as a pair index.
+The eight-bit offset is a dword offset in immediate mode. In
+register mode it names the SGPR holding a byte offset, or selects
+a following word when the literal marker is present.

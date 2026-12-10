@@ -2918,6 +2918,14 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-10 - G7 scalar memory operand decode.** At flip 480,
+the title PS at 16da9f400 reads draw constants with SMRD
+(logs/title_resource_probe.log L30773-L30789). The decode test
+first failed because SBASE indexes SGPR pairs. The decoder now
+separates SBASE, the immediate bit, and the offset and consumes
+literal offsets. SPIR-V execution of scalar reads remains open.
+
+
 **2026-12-10 - Longer shader programs.** The live shader reader
 uses the existing OrbShdr bound instead of a 64-instruction array.
 The shader cache includes stage and full decoded instruction bytes,

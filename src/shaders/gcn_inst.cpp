@@ -120,17 +120,19 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
             SetDstV(&inst, 0, Extract(w0, 24, 17));
             break;
         case InstEncoding::SMRD: {
-            const uint64_t hex = inst.hex;
-            inst.smrdOffset = Extract64(hex, 8, 0);
-            inst.smrdImm = Extract64(hex, 8, 8) != 0;
-            inst.src[0] = Src(Extract(w0, 14, 9));
+            inst.smrdOffset = Extract(w0, 7, 0);
+            inst.smrdImm = Extract(w0, 8, 8) != 0;
+            inst.src[0] = SrcS(Extract(w0, 14, 9) * 2);
             inst.srcCount = 1;
             SetDst(&inst, 0, Extract(w0, 21, 15));
-            inst.smrdCount = inst.opcode <= 7 ? 1u << inst.opcode
-                                              : (inst.opcode >= 8 &&
-                                                 inst.opcode <= 15
-                                                     ? 1u << (inst.opcode - 8)
-                                                     : 1);
+            if (inst.opcode <= 4 || (inst.opcode >= 8 && inst.opcode <= 12)) {
+                inst.smrdCount = 1u << (inst.opcode & 7u);
+                if (!inst.smrdImm) {
+                    inst.src[1] = inst.smrdOffset == 255 ? Src(255)
+                                                       : SrcS(inst.smrdOffset);
+                    inst.srcCount = 2;
+                }
+            }
             break;
         }
         case InstEncoding::VINTRP: {
