@@ -54,11 +54,6 @@ uint32_t VulkanDrawRenderer::ScalarProbePixelBytes(const DrawPlan& plan) {
 
 bool VulkanDrawRenderer::ProbeScalarDraw(const DrawPlan& plan, void* outBgra) {
   if (ScalarProbePixelBytes(plan) == 0) return false;
-  // (revert with investigation 11) the magenta clear discriminates
-  // fragment coverage: magenta readback = the draw rasterized nothing
-  // (vertex/geometry), black readback = fragments ran and wrote black.
-  probeClearMagenta_ =
-      std::getenv("FL_G7_CLEAR") != nullptr;
   return SubmitDraw(plan, plan.vsProgramAddress, plan.psProgramAddress,
                     InputKind::Scalar, nullptr, plan.color0.width,
                     plan.color0.height, outBgra);
@@ -154,10 +149,6 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   }
   // The draw.
   VkClearValue clear{};
-  if (probeClearMagenta_) {
-    clear.color.float32[0] = 1.f;
-    clear.color.float32[2] = 1.f;
-  }
   VkRenderPassBeginInfo rp{
       VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = pass_;

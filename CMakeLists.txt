@@ -140,13 +140,16 @@ add_library(fl_host STATIC
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
   src/gpu/draw_executor.cpp
+  src/gpu/chain_route.cpp
   src/gpu/gnm_image_descriptor.cpp
   src/gpu/vulkan_draw.cpp
   src/gpu/vulkan_draw_init.cpp
   src/gpu/vulkan_draw_canary.cpp
   src/gpu/vulkan_draw_res.cpp
+  src/gpu/vulkan_draw_chain_res.cpp
   src/gpu/vulkan_draw_pipe.cpp
   src/gpu/vulkan_draw_chain.cpp
+  src/gpu/vulkan_draw_chain_atlas.cpp
   src/gpu/vulkan_loader.cpp
   src/gpu/vulkan_swapchain.cpp
   src/gpu/vulkan_swapchain_teardown.cpp
@@ -154,6 +157,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_present.cpp
   src/gpu/present_scale.cpp
   src/hle/libgnm_stream_record.cpp
+  src/hle/libgnm_chain_exec.cpp
 )
 # Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
 # pure parts of fl::media build and test without it; when present, the
@@ -264,6 +268,7 @@ add_executable(fl_tests
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
+  tests/chain_route_test.cpp
   tests/gnm_image_descriptor_test.cpp
   tests/vulkan_draw_pipe_test.cpp
   tests/vulkan_draw_matrix_test.cpp

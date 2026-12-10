@@ -21,6 +21,7 @@
 #include <mutex>
 #include <thread>
 
+#include "gpu/chain_route.h"
 #include "gpu/draw_executor.h"
 #include "gpu/draw_topology.h"
 #include "gpu/vulkan_loader.h"
@@ -88,11 +89,10 @@ class VulkanDrawRenderer {
   bool HasChainTarget(uint64_t page) const { return FindChainTarget(page) != nullptr; }
   // Title-chain rendering (G7, probe-gated by the caller): one
   // fullscreen pass into an offscreen image keyed by the plan's MRT
-  // page. The inputs are the guest addresses the plan's user data
-  // names: the Y/UV planes (page form) and the descriptor/constant
-  // buffer (flat).
-  bool RenderChainPass(const DrawPlan& plan, uint64_t yAddr,
-                       uint64_t uvAddr, uint64_t scalarAddr);
+  // page. The route (chain_route.h) names the pass's own resource
+  // surface; |route.uvAddr| is resolved by the caller (it reads the
+  // guest's ud12 block).
+  bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes);
   // The canary child's entry (flboot --g5canary). Returns 0 only
@@ -171,8 +171,6 @@ class VulkanDrawRenderer {
   DrawPipelineIdentity pipeKey_{};
 
   char deviceName_[256] = {};
-  bool probeClearMagenta_ = false;
-  bool probeSkipDraw_ = false;  // (revert with investigation 11)  // (revert with investigation 11)
   bool synthStripLogged_ = false;
   int objWidth_ = 0;
   int objHeight_ = 0;
@@ -191,14 +189,10 @@ class VulkanDrawRenderer {
     int width = 0;
     int height = 0;
     void* outBgra = nullptr;
-    // Chain jobs (G7): the guest-plane addresses (page form) and the
-    // flat descriptor/constant address the SMRD loads read.
-    uint64_t chainYAddr = 0;
-    uint64_t chainUvAddr = 0;
-    uint64_t chainScalarAddr = 0;
+    // Chain jobs (G7): the pass's routed resource surface; the
+    // render/read target page.
+    ChainRoute route{};
     uint64_t chainTargetPage = 0;
-    uint64_t chainInputPage = 0;
-    bool chainInputGpu = false;
     size_t outBytes = 0;
     bool ok = false;
   };
@@ -209,7 +203,10 @@ class VulkanDrawRenderer {
   bool RenderPlanOnGpu(const DrawPlan& plan, uint64_t vsAddr,
                        uint64_t psAddr, InputKind kind, const void* pixels,
                        int width, int height, void* outBgra);
-  // The chain-target pool (mrt page -> offscreen image).
+  // The chain-target pool (mrt page -> offscreen image). |layout|
+  // tracks the image's current layout: TRANSFER_SRC after its render
+  // (the pass finalLayout), SHADER_READ_ONLY while sampled as a
+  // pass-to-pass input - ReadChainOnGpu barriers back.
   struct ChainTarget {
     uint64_t page = 0;
     int w = 0;
@@ -218,15 +215,17 @@ class VulkanDrawRenderer {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkFramebuffer fb = VK_NULL_HANDLE;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
   };
   ChainTarget* EnsureChainTarget(uint64_t page, int w, int h);
   ChainTarget* FindChainTarget(uint64_t page);
   const ChainTarget* FindChainTarget(uint64_t page) const;
   void DestroyChainTargets();
   // The chain input planes + the descriptor/constant buffer.
-  bool EnsureChainInputs(uint64_t yAddr, uint64_t uvAddr,
-                         uint64_t scalarAddr);
-  static constexpr int kChainTargets = 3;
+  // inputView != null binds it as the PS image (binding 0) instead of
+  // the Y plane view (pass-to-pass / BC-texture sampling).
+  bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
+  static constexpr int kChainTargets = 12;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
   VkImage chainYImage_ = VK_NULL_HANDLE;
@@ -237,6 +236,21 @@ class VulkanDrawRenderer {
   VkImageView chainUvView_ = VK_NULL_HANDLE;
   VkBufferView chainSView_ = VK_NULL_HANDLE;
   uint64_t chainScalarAddr_ = 0;
+  // The atlas draw's sampled BC texture (vulkan_draw_chain_atlas.cpp;
+  // one cached host image, recreated when the draw's T# changes).
+  bool EnsureChainTex(const ChainRoute& route, bool* outUpload,
+                      uint64_t* outAddr, uint32_t* outW, uint32_t* outH,
+                      size_t* outBytes);
+  void DestroyChainTex();
+  size_t stageBytes() const { return stageBytes_; }
+  VkImage chainTexImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory chainTexMem_ = VK_NULL_HANDLE;
+  VkImageView chainTexView_ = VK_NULL_HANDLE;
+  uint64_t chainTexAddr_ = 0;
+  uint32_t chainTexW_ = 0;
+  uint32_t chainTexH_ = 0;
+  uint32_t chainTexFmt_ = 0;
+  size_t chainTexBytes_ = 0;
   bool RenderChainOnGpu();
   bool ReadChainOnGpu();
   std::thread worker_;

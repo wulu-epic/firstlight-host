@@ -18,15 +18,6 @@
 
 namespace fl::gpu {
 namespace {
-// The synthetic strip: a 4-vertex fullscreen quad (pos.xy + uv per
-// vertex, float4 each) - the stand-in when the VS tbuffer descriptor
-// is absent/unparseable (a logged known-difference).
-constexpr uint32_t kSynthStrip[16] = {
-    0xbf800000u, 0xbf800000u, 0x00000000u, 0x00000000u,  // -1,-1 uv 0,0
-    0x3f800000u, 0xbf800000u, 0x3f800000u, 0x00000000u,  // +1,-1 uv 1,0
-    0xbf800000u, 0x3f800000u, 0x00000000u, 0x3f800000u,  // -1,+1 uv 0,1
-    0x3f800000u, 0x3f800000u, 0x3f800000u, 0x3f800000u,  // +1,+1 uv 1,1
-};
 }  // namespace
 
 bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
@@ -67,25 +58,41 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   fl::shaders::GcnSpirvIntr psIface{};
   constexpr fl::shaders::PsResourceBinding image{0, 0};
   constexpr fl::shaders::PsResourceBinding sampler{8, 1};
-  // The chain PS family (investigation 11, the 16da94400 stream): two
+  // The chain PS family (investigation 11, the per-program doctrine):
+  // each program declares its own resource surface, routed by
+  // chain_route.cpp. The video-present PS (16da94400) samples two
   // inline image descriptors (srsrc codes 0 and 4 -> iface sgpr 0 and
   // 16), the sampler at code 2 (iface sgpr 8), and SMRD loads based
-  // on code 12 (the guest descriptor/constant buffer).
+  // on code 12 (the guest descriptor/constant buffer). The buffer-
+  // fill PS (16da9f100) only s_buffer_loads its color from the V# at
+  // code 0. The composite PS (16da92000, the movie pair's PS in its
+  // chain role) and the atlas PS (16da98f00) each sample one inline
+  // T# (code 0) with the sampler at code 8.
   static constexpr fl::shaders::PsResourceBinding kChainImages[] = {
       {0, 0}, {16, 4}};
   static constexpr fl::shaders::PsResourceBinding kChainSamplers[] = {
       {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kChainScalars[] = {
       {12, 3}};
+  static constexpr fl::shaders::PsResourceBinding kFillScalars[] = {{0, 3}};
+  static constexpr fl::shaders::PsResourceBinding kCompositeImages[] = {
+      {0, 0}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
   } else if (kind == InputKind::Chain) {
-    psIface.images = kChainImages;
-    psIface.samplers = kChainSamplers;
-    psIface.scalarBuffers = kChainScalars;
+    if (psAddr == 0x16da9f100ull) {
+      psIface.scalarBuffers = kFillScalars;
+    } else if (psAddr == 0x16da92000ull || psAddr == 0x16da98f00ull) {
+      psIface.images = kCompositeImages;
+      psIface.samplers = kChainSamplers;
+    } else {
+      psIface.images = kChainImages;
+      psIface.samplers = kChainSamplers;
+      psIface.scalarBuffers = kChainScalars;
+    }
   }
   const bool psOk = fl::hle::TranslateProgram(
       psAddr, true, &psWords, nullptr,
@@ -174,76 +181,6 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   FL_LOG("[g5-draw] pipeline built vs=%llx ps=%llx",
          static_cast<unsigned long long>(vsAddr),
          static_cast<unsigned long long>(psAddr));
-  return true;
-}
-
-bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
-  // The V# descriptor rides the VS user-data slots (E127: SH rel
-  // 0x4C..0x4F = ud_VS_0..3). The gfx8 buffer-descriptor law (the
-  // real stream's measured V# {c8e9a190, 00100000, 9, 20077fac}):
-  // dword0 = the base FULL byte address (the direct-map region),
-  // dword1 = {base_hi [7:0], stride [29:16]}, dword2 = num_records.
-  // When it does not parse, the synthetic strip stands in (logged
-  // once).
-  const auto buffer = DecodeGnmBufferDescriptor(
-      std::span(plan.userDataVs).first<4>());
-  const uint8_t* src = nullptr;
-  size_t bytes = sizeof(kSynthStrip);
-  if (buffer && buffer->baseAddress >= 0x1000000ull && buffer->stride >= 16 &&
-      buffer->records >= (allowSynthetic ? 4u : plan.vertexCount) && buffer->ByteSize() <= 65536ull &&
-      fl::hle::ReadableRange(buffer->baseAddress, buffer->ByteSize())) {
-    src = reinterpret_cast<const uint8_t*>(buffer->baseAddress);
-    bytes = static_cast<size_t>(buffer->ByteSize());
-  } else if (!allowSynthetic) {
-    return false;
-  } else if (!synthStripLogged_) {
-    synthStripLogged_ = true;
-    FL_LOG("[g5-draw] KNOWN-DIFF v# unparseable (ud0=%x ud1=%x ud2=%x) - "
-           "the synthetic strip stands in",
-           plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2]);
-  }
-  if (vbuf_ == VK_NULL_HANDLE) {
-    if (!AllocBuffer(65536,
-                     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
-                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     &vbuf_, &vbufMem_, nullptr)) {
-      return false;
-    }
-    VkBufferViewCreateInfo bvi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
-    bvi.buffer = vbuf_;
-    bvi.format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    bvi.range = 65536;
-    if (rt_.vkCreateBufferView(device_, &bvi, nullptr, &vbufView_) !=
-        VK_SUCCESS) {
-      return false;
-    }
-  }
-  // Fill through a scratch staging upload on the command buffer.
-  void* map = nullptr;
-  VkBuffer tmp = VK_NULL_HANDLE;
-  VkDeviceMemory tmpMem = VK_NULL_HANDLE;
-  if (!AllocBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &tmp, &tmpMem,
-                   &map)) {
-    return false;
-  }
-  std::memcpy(map, src != nullptr ? static_cast<const void*>(src)
-                                  : static_cast<const void*>(kSynthStrip),
-              bytes);
-  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
-  VkCommandBufferBeginInfo bi{
-      VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
-  VkBufferCopy bc{};
-  bc.size = bytes;
-  rt_.vkCmdCopyBuffer(cmd_, tmp, vbuf_, 1, &bc);
-  rt_.vkEndCommandBuffer(cmd_);
-  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  si.commandBufferCount = 1;
-  si.pCommandBuffers = &cmd_;
-  rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
-  rt_.vkQueueWaitIdle(queue_);
-  rt_.vkFreeMemory(device_, tmpMem, nullptr);
-  rt_.vkDestroyBuffer(device_, tmp, nullptr);
   return true;
 }
 

@@ -1,0 +1,252 @@
+// G7 title-chain resource half (investigation 11): the offscreen
+// chain-target pool (mrt page -> image/view/framebuffer) and the
+// chain input staging (the NV12 planes, the scalar/constant buffer,
+// the descriptor writes). The pass execution lives in
+// vulkan_draw_chain.cpp.
+#include "gpu/vulkan_draw.h"
+
+#include <cstring>
+
+#include "../base/log.h"
+#include "../hle/libgnm_queue.h"
+
+namespace fl::gpu {
+namespace {
+constexpr VkFormat kChainFormat = VK_FORMAT_B8G8R8A8_UNORM;
+constexpr uint32_t kYWidth = 1920;
+constexpr uint32_t kYHeight = 1080;
+constexpr uint32_t kUvWidth = 960;
+constexpr uint32_t kUvHeight = 540;
+constexpr size_t kYBytes = size_t{1920} * 1080;
+constexpr size_t kUvBytes = size_t{960} * 540 * 2;
+constexpr size_t kChainScalarBytes = 256;
+}  // namespace
+
+VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::FindChainTarget(
+    uint64_t page) {
+  for (int i = 0; i < chainCount_; ++i) {
+    if (chain_[i].page == page) return &chain_[i];
+  }
+  return nullptr;
+}
+
+const VulkanDrawRenderer::ChainTarget*
+VulkanDrawRenderer::FindChainTarget(uint64_t page) const {
+  for (int i = 0; i < chainCount_; ++i) {
+    if (chain_[i].page == page) return &chain_[i];
+  }
+  return nullptr;
+}
+
+void VulkanDrawRenderer::DestroyChainTargets() {
+  if (device_ == VK_NULL_HANDLE) return;
+  rt_.vkDeviceWaitIdle(device_);
+  DestroyChainTex();
+  for (int i = 0; i < chainCount_; ++i) {
+    auto& t = chain_[i];
+    // The framebuffer references the view; destroy it first (E112).
+    if (t.fb != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, t.fb, nullptr);
+    if (t.view != VK_NULL_HANDLE)
+      rt_.vkDestroyImageView(device_, t.view, nullptr);
+    if (t.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, t.img, nullptr);
+    if (t.mem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, t.mem, nullptr);
+    t = ChainTarget{};
+  }
+  chainCount_ = 0;
+  auto die = [&](VkImage* img, VkDeviceMemory* mem, VkImageView* view) {
+    if (*view != VK_NULL_HANDLE) rt_.vkDestroyImageView(device_, *view, nullptr);
+    if (*img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, *img, nullptr);
+    if (*mem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, *mem, nullptr);
+    *img = VK_NULL_HANDLE;
+    *mem = VK_NULL_HANDLE;
+    *view = VK_NULL_HANDLE;
+  };
+  die(&chainYImage_, &chainYMem_, &chainYView_);
+  die(&chainUvImage_, &chainUvMem_, &chainUvView_);
+  if (chainSView_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyBufferView(device_, chainSView_, nullptr);
+    chainSView_ = VK_NULL_HANDLE;
+  }
+  chainScalarAddr_ = 0;
+}
+
+VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
+    uint64_t page, int w, int h) {
+  if (auto* found = FindChainTarget(page)) return found;
+  if (chainCount_ >= kChainTargets) return nullptr;
+  auto& t = chain_[chainCount_];
+  if (!AllocImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+                  kChainFormat,
+                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                      VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                  &t.img, &t.mem)) {
+    return nullptr;
+  }
+  VkImageViewCreateInfo vi{
+      VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = t.img;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = kChainFormat;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (rt_.vkCreateImageView(device_, &vi, nullptr, &t.view) != VK_SUCCESS) {
+    return nullptr;
+  }
+  if (!EnsureRenderPass(kChainFormat)) return nullptr;
+  VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+  fi.renderPass = pass_;
+  fi.attachmentCount = 1;
+  fi.pAttachments = &t.view;
+  fi.width = static_cast<uint32_t>(w);
+  fi.height = static_cast<uint32_t>(h);
+  fi.layers = 1;
+  if (rt_.vkCreateFramebuffer(device_, &fi, nullptr, &t.fb) != VK_SUCCESS) {
+    return nullptr;
+  }
+  // A created target's usable layouts: its render pass ends in
+  // TRANSFER_SRC (the finalLayout); sampling barriers it to
+  // SHADER_READ_ONLY and readback barriers it back.
+  t.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  t.page = page;
+  t.w = w;
+  t.h = h;
+  ++chainCount_;
+  return &t;
+}
+
+bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
+                                           VkImageView inputView) {
+  // The planes: R8 for Y, R8G8 for the interleaved UV.
+  if (chainYImage_ == VK_NULL_HANDLE) {
+    if (!AllocImage(kYWidth, kYHeight, VK_FORMAT_R8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    &chainYImage_, &chainYMem_)) {
+      return false;
+    }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = chainYImage_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainYView_) !=
+        VK_SUCCESS) {
+      return false;
+    }
+  }
+  if (chainUvImage_ == VK_NULL_HANDLE) {
+    if (!AllocImage(kUvWidth, kUvHeight, VK_FORMAT_R8G8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    &chainUvImage_, &chainUvMem_)) {
+      return false;
+    }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = chainUvImage_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8G8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainUvView_) !=
+        VK_SUCCESS) {
+      return false;
+    }
+  }
+  // The descriptor/constant buffer: the SMRD loads read dwords of the
+  // guest memory at the flat address ud12 names.
+  if (scalarBuf_ == VK_NULL_HANDLE &&
+      !AllocBuffer(kChainScalarBytes,
+                   VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, &scalarBuf_,
+                   &scalarMem_, &scalarMap_)) {
+    return false;
+  }
+  if (chainSView_ == VK_NULL_HANDLE) {
+    VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    view.buffer = scalarBuf_;
+    view.format = VK_FORMAT_R32_UINT;
+    view.range = kChainScalarBytes;
+    if (rt_.vkCreateBufferView(device_, &view, nullptr, &chainSView_) !=
+        VK_SUCCESS) {
+      return false;
+    }
+  }
+  const uint64_t scalarAddr = route.scalarAddr;
+  const size_t scalarBytes = route.scalarBytes;
+  if (chainScalarAddr_ != scalarAddr) {
+    if (scalarAddr != 0 && scalarBytes != 0 &&
+        !fl::hle::ReadableRange(scalarAddr, scalarBytes)) {
+      return false;
+    }
+    if (scalarAddr != 0) {
+      std::memcpy(scalarMap_, reinterpret_cast<const void*>(scalarAddr),
+                  scalarBytes);
+      // The scalar-block law (g11_chain_runO): the PS reloads its
+      // descriptor block through s_load (dwords 0..7 = the UV T#,
+      // 8..11 = a buffer descriptor) and reads the YUV constant
+      // through the RELOADED descriptor - s_buffer_load_dword s0,
+      // s[12:15], 0x3a resolves base = dword0 (bytes) of the block at
+      // ptr+32, so the texel-buffer model patches that dword in (the
+      // constant lives at descBase+0xE8).
+      const uint32_t descBase =
+          *reinterpret_cast<const uint32_t*>(scalarAddr + 32);
+      if (descBase >= 0x1000000ull &&
+          fl::hle::ReadableRange(descBase + 0xE8, 4)) {
+        static_cast<uint32_t*>(scalarMap_)[0x3a] =
+            *reinterpret_cast<const uint32_t*>(descBase + 0xE8);
+      }
+    }
+    chainScalarAddr_ = scalarAddr;
+  }
+  // The descriptor writes: 0 = the PS image (the Y plane, the
+  // pass-to-pass input target's view, or the BC texture), 1 = the
+  // sampler, 2 = the VS texel buffer, 3 = the scalar memory, 4 = the
+  // UV plane. (Binding 2 mirrors UpdateDescriptors: EnsureVbuf has
+  // run by here.)
+  VkWriteDescriptorSet writes[5] = {};
+  VkDescriptorImageInfo yInfo{};
+  yInfo.imageView = inputView != VK_NULL_HANDLE ? inputView : chainYView_;
+  yInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[0].dstSet = dset_;
+  writes[0].dstBinding = 0;
+  writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  writes[0].descriptorCount = 1;
+  writes[0].pImageInfo = &yInfo;
+  VkDescriptorImageInfo smpInfo{};
+  smpInfo.sampler = sampler_;
+  writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[1].dstSet = dset_;
+  writes[1].dstBinding = 1;
+  writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+  writes[1].descriptorCount = 1;
+  writes[1].pImageInfo = &smpInfo;
+  writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[2].dstSet = dset_;
+  writes[2].dstBinding = 2;
+  writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  writes[2].descriptorCount = 1;
+  writes[2].pTexelBufferView = &vbufView_;
+  VkDescriptorBufferInfo sInfo{};
+  sInfo.buffer = scalarBuf_;
+  sInfo.range = kChainScalarBytes;
+  writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[3].dstSet = dset_;
+  writes[3].dstBinding = 3;
+  writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  writes[3].descriptorCount = 1;
+  writes[3].pTexelBufferView = &chainSView_;
+  VkDescriptorImageInfo uvInfo{};
+  uvInfo.imageView = chainUvView_;
+  uvInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[4].dstSet = dset_;
+  writes[4].dstBinding = 4;
+  writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  writes[4].descriptorCount = 1;
+  writes[4].pImageInfo = &uvInfo;
+  rt_.vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
+  return true;
+}
+
+
+}  // namespace fl::gpu

@@ -167,17 +167,7 @@ bool TranslateProgram(uint64_t addr, bool isPs,
                       std::vector<uint32_t>* out,
                       const fl::shaders::VsSpirvIntr* vsIface,
                       const fl::shaders::GcnSpirvIntr* psIface) {
-    // (revert with investigation 11) bounded failure diagnostics: the
-    // chain pairs never translated before, so name the failing stage.
-    static unsigned dbgLogged = 0;
-    const auto dbg = [&](const char* what) {
-        if (dbgLogged++ < 6) {
-            FL_LOG("[g7-shdbg] %s isPs=%d addr=%llx", what, isPs ? 1 : 0,
-                   static_cast<unsigned long long>(addr));
-        }
-    };
     if (out == nullptr || !fl::hle::ReadableRange(addr, 8192)) {
-        dbg("unreadable");
         return false;
     }
     const uint32_t* w = reinterpret_cast<const uint32_t*>(addr);
@@ -189,7 +179,6 @@ bool TranslateProgram(uint64_t addr, bool isPs,
         }
     }
     if (tailAt < 0) {
-        dbg("no-orbshdr-magic");
         return false;
     }
     const uint32_t endpgmAt =
@@ -199,7 +188,6 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     for (uint32_t d = 0; d < endpgmAt;) {
         const auto inst = fl::shaders::DecodeInstruction(w + d, endpgmAt - d);
         if (inst.lengthDwords > endpgmAt - d) {
-            dbg("decode-overrun");
             return false;
         }
         isa.push_back(inst);
@@ -208,69 +196,6 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     const bool ok = fl::shaders::TranslateCached(
         isa.data(), static_cast<uint32_t>(isa.size()), isPs, out, nullptr,
         vsIface, psIface);
-    // (revert with investigation 11) success-path stream dump for the
-    // chain video-present PS: the dataflow evidence for the VOP2
-    // operand semantics (the SPIR-V showed the matrix results being
-    // overwritten by literal moves).
-    static const bool dumpOk = std::getenv("FL_G7_SHDBG_OK") != nullptr;
-    if (ok && dumpOk && dbgLogged < 2 &&
-        isPs && addr == 0x16da94400ull) {
-        // The census: which encodings appear and which shapes the PS
-        // subset would reject (VOP3-only ops, MIMG non-sample, SMRD
-        // bases outside the declared iface, VINTRP attrs).
-        unsigned encCount[18] = {};
-        unsigned vop3Ops[8] = {};
-        unsigned mimgOps[8] = {};
-        unsigned smrdBase = 0xffffffff;
-        unsigned vintrpAttr = 0xffffffff;
-        unsigned smrdCount = 0;
-        for (const auto& inst : isa) {
-            const unsigned e = static_cast<unsigned>(inst.encoding);
-            if (e < 18) ++encCount[e];
-            if (inst.encoding == fl::shaders::InstEncoding::VOP3) {
-                if (inst.opcode < 512 && vop3Ops[inst.opcode & 7] < 255) {
-                    ++vop3Ops[inst.opcode & 7];
-                }
-            } else if (inst.encoding == fl::shaders::InstEncoding::MIMG) {
-                if ((inst.opcode & 7) < 8) ++mimgOps[inst.opcode & 7];
-            } else if (inst.encoding == fl::shaders::InstEncoding::SMRD) {
-                ++smrdCount;
-                if (smrdBase == 0xffffffff) smrdBase = inst.src[0].code;
-            } else if (inst.encoding == fl::shaders::InstEncoding::VINTRP) {
-                if (vintrpAttr == 0xffffffff) vintrpAttr = inst.vintrpAttr;
-            }
-        }
-        FL_LOG("[g7-shdbg] FAIL addr=%llx isPs=%d enc: sopp=%u vop1=%u "
-               "vopc=%u vop2=%u vop3=%u smrd=%u vintrp=%u mimg=%u exp=%u | "
-               "vop3op0=%u vop3op1=%u mimgop=%u smrdBase=%x smrdN=%u "
-               "vintrpAttr=%x",
-               static_cast<unsigned long long>(addr), isPs ? 1 : 0,
-               encCount[1], encCount[5], encCount[6], encCount[7],
-               encCount[8], encCount[11], encCount[10], encCount[15],
-               encCount[16],
-               vop3Ops[0], vop3Ops[1], mimgOps[0], smrdBase, smrdCount,
-               vintrpAttr);
-        // The instruction stream (bounded): the dataflow decides the
-        // fix shape (SMRD as dead descriptor fetch vs live constants).
-        unsigned shown = 0;
-        for (const auto& inst : isa) {
-            if (shown++ >= 64) break;
-            FL_LOG("[g7-shdbg]   [%2u] hex=%016llx enc=%u op=%u dst=%x "
-                   "src0=%x/%u src1=%x/%u src2=%x/%u src3=%x/%u "
-                   "smrdOff=%x imm=%d n=%u lit=%u",
-                   shown,
-                   static_cast<unsigned long long>(inst.hex),
-                   static_cast<unsigned>(inst.encoding), inst.opcode,
-                   inst.dst[0].code,
-                   inst.src[0].code, static_cast<unsigned>(inst.src[0].field),
-                   inst.src[1].code, static_cast<unsigned>(inst.src[1].field),
-                   inst.src[2].code, static_cast<unsigned>(inst.src[2].field),
-                   inst.src[3].code, static_cast<unsigned>(inst.src[3].field),
-                   inst.smrdOffset, inst.smrdImm ? 1 : 0, inst.smrdCount,
-                   inst.hasLiteral ? inst.literalDword : 0);
-        }
-        ++dbgLogged;
-    }
     return ok;
 }
 

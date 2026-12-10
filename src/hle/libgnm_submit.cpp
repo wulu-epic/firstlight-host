@@ -1,5 +1,7 @@
 #include "libgnm_submit.h"
 
+#include "libgnm_chain_exec.h"
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -11,6 +13,7 @@
 #include "../base/sysv.h"
 #include "../host/present.h"
 #include "../gpu/draw_executor.h"
+#include "../gpu/chain_route.h"
 #include "../gpu/gnm_image_descriptor.h"
 #include "../gpu/pm4_decode.h"
 #include "../gpu/pm4_recorder.h"
@@ -94,256 +97,6 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
     }
 }
 
-// Bounded probe for the first title pass that only reads a V# at s0.
-void ProbeTitlePasses(fl::gpu::VulkanDrawRenderer& renderer,
-                      const fl::gpu::FrameExecutor& exec) {
-    static const char* const mode = std::getenv("FL_G7_TITLE_PROBE");
-    if (mode == nullptr || VideodecEmitCount() == 0 || HasDecodedMovieSurfaces()) return;
-    // (revert with investigation 11) the chain-graph probe: for the
-    // first N title plans decode each draw's T# (ud_PS_0) and V#
-    // (ud_VS_0) so the pass chain (what reads what) is one log line.
-    static const char* const chain = std::getenv("FL_G7_CHAIN");
-    if (chain != nullptr) {
-        static int logged = 0;
-        for (const auto& plan : exec.plans()) {
-            if (logged >= 14 || plan.kind != fl::gpu::DrawKind::Auto ||
-                plan.vertexCount != 3) {
-                continue;
-            }
-            auto img = fl::gpu::DecodeGnmImageDescriptor(
-                std::span(plan.userDataPs).first<8>());
-            auto buf = fl::gpu::DecodeGnmBufferDescriptor(
-                std::span(plan.userDataVs).first<4>());
-            if (img) {
-                FL_LOG("[g7-chain] #%z psT# base=%llx %ux%u fmt=%u/%u "
-                       "tile=%u type=%u", logged,
-                       static_cast<unsigned long long>(img->baseAddress),
-                       img->width, img->height, img->dataFormat,
-                       img->numberFormat, img->tileMode, img->type);
-            } else {
-                FL_LOG("[g7-chain] #%z psT# DECODE-FAIL raw=%08x %08x", logged,
-                       plan.userDataPs[0], plan.userDataPs[1]);
-            }
-            if (buf) {
-                FL_LOG("[g7-chain] #%z vsV# base=%llx stride=%u rec=%u", logged,
-                       static_cast<unsigned long long>(buf->baseAddress),
-                       buf->stride, buf->records);
-            }
-            FL_LOG("[g7-chain] #%z vs=%llx ps=%llx mrt=%x cbInfo=%08x blend=%x",
-                   logged,
-                   static_cast<unsigned long long>(plan.vsProgramAddress),
-                   static_cast<unsigned long long>(plan.psProgramAddress),
-                   plan.mrtBasePage, plan.color0.info, plan.blendControl);
-            ++logged;
-        }
-        return;
-    }
-    const bool hdrOnly = std::string_view(mode) == "hdr";
-    static std::vector<uint64_t> attempted;
-    if (attempted.size() >= 8) return;
-    const auto& plans = exec.plans();
-    for (size_t index = 0; index < plans.size(); ++index) {
-        const auto& plan = plans[index];
-        const uint32_t pixelBytes = renderer.ScalarProbePixelBytes(plan);
-        if (pixelBytes == 0 || (hdrOnly && pixelBytes != 8)) continue;
-        if (plan.kind != fl::gpu::DrawKind::Auto || plan.vertexCount != 3 ||
-            plan.vsProgramAddress == 0 || plan.psProgramAddress == 0 ||
-            plan.color0.width == 0 || plan.color0.width > 1920 ||
-            plan.color0.height == 0 || plan.color0.height > 1080 ||
-            !fl::gpu::DecodeGnmBufferDescriptor(std::span(plan.userDataPs).first<4>())) {
-            continue;
-        }
-        if (std::find(attempted.begin(), attempted.end(), plan.psProgramAddress) !=
-            attempted.end()) continue;
-        attempted.push_back(plan.psProgramAddress);
-        const size_t pixels = static_cast<size_t>(plan.color0.width) *
-                              plan.color0.height;
-        std::vector<uint32_t> output(pixels * (pixelBytes / 4));
-        const bool ok = renderer.PipelineCanaryOk() &&
-                        renderer.ProbeScalarDraw(plan, output.data());
-        unsigned nonblack = 0;
-        if (ok) {
-            if (pixelBytes == 4) {
-                for (uint32_t pixel : output) nonblack += (pixel & 0xffffffu) != 0;
-            } else {
-                for (size_t word = 0; word < output.size(); word += 2) {
-                    nonblack += (output[word] | (output[word + 1] & 0xffffu)) != 0;
-                }
-            }
-        }
-        FL_LOG("[g7-title-probe] mrt=%x dim=%ux%u bpp=%u vs=%llx ps=%llx ok=%d nonblack=%u",
-               plan.mrtBasePage, plan.color0.width, plan.color0.height, pixelBytes,
-               static_cast<unsigned long long>(plan.vsProgramAddress),
-               static_cast<unsigned long long>(plan.psProgramAddress),
-               ok ? 1 : 0, nonblack);
-        if (ok && pixelBytes == 4 && index + 1 < plans.size()) {
-            const auto& next = plans[index + 1];
-            const auto image = fl::gpu::DecodeGnmImageDescriptor(
-                std::span(next.userDataPs).first<8>());
-            if (image && image->baseAddress == (uint64_t{plan.mrtBasePage} << 8) &&
-                image->width == plan.color0.width && image->height == plan.color0.height &&
-                next.color0.width == plan.color0.width && next.color0.height == plan.color0.height &&
-                next.kind == fl::gpu::DrawKind::Auto && next.vertexCount == 3 &&
-                image->dataFormat == 10 && image->numberFormat == 0 &&
-                ((next.color0.info >> 2) & 31u) == 10 &&
-                ((next.color0.info >> 8) & 7u) == 0) {
-                std::vector<uint32_t> chained(pixels);
-                const bool sampled = renderer.ProbeSampledDraw(
-                    next, output.data(), chained.data());
-                FL_LOG("[g7-title-chain] src=%x dst=%x ps=%llx ok=%d",
-                       plan.mrtBasePage, next.mrtBasePage,
-                       static_cast<unsigned long long>(next.psProgramAddress),
-                       sampled ? 1 : 0);
-                if (!sampled) DumpShaderProgram("PS", next.psProgramAddress, 0, 0);
-            }
-        }
-        break;
-    }
-}
-
-// G7 investigation 11: the title composite is a sequence of
-// fullscreen passes ping-ponging between the game's own targets. This
-// executes them offscreen in plan order (sampling the image ud_PS_0
-// names - a target rendered earlier this frame or guest memory) and
-// copies the LAST pass's result into the flip buffer the present
-// uploads. Probe-gated; bounded to the first passes of a frame.
-void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
-                        const std::vector<fl::gpu::DrawPlan>& plans,
-                        void* flipBuf) {
-    static const bool enabled = std::getenv("FL_G7_CHAIN_DRAW") != nullptr;
-    if (!enabled) return;
-    constexpr int kMaxPasses = 32;
-    int rendered = 0;
-    uint64_t lastTarget = 0;
-    std::vector<uint64_t> udLoggedPs;
-    for (const auto& plan : plans) {
-        if (rendered >= kMaxPasses) break;
-        if (!fl::gpu::IsTitleChainPass(plan)) continue;
-        // (revert with investigation 11) the per-program user-data
-        // block: decides the resource-slot story (inline image
-        // descriptors vs pointers) before the iface is widened.
-        if (udLoggedPs.size() < 4 &&
-            std::find(udLoggedPs.begin(), udLoggedPs.end(),
-                      plan.psProgramAddress) == udLoggedPs.end()) {
-            udLoggedPs.push_back(plan.psProgramAddress);
-            FL_LOG("[g7-chain] ud ps=%llx vs=%llx mrt=%x",
-                   static_cast<unsigned long long>(plan.psProgramAddress),
-                   static_cast<unsigned long long>(plan.vsProgramAddress),
-                   plan.mrtBasePage);
-            for (int u = 0; u < 16; u += 4) {
-                FL_LOG("[g7-chain] ud[%d..%d] = %08x %08x %08x %08x", u,
-                       u + 3, plan.userDataPs[u], plan.userDataPs[u + 1],
-                       plan.userDataPs[u + 2], plan.userDataPs[u + 3]);
-            }
-            // (revert with investigation 11) descriptor evidence:
-            // is ud[0..7] a valid inline T#, and what does the
-            // s_load block at ud12 hold?
-            {
-                std::span<const uint32_t, 8> eight(
-                    plan.userDataPs, 8);
-                auto inlineT =
-                    fl::gpu::DecodeGnmImageDescriptor(eight);
-                FL_LOG("[g7-chain] inline T#(ud0..7) %s",
-                       inlineT ? "VALID" : "invalid");
-                const uint64_t ptr = plan.userDataPs[12];
-                if (ptr >= 0x1000000ull &&
-                    ReadableRange(ptr, 64)) {
-                    uint32_t blk[16] = {};
-                    std::memcpy(blk,
-                                reinterpret_cast<const void*>(ptr),
-                                sizeof blk);
-                    std::span<const uint32_t, 8> loaded(blk, 8);
-                    auto loadT =
-                        fl::gpu::DecodeGnmImageDescriptor(loaded);
-                    FL_LOG("[g7-chain] s_load block[0..7] %s "
-                           "base=%llx w=%u h=%u fmt=%u",
-                           loadT ? "VALID" : "invalid",
-                           loadT ? static_cast<unsigned long long>(
-                                       loadT->baseAddress)
-                                 : 0,
-                           loadT ? loadT->width : 0,
-                           loadT ? loadT->height : 0,
-                           loadT ? loadT->dataFormat : 0);
-                    FL_LOG("[g7-chain] blk[8..11] = %08x %08x %08x "
-                           "%08x",
-                           blk[8], blk[9], blk[10], blk[11]);
-                    FL_LOG("[g7-chain] blk[12..15] = %08x %08x %08x "
-                           "%08x",
-                           blk[12], blk[13], blk[14], blk[15]);
-                }
-            }
-        }
-        // The movie pair still owns its own path.
-        if (plan.vsProgramAddress == 0x16da9d200ull) continue;
-        // The chain inputs for the video-present pass (16da94400):
-        // the Y plane is the inline T# (ud0..7, base = ud0 page form);
-        // the UV plane is the T# the PS s_loads from the descriptor
-        // block at ud12 (measured g11_chain_runO: base d11fa400,
-        // 960x540, fmt 3 = R8G8 - the NV12 interleaved UV); the
-        // scalar block is the raw memory at ud12 (the renderer
-        // patches the descriptor-resolved constant dword).
-        // (revert with investigation 11)
-        if (plan.psProgramAddress != 0x16da94400ull) continue;
-        const uint64_t yAddr =
-            static_cast<uint64_t>(plan.userDataPs[0]) << 8;
-        const uint64_t scalarAddr = plan.userDataPs[12];
-        // (revert with investigation 11) per-frame input addresses:
-        // does the game rotate the decode buffer per frame?
-        static unsigned inLogged = 0;
-        if (inLogged++ < 8) {
-            FL_LOG("[g7-chain] in y=%llx scalar=%llx ud4=%x",
-                   static_cast<unsigned long long>(yAddr),
-                   static_cast<unsigned long long>(scalarAddr),
-                   plan.userDataPs[4]);
-        }
-        uint64_t uvAddr =
-            static_cast<uint64_t>(plan.userDataPs[4]) << 8;
-        if (scalarAddr >= 0x1000000ull && ReadableRange(scalarAddr, 32)) {
-            uint32_t t8[8] = {};
-            std::memcpy(t8, reinterpret_cast<const void*>(scalarAddr),
-                        sizeof t8);
-            std::span<const uint32_t, 8> span8(t8, 8);
-            auto uvT = fl::gpu::DecodeGnmImageDescriptor(span8);
-            if (uvT) uvAddr = uvT->baseAddress;
-        }
-        if (!ReadableRange(yAddr, 1920ull * 1080)) {
-            static bool yLogged = false;
-            if (!yLogged) {
-                FL_LOG("[g7-chain] Y plane unreadable addr=%llx",
-                       static_cast<unsigned long long>(yAddr));
-                yLogged = true;
-            }
-            continue;
-        }
-        if (!renderer.RenderChainPass(plan, yAddr, uvAddr, scalarAddr)) {
-            static bool failLogged = false;
-            if (!failLogged) {
-                FL_LOG("[g7-chain] pass failed mrt=%x vs=%llx ps=%llx",
-                       plan.mrtBasePage,
-                       static_cast<unsigned long long>(plan.vsProgramAddress),
-                       static_cast<unsigned long long>(plan.psProgramAddress));
-                failLogged = true;
-            }
-            break;
-        }
-        lastTarget = plan.mrtBasePage;
-        if (++rendered >= kMaxPasses) break;
-    }
-    if (rendered == 0 || lastTarget == 0 || flipBuf == nullptr) return;
-    std::vector<uint32_t> frame(1920 * 1080);
-    if (!renderer.ChainReadback(lastTarget, frame.data(), frame.size() * 4)) {
-        return;
-    }
-    unsigned nonblack = 0;
-    for (uint32_t pixel : frame) nonblack += (pixel & 0xffffffu) != 0;
-    static unsigned logged = 0;
-    if (logged++ < 6) {
-        FL_LOG("[g7-chain] frame passes=%u last=%llx nonblack=%u", rendered,
-               static_cast<unsigned long long>(lastTarget), nonblack);
-    }
-    std::memcpy(flipBuf, frame.data(), frame.size() * 4);
-}
-
 // G5: executes the plans the frame executor gathered - the movie
 // pair renders into the flip buffer the present path uploads.
 void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
@@ -407,8 +160,8 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
         }
         break;  // the first executable plan per flip (the splash quad)
     }
-    // The title composite chain (probe-gated; the movie path above
-    // keeps its own single-plan special case).
+    // The title composite chain (the movie path above keeps its own
+    // single-plan special case).
     ExecuteChainPasses(*renderer, exec.plans(), flipBuf);
 }
 }  // namespace

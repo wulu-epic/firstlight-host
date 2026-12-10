@@ -68,6 +68,11 @@ struct DrawPlan {
 // ebd700/ec5680/ecd600 ping-pong).
 bool IsTitleChainPass(const DrawPlan& plan);
 
+// An atlas draw: a 4-vertex triangle strip rendering a small UI-atlas
+// target (the observed mip chain 64x64..8x8; the BC-texture PS pairs
+// with the atlas VS). Pairs with RouteChainPass's kAtlas class.
+bool IsTitleAtlasPass(const DrawPlan& plan);
+
 class FrameExecutor : public ICommandSink {
   public:
     void Packet(const Pm4Packet& packet) override;

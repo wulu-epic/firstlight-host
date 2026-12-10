@@ -1,0 +1,40 @@
+// Investigation 11: the chain-pass routing table. Every title-
+// composite program declares its own user-data interface (the
+// per-program doctrine), so each pass's class and guest input
+// addresses derive from its own DrawPlan. Pure: reads the plan's
+// user-data words only - no Vulkan objects, no guest-memory reads,
+// no game data (the synthetic tests pin the measured shapes).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "gpu/draw_executor.h"
+
+namespace fl::gpu {
+
+enum class ChainPassClass {
+    kUnknown,       // not routable - the pass is skipped (fail closed)
+    kVideoPresent,  // the YUV->RGB video pass (Y plane + scalar block)
+    kBufferFill,    // the constant-color pass (a V# of four dwords)
+    kComposite,     // samples a prior chain target (pass-to-pass)
+    kAtlas,         // the UI-atlas quad (samples a BC1/BC3 texture)
+};
+
+struct ChainRoute {
+    ChainPassClass cls = ChainPassClass::kUnknown;
+    uint64_t yAddr = 0;      // guest byte address of the Y plane
+    uint64_t uvAddr = 0;     // resolved by the caller from the ud12 block
+    uint64_t scalarAddr = 0; // guest byte address of the constant block
+    size_t scalarBytes = 0;
+    uint64_t inputPage = 0;  // pass-to-pass input target (mrt page)
+    // The atlas draw's sampled texture (the inline T# decoded).
+    uint64_t texAddr = 0;
+    uint32_t texWidth = 0;
+    uint32_t texHeight = 0;
+    uint32_t texDataFormat = 0;
+};
+
+ChainRoute RouteChainPass(const DrawPlan& plan);
+
+}  // namespace fl::gpu

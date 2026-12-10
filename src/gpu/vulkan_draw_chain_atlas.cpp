@@ -1,0 +1,123 @@
+// G7 investigation 11: the atlas draw's sampled BC texture. The
+// observed UI-atlas descriptors are BC1/BC3 (data formats 35/37,
+// formats.md) - Vulkan samples BC natively, so the path uploads the
+// guest's block data into a compressed image (linear byte size via
+// ComputeGnmImageLinearLayout; the observed 1x1 BC1 is one block, so
+// the tile-mode question cannot arise at the measured sizes).
+#include "gpu/vulkan_draw.h"
+
+#include <cstring>
+
+#include "../base/log.h"
+#include "../hle/libgnm_queue.h"
+#include "gpu/gnm_image_descriptor.h"
+
+namespace fl::gpu {
+namespace {
+// The observed BC pair (formats.md "Observed BC image formats"): the
+// helper supports exactly these data/number format pairs.
+VkFormat ChainVulkanFormat(uint32_t dataFormat) {
+    switch (dataFormat) {
+        case 35: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case 37: return VK_FORMAT_BC3_UNORM_BLOCK;
+        default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+constexpr uint32_t kTexBlock = 4;
+}  // namespace
+
+bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
+                                        bool* outUpload, uint64_t* outAddr,
+                                        uint32_t* outW, uint32_t* outH,
+                                        size_t* outBytes) {
+    *outUpload = false;
+    if (ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    if (route.texAddr == 0 || route.texWidth == 0 || route.texHeight == 0) {
+        return false;
+    }
+    if (chainTexImage_ != VK_NULL_HANDLE && chainTexAddr_ == route.texAddr &&
+        chainTexW_ == route.texWidth && chainTexH_ == route.texHeight &&
+        chainTexFmt_ == route.texDataFormat) {
+        *outAddr = chainTexAddr_;
+        *outW = chainTexW_;
+        *outH = chainTexH_;
+        *outBytes = chainTexBytes_;
+        return true;
+    }
+    // (Re)create for the draw's texture (the atlas descriptors rotate).
+    if (chainTexImage_ != VK_NULL_HANDLE) {
+        if (chainTexView_ != VK_NULL_HANDLE) {
+            rt_.vkDestroyImageView(device_, chainTexView_, nullptr);
+            chainTexView_ = VK_NULL_HANDLE;
+        }
+        rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
+        chainTexImage_ = VK_NULL_HANDLE;
+        rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
+        chainTexMem_ = VK_NULL_HANDLE;
+    }
+    const VkFormat format = ChainVulkanFormat(route.texDataFormat);
+    const auto blocks = DescribeGnmImageFormat(route.texDataFormat, 0);
+    if (!blocks) return false;
+    const auto linear = ComputeGnmImageLinearLayout(
+        route.texWidth, route.texHeight, 1, *blocks);
+    if (!linear) return false;
+    // Compressed images need block-aligned extents (round up; the
+    // copy covers the whole image).
+    const uint32_t w = (route.texWidth + kTexBlock - 1) / kTexBlock *
+                       kTexBlock;
+    const uint32_t h = (route.texHeight + kTexBlock - 1) / kTexBlock *
+                       kTexBlock;
+    if (!AllocImage(w, h, format,
+                    VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    &chainTexImage_, &chainTexMem_)) {
+        return false;
+    }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = chainTexImage_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainTexView_) !=
+        VK_SUCCESS) {
+        return false;
+    }
+    if (linear->byteSize > stageBytes()) return false;
+    chainTexAddr_ = route.texAddr;
+    chainTexW_ = w;
+    chainTexH_ = h;
+    chainTexFmt_ = route.texDataFormat;
+    chainTexBytes_ = linear->byteSize;
+    *outUpload = true;
+    *outAddr = chainTexAddr_;
+    *outW = chainTexW_;
+    *outH = chainTexH_;
+    *outBytes = chainTexBytes_;
+    return true;
+}
+
+void VulkanDrawRenderer::DestroyChainTex() {
+    if (device_ == VK_NULL_HANDLE) return;
+    if (chainTexView_ != VK_NULL_HANDLE) {
+        rt_.vkDestroyImageView(device_, chainTexView_, nullptr);
+        chainTexView_ = VK_NULL_HANDLE;
+    }
+    if (chainTexImage_ != VK_NULL_HANDLE) {
+        rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
+        chainTexImage_ = VK_NULL_HANDLE;
+    }
+    if (chainTexMem_ != VK_NULL_HANDLE) {
+        rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
+        chainTexMem_ = VK_NULL_HANDLE;
+    }
+    chainTexAddr_ = 0;
+    chainTexW_ = 0;
+    chainTexH_ = 0;
+    chainTexFmt_ = 0;
+    chainTexBytes_ = 0;
+}
+
+}  // namespace fl::gpu

@@ -1,11 +1,10 @@
 // G7 title-chain rendering (investigation 11): the game's composite is
 // a sequence of fullscreen passes ping-ponging between its own render
 // targets (ebd700/ec5680/ecd600 in the live title state). Each pass
-// samples the planes its user data names (the NV12 Y/UV of the
-// decoded frame for the movie-present shaders) and writes the plan's
-// MRT target. This file renders those passes offscreen and reads the
-// result back for the flip copy. Probe-gated by the caller
-// (FL_G7_CHAIN_DRAW).
+// samples the inputs its user data names (the routed ChainRoute) and
+// writes the plan's MRT target. This file renders those passes
+// offscreen and reads the result back for the flip copy. Probe-gated
+// by the caller (FL_G7_CHAIN_DRAW).
 #include "gpu/vulkan_draw.h"
 
 #include <array>
@@ -33,243 +32,9 @@ constexpr size_t kUvBytes = size_t{960} * 540 * 2;
 constexpr size_t kChainScalarBytes = 256;
 }  // namespace
 
-VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::FindChainTarget(
-    uint64_t page) {
-  for (int i = 0; i < chainCount_; ++i) {
-    if (chain_[i].page == page) return &chain_[i];
-  }
-  return nullptr;
-}
-
-const VulkanDrawRenderer::ChainTarget*
-VulkanDrawRenderer::FindChainTarget(uint64_t page) const {
-  for (int i = 0; i < chainCount_; ++i) {
-    if (chain_[i].page == page) return &chain_[i];
-  }
-  return nullptr;
-}
-
-void VulkanDrawRenderer::DestroyChainTargets() {
-  if (device_ == VK_NULL_HANDLE) return;
-  rt_.vkDeviceWaitIdle(device_);
-  for (int i = 0; i < chainCount_; ++i) {
-    auto& t = chain_[i];
-    // The framebuffer references the view; destroy it first (E112).
-    if (t.fb != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, t.fb, nullptr);
-    if (t.view != VK_NULL_HANDLE)
-      rt_.vkDestroyImageView(device_, t.view, nullptr);
-    if (t.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, t.img, nullptr);
-    if (t.mem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, t.mem, nullptr);
-    t = ChainTarget{};
-  }
-  chainCount_ = 0;
-  auto die = [&](VkImage* img, VkDeviceMemory* mem, VkImageView* view) {
-    if (*view != VK_NULL_HANDLE) rt_.vkDestroyImageView(device_, *view, nullptr);
-    if (*img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, *img, nullptr);
-    if (*mem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, *mem, nullptr);
-    *img = VK_NULL_HANDLE;
-    *mem = VK_NULL_HANDLE;
-    *view = VK_NULL_HANDLE;
-  };
-  die(&chainYImage_, &chainYMem_, &chainYView_);
-  die(&chainUvImage_, &chainUvMem_, &chainUvView_);
-  if (chainSView_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyBufferView(device_, chainSView_, nullptr);
-    chainSView_ = VK_NULL_HANDLE;
-  }
-  chainScalarAddr_ = 0;
-}
-
-VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
-    uint64_t page, int w, int h) {
-  if (auto* found = FindChainTarget(page)) return found;
-  if (chainCount_ >= kChainTargets) return nullptr;
-  auto& t = chain_[chainCount_];
-  if (!AllocImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h),
-                  kChainFormat,
-                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_SAMPLED_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                  &t.img, &t.mem)) {
-    return nullptr;
-  }
-  VkImageViewCreateInfo vi{
-      VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  vi.image = t.img;
-  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  vi.format = kChainFormat;
-  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (rt_.vkCreateImageView(device_, &vi, nullptr, &t.view) != VK_SUCCESS) {
-    return nullptr;
-  }
-  if (!EnsureRenderPass(kChainFormat)) return nullptr;
-  VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-  fi.renderPass = pass_;
-  fi.attachmentCount = 1;
-  fi.pAttachments = &t.view;
-  fi.width = static_cast<uint32_t>(w);
-  fi.height = static_cast<uint32_t>(h);
-  fi.layers = 1;
-  if (rt_.vkCreateFramebuffer(device_, &fi, nullptr, &t.fb) != VK_SUCCESS) {
-    return nullptr;
-  }
-  t.page = page;
-  t.w = w;
-  t.h = h;
-  ++chainCount_;
-  return &t;
-}
-
-bool VulkanDrawRenderer::EnsureChainInputs(uint64_t yAddr, uint64_t uvAddr,
-                                           uint64_t scalarAddr) {
-  // The planes: R8 for Y, R8G8 for the interleaved UV.
-  if (chainYImage_ == VK_NULL_HANDLE) {
-    if (!AllocImage(kYWidth, kYHeight, VK_FORMAT_R8_UNORM,
-                    VK_IMAGE_USAGE_SAMPLED_BIT |
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    &chainYImage_, &chainYMem_)) {
-      return false;
-    }
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = chainYImage_;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R8_UNORM;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainYView_) !=
-        VK_SUCCESS) {
-      return false;
-    }
-  }
-  if (chainUvImage_ == VK_NULL_HANDLE) {
-    if (!AllocImage(kUvWidth, kUvHeight, VK_FORMAT_R8G8_UNORM,
-                    VK_IMAGE_USAGE_SAMPLED_BIT |
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    &chainUvImage_, &chainUvMem_)) {
-      return false;
-    }
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = chainUvImage_;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R8G8_UNORM;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainUvView_) !=
-        VK_SUCCESS) {
-      return false;
-    }
-  }
-  // The descriptor/constant buffer: the SMRD loads read dwords of the
-  // guest memory at the flat address ud12 names.
-  if (scalarBuf_ == VK_NULL_HANDLE &&
-      !AllocBuffer(kChainScalarBytes,
-                   VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, &scalarBuf_,
-                   &scalarMem_, &scalarMap_)) {
-    return false;
-  }
-  if (chainSView_ == VK_NULL_HANDLE) {
-    VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
-    view.buffer = scalarBuf_;
-    view.format = VK_FORMAT_R32_UINT;
-    view.range = kChainScalarBytes;
-    if (rt_.vkCreateBufferView(device_, &view, nullptr, &chainSView_) !=
-        VK_SUCCESS) {
-      return false;
-    }
-  }
-  if (chainScalarAddr_ != scalarAddr) {
-    if (scalarAddr != 0 &&
-        !fl::hle::ReadableRange(scalarAddr, kChainScalarBytes)) {
-      return false;
-    }
-    if (scalarAddr != 0) {
-      std::memcpy(scalarMap_, reinterpret_cast<const void*>(scalarAddr),
-                  kChainScalarBytes);
-      // (revert with investigation 11) The chain PS reloads its
-      // descriptor block through s_load (dwords 0..7 = the UV T#,
-      // 8..11 = a buffer descriptor) and then reads the YUV constant
-      // through the RELOADED descriptor: s_buffer_load_dword s0,
-      // s[12:15], 0x3a resolves base = dword0 (bytes) of the block at
-      // ptr+32. The texel-buffer model needs that dword patched in
-      // (g11_chain_runO: base c8e82260, the constant lives at +0xE8).
-      const uint32_t descBase =
-          *reinterpret_cast<const uint32_t*>(scalarAddr + 32);
-      if (descBase >= 0x1000000ull &&
-          fl::hle::ReadableRange(descBase + 0xE8, 4)) {
-        static_cast<uint32_t*>(scalarMap_)[0x3a] =
-            *reinterpret_cast<const uint32_t*>(descBase + 0xE8);
-        // (revert with investigation 11) constant evidence.
-        static bool constLogged = false;
-        if (!constLogged) {
-          constLogged = true;
-          FL_LOG("[g7-chain] scalar desc base=%x const@0x3a=%08x",
-                 descBase, static_cast<uint32_t*>(scalarMap_)[0x3a]);
-        }
-      }
-    }
-    chainScalarAddr_ = scalarAddr;
-  }
-  // The descriptor writes: 0 = Y plane, 1 = the sampler, 2 = the VS
-  // texel buffer, 3 = the scalar memory, 4 = the UV plane. (Binding 2
-  // mirrors UpdateDescriptors: EnsureVbuf has run by here.)
-  VkWriteDescriptorSet writes[5] = {};
-  VkDescriptorImageInfo yInfo{};
-  yInfo.imageView = chainYView_;
-  yInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[0].dstSet = dset_;
-  writes[0].dstBinding = 0;
-  writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  writes[0].descriptorCount = 1;
-  writes[0].pImageInfo = &yInfo;
-  VkDescriptorImageInfo smpInfo{};
-  smpInfo.sampler = sampler_;
-  writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[1].dstSet = dset_;
-  writes[1].dstBinding = 1;
-  writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-  writes[1].descriptorCount = 1;
-  writes[1].pImageInfo = &smpInfo;
-  writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[2].dstSet = dset_;
-  writes[2].dstBinding = 2;
-  writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-  writes[2].descriptorCount = 1;
-  writes[2].pTexelBufferView = &vbufView_;
-  VkDescriptorBufferInfo sInfo{};
-  sInfo.buffer = scalarBuf_;
-  sInfo.range = kChainScalarBytes;
-  writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[3].dstSet = dset_;
-  writes[3].dstBinding = 3;
-  writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-  writes[3].descriptorCount = 1;
-  writes[3].pTexelBufferView = &chainSView_;
-  VkDescriptorImageInfo uvInfo{};
-  uvInfo.imageView = chainUvView_;
-  uvInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[4].dstSet = dset_;
-  writes[4].dstBinding = 4;
-  writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  writes[4].descriptorCount = 1;
-  writes[4].pImageInfo = &uvInfo;
-  rt_.vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
-  return true;
-}
-
 bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
-                                         uint64_t yAddr, uint64_t uvAddr,
-                                         uint64_t scalarAddr) {
+                                         const ChainRoute& route) {
   if (!alive() || dormant()) return false;
-  // (revert with investigation 11) the magenta clear discriminates
-  // fragment coverage in the chain pass (magenta readback = no
-  // fragments reached the target). FL_G7_CLEAR=2 renders the clear
-  // ONLY (the draw is skipped) to isolate the clear path.
-  {
-    const char* clearMode = std::getenv("FL_G7_CLEAR");
-    probeClearMagenta_ = clearMode != nullptr;
-    probeSkipDraw_ = clearMode != nullptr && clearMode[0] == '2';
-  }
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
@@ -280,9 +45,7 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
     job_.width = plan.color0.width;
     job_.height = plan.color0.height;
     job_.chainTargetPage = plan.mrtBasePage;
-    job_.chainYAddr = yAddr;
-    job_.chainUvAddr = uvAddr;
-    job_.chainScalarAddr = scalarAddr;
+    job_.route = route;
   }
   return PostJob();
 }
@@ -321,26 +84,59 @@ bool VulkanDrawRenderer::PostJob() {
 bool VulkanDrawRenderer::RenderChainOnGpu() {
   const int w = job_.width;
   const int h = job_.height;
+  const auto& route = job_.route;
   // EnsureObjects provides stageBuf_/readBuf_ (and the movie objects
   // at the same geometry - the shared upload buffer is the point).
   if (!EnsureObjects(w, h, kChainFormat)) return false;
+  // ADR-023: the first pipeline compile runs in the canary child; a
+  // failed verdict keeps the chain dormant (the flip stays the
+  // counter executor's).
+  if (!PipelineCanaryOk()) return false;
   if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain)) {
     return false;
   }
   if (!EnsureVbuf(job_.plan, false)) return false;
   auto* target = EnsureChainTarget(job_.chainTargetPage, w, h);
   if (target == nullptr) return false;
-  if (!EnsureChainInputs(job_.chainYAddr, job_.chainUvAddr,
-                         job_.chainScalarAddr)) {
+  // The PS image input (binding 0): the pass-to-pass input target's
+  // view, the atlas BC texture's view, or the Y plane (default).
+  VkImageView inputView = VK_NULL_HANDLE;
+  bool sampleBarrier = false;
+  VkImage sampleImage = VK_NULL_HANDLE;
+  if (route.cls == ChainPassClass::kComposite) {
+    auto* in = FindChainTarget(route.inputPage);
+    if (in == nullptr) return false;
+    inputView = in->view;
+    sampleBarrier = in->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    sampleImage = in->img;
+  } else if (route.cls == ChainPassClass::kAtlas) {
+    bool upload = false;
+    uint64_t texAddr = 0;
+    uint32_t texW = 0, texH = 0;
+    size_t texBytes = 0;
+    if (!EnsureChainTex(route, &upload, &texAddr, &texW, &texH,
+                        &texBytes)) {
+      return false;
+    }
+    inputView = chainTexView_;
+    if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) return false;
+    if (upload) {
+      std::memcpy(stageMap_, reinterpret_cast<const void*>(texAddr),
+                  texBytes);
+    }
+    sampleBarrier = upload;
+    sampleImage = chainTexImage_;
+  }
+  if (!EnsureChainInputs(route, inputView)) {
     return false;
   }
 
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
-  // The plane uploads: the Y plane into its R8 image, the UV plane
-  // into its R8G8 image. The stage buffer holds Y at 0 and UV right
-  // after (the stage is w*h*4 = 8.3MB; both fit).
+  // The video-present plane uploads: the Y plane into its R8 image,
+  // the UV plane into its R8G8 image. The stage buffer holds Y at 0
+  // and UV right after (the stage is w*h*4 = 8.3MB; both fit).
   struct PlaneCopy {
     VkImage img;
     VkFormat format;
@@ -352,9 +148,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   };
   const PlaneCopy planes[] = {
       {chainYImage_, VK_FORMAT_R8_UNORM, kYWidth, kYHeight, kYBytes, 0,
-       job_.chainYAddr},
+       route.cls == ChainPassClass::kVideoPresent ? route.yAddr : 0},
       {chainUvImage_, VK_FORMAT_R8G8_UNORM, kUvWidth, kUvHeight, kUvBytes,
-       kYBytes, job_.chainUvAddr},
+       kYBytes,
+       route.cls == ChainPassClass::kVideoPresent ? route.uvAddr : 0},
   };
   bool anyUpload = false;
   for (const auto& p : planes) {
@@ -366,35 +163,6 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     std::memcpy(static_cast<uint8_t*>(stageMap_) + p.stageOffset,
                 reinterpret_cast<const void*>(p.guestAddr), p.bytes);
-    // (revert with investigation 11) FL_G7_TESTPAT: replace the Y
-    // plane with a horizontal gradient (discriminates broken
-    // sampling from bad guest data - a gradient output means the
-    // sample path works).
-    static const bool testPat = std::getenv("FL_G7_TESTPAT") != nullptr;
-    if (testPat && p.img == chainYImage_) {
-      auto* y = static_cast<uint8_t*>(stageMap_) + p.stageOffset;
-      for (uint32_t r = 0; r < kYHeight; ++r) {
-        for (uint32_t cCol = 0; cCol < kYWidth; ++cCol) {
-          y[size_t{r} * kYWidth + cCol] =
-              static_cast<uint8_t>(cCol * 255u / (kYWidth - 1));
-        }
-      }
-    }
-    if (testPat && p.img == chainUvImage_) {
-      auto* uv = static_cast<uint8_t*>(stageMap_) + p.stageOffset;
-      std::memset(uv, 128, p.bytes);
-    }
-    // (revert with investigation 11) plane content evidence.
-    static bool planeLogged = false;
-    if (!planeLogged) {
-      planeLogged = true;
-      const uint8_t* q = static_cast<const uint8_t*>(stageMap_) +
-                         p.stageOffset;
-      FL_LOG("[g7-chain] plane addr=%llx bytes=%zu head="
-             "%02x %02x %02x %02x %02x %02x %02x %02x",
-             static_cast<unsigned long long>(p.guestAddr), p.bytes,
-             q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
-    }
     anyUpload = true;
   }
   if (anyUpload) {
@@ -419,10 +187,37 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
   }
-  VkClearValue clear{};
-  if (probeClearMagenta_) {
-    clear.color.float32[1] = 1.f;
+  if (route.cls == ChainPassClass::kAtlas && sampleBarrier) {
+    // The BC texture upload: stage (copied above) -> image.
+    Barrier(rt_, cmd_, chainTexImage_, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {chainTexW_, chainTexH_, 1};
+    rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, chainTexImage_,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                               &copy);
+    Barrier(rt_, cmd_, chainTexImage_,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
   }
+  if (route.cls == ChainPassClass::kComposite && sampleBarrier) {
+    Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (auto* in = FindChainTarget(route.inputPage)) {
+      in->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+  }
+  VkClearValue clear{};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = pass_;
   rp.framebuffer = target->fb;
@@ -452,8 +247,11 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                          0, kPushBytes, push);
   rt_.vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               playout_, 0, 1, &dset_, 0, nullptr);
-  if (!probeSkipDraw_) rt_.vkCmdDraw(cmd_, job_.plan.vertexCount, 1, 0, 0);
+  rt_.vkCmdDraw(cmd_, job_.plan.vertexCount, 1, 0, 0);
   rt_.vkCmdEndRenderPass(cmd_);
+  // The render pass's finalLayout (the transfer source the readback
+  // copies from).
+  target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
@@ -471,7 +269,17 @@ bool VulkanDrawRenderer::ReadChainOnGpu() {
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
-  // The render pass left the image in TRANSFER_SRC (its finalLayout).
+  // The target's current layout may be SHADER_READ_ONLY (sampled by
+  // a later pass since its render) - barrier back to the transfer
+  // source the copy needs.
+  if (target->layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+    Barrier(rt_, cmd_, target->img, target->layout,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  }
   VkBufferImageCopy rb{};
   rb.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   rb.imageExtent = {static_cast<uint32_t>(target->w),
@@ -494,36 +302,6 @@ bool VulkanDrawRenderer::ReadChainOnGpu() {
   }
   if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
   std::memcpy(job_.outBgra, readMap_, job_.outBytes);
-  // (revert with investigation 11) the readback sanity: where the
-  // first nonzero byte lands (0 = the whole buffer is black).
-  {
-    const auto* p = static_cast<const uint8_t*>(job_.outBgra);
-    size_t firstNonZero = job_.outBytes;
-    unsigned nonzero = 0;
-    for (size_t i = 0; i < job_.outBytes; ++i) {
-        if (p[i] != 0) {
-            if (firstNonZero == job_.outBytes) firstNonZero = i;
-            ++nonzero;
-        }
-    }
-    static unsigned logged = 0;
-    if (logged++ < 4) {
-        FL_LOG("[g7-chain] readback bytes=%zu nonzero=%u first=%zu",
-               job_.outBytes, nonzero, firstNonZero);
-    }
-    if (logged <= 6) {
-        // (revert with investigation 11) pixel correlation: the
-        // readback at a few points vs the Y texels underneath.
-        auto px = [&](unsigned x, unsigned y) {
-            const size_t o = (size_t{y} * 1920 + x) * 4;
-            return (p[o] << 24) | (p[o + 1] << 16) |
-                   (p[o + 2] << 8) | p[o + 3];
-        };
-        FL_LOG("[g7-chain] px(0,0)=%08x px(100,100)=%08x "
-               "px(500,500)=%08x px(960,540)=%08x",
-               px(0, 0), px(100, 100), px(500, 500), px(960, 540));
-    }
-  }
   return true;
 }
 

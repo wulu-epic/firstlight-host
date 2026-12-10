@@ -176,4 +176,15 @@ bool IsTitleChainPass(const DrawPlan& plan) {
     return plan.vsProgramAddress != 0 && plan.psProgramAddress != 0;
 }
 
+bool IsTitleAtlasPass(const DrawPlan& plan) {
+    if (plan.kind != DrawKind::Auto) return false;
+    if (plan.vertexCount != 4) return false;
+    if (plan.primitiveType != 6) return false;  // the strip topology
+    if (plan.color0.width == 0 || plan.color0.width > 1920 ||
+        plan.color0.height == 0 || plan.color0.height > 1080) {
+        return false;
+    }
+    return plan.vsProgramAddress != 0 && plan.psProgramAddress != 0;
+}
+
 }  // namespace fl::gpu

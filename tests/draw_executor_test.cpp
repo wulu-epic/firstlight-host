@@ -264,6 +264,39 @@ TEST(title_chain_pass_predicate_accepts_fullscreen_fan_passes) {
     CHECK(IsTitleChainPass(ok));
 }
 
+TEST(title_atlas_pass_predicate_accepts_strip_quads) {
+    DrawPlan ok{};
+    ok.kind = DrawKind::Auto;
+    ok.vertexCount = 4;
+    ok.primitiveType = 6;  // triangle strip
+    ok.color0.width = 64;
+    ok.color0.height = 64;
+    ok.vsProgramAddress = 0x16da9e300;
+    ok.psProgramAddress = 0x16da98f00;
+    CHECK(IsTitleAtlasPass(ok));
+    CHECK(!IsTitleChainPass(ok));  // not a fullscreen pass
+}
+
+TEST(title_atlas_pass_predicate_rejects_other_shapes) {
+    DrawPlan bad{};
+    bad.kind = DrawKind::Auto;
+    bad.vertexCount = 4;
+    bad.primitiveType = 6;
+    bad.color0.width = 64;
+    bad.color0.height = 64;
+    bad.vsProgramAddress = 0x16da9e300;
+    bad.psProgramAddress = 0x16da98f00;
+    DrawPlan list = bad;
+    list.primitiveType = 4;  // the atlas draws are strips
+    CHECK(!IsTitleAtlasPass(list));
+    DrawPlan oversized = bad;
+    oversized.color0.width = 4096;
+    CHECK(!IsTitleAtlasPass(oversized));
+    DrawPlan noprog = bad;
+    noprog.psProgramAddress = 0;
+    CHECK(!IsTitleAtlasPass(noprog));
+}
+
 TEST(title_chain_pass_predicate_rejects_non_display_passes) {
     DrawPlan small = {};
     small.kind = DrawKind::Auto;

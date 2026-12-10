@@ -66,13 +66,6 @@ bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
         if (inst.opcode > 12 || !inst.smrdImm ||
             base > 100 || inst.dst[0].code + inst.smrdCount > 104 ||
             binding == iface.scalarBuffers.end()) {
-            // (revert with investigation 11)
-            std::fprintf(stderr,
-                         "[g7-psdbg] scalar-decl fail op=%u base=%u "
-                         "imm=%d dst=%u n=%u found=%d\n",
-                         inst.opcode, base, inst.smrdImm ? 1 : 0,
-                         inst.dst[0].code, inst.smrdCount,
-                         binding != iface.scalarBuffers.end() ? 1 : 0);
             return false;
         }
         if (buffers[base] == 0) {
@@ -242,8 +235,6 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                           !iface.scalarBuffers.empty();
     if (useSlots) {
         if (!DeclarePsResources(c, insts, count, iface, images, samplers)) {
-            // (revert with investigation 11)
-            std::fprintf(stderr, "[g7-psdbg] DeclarePsResources fail\n");
             return false;
         }
     } else {
@@ -268,13 +259,6 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
         if (!EmitPsOne(c, inst, inputVars, usedAttrs,
                        images[image], samplers[sampler], outVar)) {
-            // (revert with investigation 11)
-            std::fprintf(stderr,
-                         "[g7-psdbg] EmitPsOne fail i=%u enc=%u op=%u "
-                         "dst=%x img=%u smp=%u\n",
-                         i, static_cast<unsigned>(inst.encoding),
-                         inst.opcode, inst.dst[0].code, images[image],
-                         samplers[sampler]);
             return false;
         }
     }
