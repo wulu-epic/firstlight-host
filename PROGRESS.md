@@ -624,6 +624,65 @@ targets; the engine's own presents tick at 30fps ("present frame
   (2) Probe the readback (FL_G7_CLEAR magenta discriminates coverage).
   (3) The movie special case becomes a special case of this chain.
   The probes in this investigation are revert-marked. Suite 544.
+- **CHAIN VIDEO LIVE (2026-12-10, this session)**: the first
+  engine-rendered title pixels. The 16da94400 pass now translates and
+  renders: readback nonzero=7946809/8294400 (96% of bytes), px
+  samples vary per position (dddadd / 717270 / 4b464b), nonblack
+  varies per frame (2072339 -> 2073081), the gate0 flip fnv has 5+
+  distinct values = the menu background video reaches the present.
+  Zero crashes, 17 presents. The evidence chain that got there:
+  1. runB "Y plane unreadable c8e8a29000": ud0=c8e8a290 belongs to
+     ps=16da9f100 (a DIFFERENT chain PS, byte-address-shaped, NOT a
+     Y-plane page) - per-program iface confirmed again.
+  2. The chain test failed TranslateCached: the two MIMG words had
+     DIFFERENT ssamp codes (3 and 2) - one sampler entry cannot serve
+     both; fixed the test to ssamp=2 on both words + entry {8,1}.
+  3. runC EmitPsOne fail i=18 op=32: v_mac_f32 missing from the VOP2
+     table; runD fail i=22 op=3: the VOP2 v_mov missing. Both added.
+  4. runD/E rendered but stayed black; FL_G7_CLEAR=2 (clear-only,
+     skip the draw) proved the CLEAR reaches the target (green
+     readback) => the PS covers the full target and writes opaque
+     black => the sampled textures return constants.
+  5. runL driver-crashed: my descriptor-write renumber bug (the old
+     scalar/UV writes still targeted writes[1]/writes[2], slots 3/4
+     were zero-init sType=0). Renumbered to writes[3]/writes[4].
+  6. runO descriptor decode: the INLINE T# is ud[0..7] EIGHT dwords
+     (ud4 = word4 carrying pitch=1920!) => srsrc/ssamp are 4-SGPR
+     SLOT indices; srsrc=4 => s[16:23] = the T# the PS s_loads from
+     the block at ud12 (VALID: base d11fa400 = Y_end, 960x540,
+     fmt 3 = R8G8 = the NV12 interleaved UV). blk[8..11] = a buffer
+     descriptor (base c8e82260) feeding the s_buffer_load constant.
+  7. The renderer fixes: UV plane 960x540 (not 1920), uvAddr from the
+     decoded s_load T# (not ud4<<8), the scalar block patched at
+     dword 0x3a with memory[descBase+0xE8] (=1.0f), bindings 0-4 all
+     written in EnsureChainInputs (sampler + VS texel buffer were
+     never written before - stale movie descriptors).
+  8. runY STILL constant green (0,87,00,ff every pixel) => the
+     spirv-dis of the translated module: the YUV matrix Fma results
+     are OVERWRITTEN by literal moves before the final pack => the
+     translator's op semantics were wrong. Raw-word decode probe
+     (0x060406ff/0x40060501/0x100408ff + the coefficient values)
+     proved the REAL VOP2 literal-op semantics:
+     - op 0x20 (word 0x40......) with a literal: dst = src0*K + src1
+       (K = the literal dword; the four K values ARE the BT.601
+       limited-range matrix: -0.8156 = -0.813*V, -0.3906 = -0.391*U,
+       1.5953 = +1.596*V, 2.0178 = +2.018*U).
+     - op 0x03 (word 0x06......) with a literal: dst = src0 + src1
+       (the literals 0.5297/-0.8707/-1.0817 ARE the G/R/B offset
+       terms of the limited-range expansion - exact match).
+     - the literal capture (additionalLiteral) covers BOTH ops (the
+       stream interleaves instruction, literal, instruction, literal
+       - a 1-dword mac reading would strand the literals).
+     Fixed: case 32 => fma(src0, K, src1); case 3 => FAdd(src0,src1)
+     (+ kOpFAdd = 129 grammar-pinned). decode_probe_chain_vop2_words
+     pins the decoder behavior. 546 tests.
+- STILL OPEN in investigation 11: the OTHER chain programs (16da9f100
+  with its byte-address ud0, the composite passes sampling targets)
+  are skipped or fail; the UI atlas quads (2419 count=4 at 16x16) are
+  next; the movie special case should become a chain special case.
+  The revert-marked probes (FL_G7_CLEAR/2, FL_G7_TESTPAT,
+  FL_G7_SHDBG_OK, the readback/px/plane/in logs, the psdbg prints)
+  come out when the arc closes.
 - PLAN (ordered, each milestone independently verifiable):
   1. DONE (2026-12-10): decode the 8-dword GNM T# image descriptor.
      The movie submits now validate the decoded base and dimensions
