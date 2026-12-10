@@ -66,6 +66,9 @@ uint32_t VideodecEmitCount();
 bool IsDecodedMovieSurface(uint64_t address, int width, int height);
 bool HasDecodedMovieSurfaces();
 
+// (revert with investigation 12) the park-probe window gate.
+bool VideodecDecoderDeleted();
+
 }  // namespace fl::hle
 
 #endif  // FL_HLE_LIBVIDEODEC_H_

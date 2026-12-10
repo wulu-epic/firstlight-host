@@ -108,6 +108,11 @@ void SetVideodecDecoderFactory(VideodecDecoderFactory factory) {
 // other modules can gate post-decode diagnostics on it).
 uint32_t VideodecEmitCount() { return g_decodeEmits.load(); }
 
+// (revert with investigation 12) true once the decoder is deleted -
+// the world-load desync window opens here.
+std::atomic<bool> g_decoderDeleted{false};
+bool VideodecDecoderDeleted() { return g_decoderDeleted.load(); }
+
 bool HasDecodedMovieSurfaces() {
     std::lock_guard lock(g_surfacesMutex);
     return !g_surfaces.empty();
@@ -262,6 +267,9 @@ int32_t FL_SYSV_ABI VideodecDeleteDecoder(int64_t decoder) {
     }
     delete dec;
     Slot(decoder) = nullptr;
+    // (revert with investigation 12) the park-probe window gate: the
+    // world-load desync happens after the video decoder dies.
+    g_decoderDeleted.store(true);
     FL_LOG("fl: sceVideodecDeleteDecoder -> 0");
     return 0;
 }

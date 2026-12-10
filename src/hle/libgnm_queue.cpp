@@ -7,10 +7,13 @@
 #include "libgnm_pm4_census.h"
 #include "libgnm_regs.h"
 #include "libgnm_queue.h"
+#include "libvideodec.h"
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -89,6 +92,36 @@ int ExecuteFencePackets(uint32_t* begin, uint32_t* end) {
 int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     if (begin == nullptr || end == nullptr || end <= begin) return 0;
     fl::hle::RecordGnmStream(begin, end);
+    // (revert with investigation 12) the park probe: retain the last 4
+    // command buffers and hex-dump them at the FIRST unknown-family hit
+    // - the raw bytes for the offline replay of the world-load desync.
+    {
+        static std::vector<std::vector<uint32_t>> lastCbs(4);
+        static size_t cbCursor = 0;
+        static bool dumped = false;
+        static const bool wantDump = std::getenv("FL_G12_CBDUMP") != nullptr;
+        if (wantDump && !fl::hle::VideodecDecoderDeleted()) {
+            // pre-park window: keep refreshing the ring, dump nothing.
+            cbCursor %= 4;
+        } else if (wantDump) {
+            lastCbs[cbCursor % 4].assign(begin, end);
+            ++cbCursor;
+            if (!dumped) {
+                dumped = true;
+                for (size_t cb = 0; cb < lastCbs.size(); ++cb) {
+                    const auto& c = lastCbs[cb];
+                    if (c.empty()) continue;
+                    FL_LOG("[g12-cbdump] cb#%zu dwords=%zu", cb, c.size());
+                    for (size_t i = 0; i + 7 < c.size(); i += 8) {
+                        FL_LOG("[g12-cbdump] %04zx %08x %08x %08x %08x "
+                               "%08x %08x %08x %08x", i, c[i], c[i+1],
+                               c[i+2], c[i+3], c[i+4], c[i+5], c[i+6],
+                               c[i+7]);
+                    }
+                }
+            }
+        }
+    }
     int executed = 0;
     for (uint32_t* p = begin; p < end; ++p) {
         uint64_t addr = 0;
