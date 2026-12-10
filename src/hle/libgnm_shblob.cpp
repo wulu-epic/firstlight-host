@@ -208,7 +208,13 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     const bool ok = fl::shaders::TranslateCached(
         isa.data(), static_cast<uint32_t>(isa.size()), isPs, out, nullptr,
         vsIface, psIface);
-    if (!ok && dbgLogged < 24) {
+    // (revert with investigation 11) success-path stream dump for the
+    // chain video-present PS: the dataflow evidence for the VOP2
+    // operand semantics (the SPIR-V showed the matrix results being
+    // overwritten by literal moves).
+    static const bool dumpOk = std::getenv("FL_G7_SHDBG_OK") != nullptr;
+    if (ok && dumpOk && dbgLogged < 2 &&
+        isPs && addr == 0x16da94400ull) {
         // The census: which encodings appear and which shapes the PS
         // subset would reject (VOP3-only ops, MIMG non-sample, SMRD
         // bases outside the declared iface, VINTRP attrs).
@@ -249,12 +255,19 @@ bool TranslateProgram(uint64_t addr, bool isPs,
         unsigned shown = 0;
         for (const auto& inst : isa) {
             if (shown++ >= 64) break;
-            FL_LOG("[g7-shdbg]   [%2u] enc=%u op=%u dst=%x src0=%x "
-                   "src1=%x src2=%x src3=%x smrdOff=%x imm=%d n=%u",
-                   shown, static_cast<unsigned>(inst.encoding), inst.opcode,
-                   inst.dst[0].code, inst.src[0].code, inst.src[1].code,
-                   inst.src[2].code, inst.src[3].code, inst.smrdOffset,
-                   inst.smrdImm ? 1 : 0, inst.smrdCount);
+            FL_LOG("[g7-shdbg]   [%2u] hex=%016llx enc=%u op=%u dst=%x "
+                   "src0=%x/%u src1=%x/%u src2=%x/%u src3=%x/%u "
+                   "smrdOff=%x imm=%d n=%u lit=%u",
+                   shown,
+                   static_cast<unsigned long long>(inst.hex),
+                   static_cast<unsigned>(inst.encoding), inst.opcode,
+                   inst.dst[0].code,
+                   inst.src[0].code, static_cast<unsigned>(inst.src[0].field),
+                   inst.src[1].code, static_cast<unsigned>(inst.src[1].field),
+                   inst.src[2].code, static_cast<unsigned>(inst.src[2].field),
+                   inst.src[3].code, static_cast<unsigned>(inst.src[3].field),
+                   inst.smrdOffset, inst.smrdImm ? 1 : 0, inst.smrdCount,
+                   inst.hasLiteral ? inst.literalDword : 0);
         }
         ++dbgLogged;
     }

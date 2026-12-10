@@ -87,10 +87,11 @@ class VulkanDrawRenderer {
   bool HasChainTarget(uint64_t page) const { return FindChainTarget(page) != nullptr; }
   // Title-chain rendering (G7, probe-gated by the caller): one
   // fullscreen pass into an offscreen image keyed by the plan's MRT
-  // page, sampling the image ud_PS_0 names (a rendered target or
-  // guest-memory BGRA).
-  bool RenderChainPass(const DrawPlan& plan, uint64_t inputPage,
-                       bool inputGpu, const void* inputPixels);
+  // page. The inputs are the guest addresses the plan's user data
+  // names: the Y/UV planes (page form) and the descriptor/constant
+  // buffer (flat).
+  bool RenderChainPass(const DrawPlan& plan, uint64_t yAddr,
+                       uint64_t uvAddr, uint64_t scalarAddr);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes);
   // The canary child's entry (flboot --g5canary). Returns 0 only
@@ -169,7 +170,8 @@ class VulkanDrawRenderer {
   uint64_t pipeKey_ = 0;
 
   char deviceName_[256] = {};
-  bool probeClearMagenta_ = false;  // (revert with investigation 11)
+  bool probeClearMagenta_ = false;
+  bool probeSkipDraw_ = false;  // (revert with investigation 11)  // (revert with investigation 11)
   bool synthStripLogged_ = false;
   int objWidth_ = 0;
   int objHeight_ = 0;
@@ -188,8 +190,11 @@ class VulkanDrawRenderer {
     int width = 0;
     int height = 0;
     void* outBgra = nullptr;
-    // Chain jobs (G7): the offscreen target key and the input image
-    // source (a previously rendered target or guest-memory BGRA).
+    // Chain jobs (G7): the guest-plane addresses (page form) and the
+    // flat descriptor/constant address the SMRD loads read.
+    uint64_t chainYAddr = 0;
+    uint64_t chainUvAddr = 0;
+    uint64_t chainScalarAddr = 0;
     uint64_t chainTargetPage = 0;
     uint64_t chainInputPage = 0;
     bool chainInputGpu = false;
@@ -217,9 +222,20 @@ class VulkanDrawRenderer {
   ChainTarget* FindChainTarget(uint64_t page);
   const ChainTarget* FindChainTarget(uint64_t page) const;
   void DestroyChainTargets();
+  // The chain input planes + the descriptor/constant buffer.
+  bool EnsureChainInputs(uint64_t yAddr, uint64_t uvAddr,
+                         uint64_t scalarAddr);
   static constexpr int kChainTargets = 3;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
+  VkImage chainYImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory chainYMem_ = VK_NULL_HANDLE;
+  VkImageView chainYView_ = VK_NULL_HANDLE;
+  VkImage chainUvImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory chainUvMem_ = VK_NULL_HANDLE;
+  VkImageView chainUvView_ = VK_NULL_HANDLE;
+  VkBufferView chainSView_ = VK_NULL_HANDLE;
+  uint64_t chainScalarAddr_ = 0;
   bool RenderChainOnGpu();
   bool ReadChainOnGpu();
   std::thread worker_;

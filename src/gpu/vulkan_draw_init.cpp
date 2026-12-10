@@ -108,7 +108,7 @@ bool VulkanDrawRenderer::Init() {
     return false;
   }
   // The stage-independent pipeline scaffolding.
-  VkDescriptorSetLayoutBinding binds[4] = {};
+  VkDescriptorSetLayoutBinding binds[6] = {};
   binds[0].binding = 0;  // the PS sampled image
   binds[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   binds[0].descriptorCount = 1;
@@ -123,9 +123,16 @@ bool VulkanDrawRenderer::Init() {
   binds[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
   binds[3] = {kScalarBufferBinding, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
               1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  // The chain resources (investigation 11): binding 3 = the guest
+  // descriptor/constant memory the chain PS's SMRD loads read;
+  // binding 4 = the second plane image (the NV12 UV plane).
+  binds[4] = {3, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1,
+              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  binds[5] = {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1,
+              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dli{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 4;
+  dli.bindingCount = 6;
   dli.pBindings = binds;
   if (rt_.vkCreateDescriptorSetLayout(device_, &dli, nullptr, &dsl_) !=
       VK_SUCCESS) {

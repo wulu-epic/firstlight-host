@@ -215,40 +215,107 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     constexpr int kMaxPasses = 32;
     int rendered = 0;
     uint64_t lastTarget = 0;
-    bool udLogged = false;
+    std::vector<uint64_t> udLoggedPs;
     for (const auto& plan : plans) {
         if (rendered >= kMaxPasses) break;
         if (!fl::gpu::IsTitleChainPass(plan)) continue;
-        // (revert with investigation 11) the first chain plan's full
-        // user-data block: decides the resource-slot story (inline
-        // image descriptors vs pointers) before the iface is widened.
-        if (!udLogged) {
-            udLogged = true;
+        // (revert with investigation 11) the per-program user-data
+        // block: decides the resource-slot story (inline image
+        // descriptors vs pointers) before the iface is widened.
+        if (udLoggedPs.size() < 4 &&
+            std::find(udLoggedPs.begin(), udLoggedPs.end(),
+                      plan.psProgramAddress) == udLoggedPs.end()) {
+            udLoggedPs.push_back(plan.psProgramAddress);
+            FL_LOG("[g7-chain] ud ps=%llx vs=%llx mrt=%x",
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   static_cast<unsigned long long>(plan.vsProgramAddress),
+                   plan.mrtBasePage);
             for (int u = 0; u < 16; u += 4) {
                 FL_LOG("[g7-chain] ud[%d..%d] = %08x %08x %08x %08x", u,
                        u + 3, plan.userDataPs[u], plan.userDataPs[u + 1],
                        plan.userDataPs[u + 2], plan.userDataPs[u + 3]);
             }
+            // (revert with investigation 11) descriptor evidence:
+            // is ud[0..7] a valid inline T#, and what does the
+            // s_load block at ud12 hold?
+            {
+                std::span<const uint32_t, 8> eight(
+                    plan.userDataPs, 8);
+                auto inlineT =
+                    fl::gpu::DecodeGnmImageDescriptor(eight);
+                FL_LOG("[g7-chain] inline T#(ud0..7) %s",
+                       inlineT ? "VALID" : "invalid");
+                const uint64_t ptr = plan.userDataPs[12];
+                if (ptr >= 0x1000000ull &&
+                    ReadableRange(ptr, 64)) {
+                    uint32_t blk[16] = {};
+                    std::memcpy(blk,
+                                reinterpret_cast<const void*>(ptr),
+                                sizeof blk);
+                    std::span<const uint32_t, 8> loaded(blk, 8);
+                    auto loadT =
+                        fl::gpu::DecodeGnmImageDescriptor(loaded);
+                    FL_LOG("[g7-chain] s_load block[0..7] %s "
+                           "base=%llx w=%u h=%u fmt=%u",
+                           loadT ? "VALID" : "invalid",
+                           loadT ? static_cast<unsigned long long>(
+                                       loadT->baseAddress)
+                                 : 0,
+                           loadT ? loadT->width : 0,
+                           loadT ? loadT->height : 0,
+                           loadT ? loadT->dataFormat : 0);
+                    FL_LOG("[g7-chain] blk[8..11] = %08x %08x %08x "
+                           "%08x",
+                           blk[8], blk[9], blk[10], blk[11]);
+                    FL_LOG("[g7-chain] blk[12..15] = %08x %08x %08x "
+                           "%08x",
+                           blk[12], blk[13], blk[14], blk[15]);
+                }
+            }
         }
         // The movie pair still owns its own path.
         if (plan.vsProgramAddress == 0x16da9d200ull) continue;
-        const uint64_t inputAddr =
+        // The chain inputs for the video-present pass (16da94400):
+        // the Y plane is the inline T# (ud0..7, base = ud0 page form);
+        // the UV plane is the T# the PS s_loads from the descriptor
+        // block at ud12 (measured g11_chain_runO: base d11fa400,
+        // 960x540, fmt 3 = R8G8 - the NV12 interleaved UV); the
+        // scalar block is the raw memory at ud12 (the renderer
+        // patches the descriptor-resolved constant dword).
+        // (revert with investigation 11)
+        if (plan.psProgramAddress != 0x16da94400ull) continue;
+        const uint64_t yAddr =
             static_cast<uint64_t>(plan.userDataPs[0]) << 8;
-        const size_t inBytes =
-            static_cast<size_t>(plan.color0.width) *
-            plan.color0.height * 4;
-        std::vector<uint32_t> inputUpload;
-        const bool inputGpu = renderer.HasChainTarget(plan.userDataPs[0]);
-        const void* inputPixels = nullptr;
-        if (!inputGpu) {
-            if (!ReadableRange(inputAddr, inBytes)) continue;
-            inputUpload.resize(inBytes / 4);
-            std::memcpy(inputUpload.data(),
-                        reinterpret_cast<const void*>(inputAddr), inBytes);
-            inputPixels = inputUpload.data();
+        const uint64_t scalarAddr = plan.userDataPs[12];
+        // (revert with investigation 11) per-frame input addresses:
+        // does the game rotate the decode buffer per frame?
+        static unsigned inLogged = 0;
+        if (inLogged++ < 8) {
+            FL_LOG("[g7-chain] in y=%llx scalar=%llx ud4=%x",
+                   static_cast<unsigned long long>(yAddr),
+                   static_cast<unsigned long long>(scalarAddr),
+                   plan.userDataPs[4]);
         }
-        if (!renderer.RenderChainPass(plan, plan.userDataPs[0], inputGpu,
-                                      inputPixels)) {
+        uint64_t uvAddr =
+            static_cast<uint64_t>(plan.userDataPs[4]) << 8;
+        if (scalarAddr >= 0x1000000ull && ReadableRange(scalarAddr, 32)) {
+            uint32_t t8[8] = {};
+            std::memcpy(t8, reinterpret_cast<const void*>(scalarAddr),
+                        sizeof t8);
+            std::span<const uint32_t, 8> span8(t8, 8);
+            auto uvT = fl::gpu::DecodeGnmImageDescriptor(span8);
+            if (uvT) uvAddr = uvT->baseAddress;
+        }
+        if (!ReadableRange(yAddr, 1920ull * 1080)) {
+            static bool yLogged = false;
+            if (!yLogged) {
+                FL_LOG("[g7-chain] Y plane unreadable addr=%llx",
+                       static_cast<unsigned long long>(yAddr));
+                yLogged = true;
+            }
+            continue;
+        }
+        if (!renderer.RenderChainPass(plan, yAddr, uvAddr, scalarAddr)) {
             static bool failLogged = false;
             if (!failLogged) {
                 FL_LOG("[g7-chain] pass failed mrt=%x vs=%llx ps=%llx",

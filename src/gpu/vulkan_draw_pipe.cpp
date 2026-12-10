@@ -62,11 +62,25 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   fl::shaders::GcnSpirvIntr psIface{};
   constexpr fl::shaders::PsResourceBinding image{0, 0};
   constexpr fl::shaders::PsResourceBinding sampler{8, 1};
+  // The chain PS family (investigation 11, the 16da94400 stream): two
+  // inline image descriptors (srsrc codes 0 and 4 -> iface sgpr 0 and
+  // 16), the sampler at code 2 (iface sgpr 8), and SMRD loads based
+  // on code 12 (the guest descriptor/constant buffer).
+  static constexpr fl::shaders::PsResourceBinding kChainImages[] = {
+      {0, 0}, {16, 4}};
+  static constexpr fl::shaders::PsResourceBinding kChainSamplers[] = {
+      {8, 1}};
+  static constexpr fl::shaders::PsResourceBinding kChainScalars[] = {
+      {12, 3}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
+  } else if (kind == InputKind::Chain) {
+    psIface.images = kChainImages;
+    psIface.samplers = kChainSamplers;
+    psIface.scalarBuffers = kChainScalars;
   }
   const bool psOk = fl::hle::TranslateProgram(
       psAddr, true, &psWords, nullptr,
