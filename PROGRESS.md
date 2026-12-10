@@ -21,8 +21,8 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   (code-inspection FACT; the flip buffer fills with 00 00 00 ff per
   Gate-0 telemetry). The fix arc (T# descriptor parser -> per-slot
   SPIR-V bindings -> generalized ExecuteDrawPlans) is planned in the
-  standing block below; milestone 1 is the next session's first
-  action. Open items carried: G6-29 descriptor-model follow-ups and
+  standing block below. Milestone 1 (T# decoding) now feeds the
+  movie path. Per-slot title rendering is next. Open items carried: G6-29 descriptor-model follow-ups and
   the E113 bootdiag labeling notes.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
@@ -580,9 +580,11 @@ targets; the engine's own presents tick at 30fps ("present frame
   with MANY distinct vs/ps program pairs (the full UI compositing
   system), not one fullscreen blit.
 - PLAN (ordered, each milestone independently verifiable):
-  1. T# descriptor parser: decode the 8-dword GNM texture descriptor
-     (format, width/height, base address) at the userDataPs-derived
-     address; unit-test against the movie's known I420 T#.
+  1. DONE (2026-12-10): decode the 8-dword GNM T# image descriptor.
+     The movie submits now validate the decoded base and dimensions
+     against registered I420 surfaces. Three synthetic cases pass.
+     logs/splash_after_texture_decoder.log L7026/L7859-L17073
+     verifies nonblack, changing native movie flips through flip 384.
   2. Extend the SPIR-V iface from the single-image movie shape to
      per-slot T# bindings (the PS's s# indices from the shader's own
      resource layout, bounded to the slots the plan's user data
@@ -2910,6 +2912,11 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - G7 T# format decoder.** Integrated the decoder in
+the movie submit path. Clang passed 532 unit cases and all five CTest
+entries. A bridge-disabled boot verified movie flips to decoder teardown.
+
 
 **2026-12-10 - G7 splash regression resolved.** The counter executor
 interpreted DMA_DATA as an EOP write, overwriting the source shader.

@@ -140,6 +140,7 @@ add_library(fl_host STATIC
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
   src/gpu/draw_executor.cpp
+  src/gpu/gnm_image_descriptor.cpp
   src/gpu/vulkan_draw.cpp
   src/gpu/vulkan_draw_init.cpp
   src/gpu/vulkan_draw_canary.cpp
@@ -262,6 +263,7 @@ add_executable(fl_tests
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
+  tests/gnm_image_descriptor_test.cpp
   tests/vulkan_draw_matrix_test.cpp
   tests/vulkan_draw_res_test.cpp
   tests/gcn_decode_test.cpp

@@ -6,6 +6,7 @@
 #include "../base/sysv.h"
 #include "../host/present.h"
 #include "../gpu/draw_executor.h"
+#include "../gpu/gnm_image_descriptor.h"
 #include "../gpu/pm4_decode.h"
 #include "../gpu/pm4_recorder.h"
 #include "../gpu/vulkan_draw.h"
@@ -104,11 +105,15 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
         if (plan.kind != fl::gpu::DrawKind::Auto || plan.vertexCount == 0) continue;
         // Only the decoder's actual I420 outputs can use the movie
         // renderer. The same register also names draw data and MRTs.
-        const uint64_t yuvAddr =
-            static_cast<uint64_t>(plan.sampledSurfacePage) << 8;
+        const auto image = fl::gpu::DecodeGnmImageDescriptor(
+            std::span(plan.userDataPs).first<8>());
         constexpr int kYuvW = 1920;
         constexpr int kYuvH = 1080;
-        if (!IsDecodedMovieSurface(yuvAddr, kYuvW, kYuvH)) continue;
+        if (!image || image->width != kYuvW || image->height != kYuvH ||
+            !IsDecodedMovieSurface(image->baseAddress, kYuvW, kYuvH)) {
+            continue;
+        }
+        const uint64_t yuvAddr = image->baseAddress;
         if (!ReadableRange(yuvAddr,
                            static_cast<uint64_t>(kYuvW) * kYuvH * 3 / 2)) {
             static unsigned skipped = 0;

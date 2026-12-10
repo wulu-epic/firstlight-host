@@ -535,3 +535,15 @@ Vulkan blit. NO GCN shader translation is needed to reach the flash screen.
 vendor's own Fios2 implementation is available as P2.7 evidence (strings/
 layouts may pin ABI details the trap call sites leave ambiguous; inspect
 only, never commit). `sce_module/libc.prx` likewise.
+
+### GNM image resource descriptor (T#)
+
+The eight-word descriptor carries its 38-bit base in 256-byte units
+across word 0 and the low six bits of word 1. Word 1 also carries the
+data and number formats. The image type, channel selectors, mip range
+and tile mode are in word 3. Width and height in word 2 and depth and
+pitch in word 4 are encoded minus one.
+
+The movie draw supplies an inline descriptor at PS user-data slot 0.
+Its base and extent must match a surface registered by the video
+decoder before the movie pipeline reads it.
