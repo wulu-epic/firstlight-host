@@ -8,6 +8,18 @@ history; this file is the source of truth for "what is true now".
 Update it the moment a material finding or next action changes, and at
 every session close alongside `PROGRESS.md` (AGENTS.md catch-up protocol).
 
+**Staleness self-check (do this before trusting anything below):** the
+HEAD hash in the Tests & HEAD line is a freshness marker. If `git HEAD`
+equals it, the snapshot is current. If HEAD has moved past it and this
+file was not touched since, the snapshot MAY lag the code - re-read
+PROGRESS.md's standing investigation block for that arc before acting.
+
+**Budget rules (this file polices its own bloat):** 150 hard lines. A
+closed arc collapses to a one-line pointer (grep anchor + commit hash).
+Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
+Never cite line numbers (they drift); grep anchors, commits, and log
+names only.
+
 - **Last synced:** 2026-12-10 (session: the chain video went live)
 - **HEAD:** `48555ab` (main, pushed) - **Tests:** 546 clang, all green
   (MSVC `build.bat` green; its count drifts behind clang)

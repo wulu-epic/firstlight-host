@@ -50,7 +50,14 @@ history and the evidence ledger of record (nothing is deleted or
 rewritten away); `STATE.md` is the always-current mirror of "what is
 true now" - current gate, hypotheses, next actions - kept under 150
 lines and synced the moment a material finding or next action changes.
-At the end of every work session you MUST update BOTH: `PROGRESS.md`
+A warn-only pre-commit hook (scripts/hooks/pre-commit) flags code
+commits that skip the STATE.md touch; install once with
+`git config core.hooksPath scripts/hooks` (the hook warns, never
+blocks - evidence-only commits legitimately skip the snapshot). STATE.md
+additionally self-checks staleness at read time: its HEAD hash is a
+freshness marker - if git HEAD moved past it, re-read the arc's
+standing block in PROGRESS.md before trusting the snapshot. At the end
+of every work session you MUST update BOTH: `PROGRESS.md`
 (status table + "Recent log" + the standing investigation block) and
 `STATE.md` (snapshot + next actions), committed alongside the work. An
 agent that wakes up after compaction must be able to reconstruct the

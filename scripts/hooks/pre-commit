@@ -1,0 +1,12 @@
+#!/bin/sh
+# Warn-only pre-commit hook (install once: git config core.hooksPath scripts/hooks)
+# The stale-snapshot signal: code or tests changed but STATE.md did not.
+# Never blocks - evidence-only commits legitimately skip the snapshot.
+staged_code=$(git diff --cached --name-only -- src tests tools | head -1)
+staged_state=$(git diff --cached --name-only -- STATE.md | head -1)
+if [ -n "$staged_code" ] && [ -z "$staged_state" ]; then
+    echo "[state-sync] WARNING: src/tests/tools changed but STATE.md did not." >&2
+    echo "[state-sync] If this commit changed a material finding, the next" >&2
+    echo "[state-sync] action, or the active investigation, sync STATE.md." >&2
+fi
+exit 0
