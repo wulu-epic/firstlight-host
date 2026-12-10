@@ -3969,3 +3969,25 @@ PROGRESS/commits, not a skill revision.
     `build.bat` + `build-clang.bat` both fully green.
 - **2026-11-29 (pre-session):** Repo, AGENTS.md, docs (architecture,
   decisions, roadmap, testing, formats), LICENSE (GPL-3.0), dump/ scaffold.
+
+## INVESTIGATION 12 (OPEN): the post-video park - the world load never completes
+
+The engine stops submitting at flip ~384 (the title video's end) and
+parks forever. Thread samples of the parked state: the guest main
+thread spins in a loader loop (guest 0x60bbd2 chain), the CRT teardown
+has NOT run, and the last file activity is the title world's own
+shader pack: `/app0/art/cache/world_title.xpps` + `heroine.xpps` reads
+COMPLETE, then the archive request state machine never advances.
+
+| # | cause | supporting | contradicting | test |
+|---|---|---|---|---|
+| H1 | our PM4 decoder desynced on the world-load submit burst (15 "unknown family" packets right at the cutoff; fence addrs decoded as opcodes) - the dropped packets carried the fence/completion the loader polls | the desync burst's timestamp = the park's timestamp; unknown-family count jumps 0 -> 15 exactly there | the bursts also appear earlier without a park | replay the burst packets through the decoder offline, count dropped |
+| H2 | an fios2 request completion our stub never signals (REQREADY state=8 f58=0x01000001 is the last sample; the pump gate req+0x58 != 0 may already be our write) | the state-8 REQREADY row precedes the park; the loader wait would be an Equeue/fios2 wait | the guest spin is CPU-active, not a blocked wait | sample the parked main thread's guest PC and match it in Ghidra; identify the poll object |
+| H3 | the world-load thread awaits a syscall we stub as no-op (a thread-margin signal, ADR-025 class) | parked threads show two condvar waiters (host #4/#5/#6 cluster) besides the heartbeat | same | instrument the stub family return values at the park time |
+
+Park facts (skill ?5 ledger): every clean single-writer run parks at
+the same place; a double-writer run (stray instance on the same log)
+also parked; the cadence before the park is the 2.6fps crawl (G5-P6),
+so wall-clock park time (~2.5 min) is just crawl x 384 frames. The
+engine is ALIVE at the park (guest spins; host threads heartbeat) -
+this is a wait, not a crash. (2026-12-10)
