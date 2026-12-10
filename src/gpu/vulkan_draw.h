@@ -51,6 +51,7 @@ class VulkanDrawRenderer {
   bool RenderPlan(const DrawPlan& plan, uint64_t vsAddr, uint64_t psAddr,
                   const uint8_t* i420, int width, int height,
                   void* outBgra);
+  static uint32_t ScalarProbePixelBytes(const DrawPlan& plan);
   bool ProbeScalarDraw(const DrawPlan& plan, void* outBgra);
   bool ProbeSampledDraw(const DrawPlan& plan, const void* inputBgra,
                         void* outBgra);
@@ -72,7 +73,8 @@ class VulkanDrawRenderer {
   static constexpr uint32_t kScalarBufferBinding = 5;
 
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
-  bool EnsureObjects(int width, int height);
+  bool EnsureObjects(int width, int height, VkFormat format);
+  bool EnsureRenderPass(VkFormat format);
   enum class InputKind { Movie, Scalar, Sampled };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind);
   bool UpdateScalarBuffer(const DrawPlan& plan);
@@ -80,7 +82,7 @@ class VulkanDrawRenderer {
   bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
-  bool AllocImage(uint32_t w, uint32_t h, uint32_t usage, VkImage* img,
+  bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
                   VkDeviceMemory* mem);
   bool AllocBuffer(size_t bytes, uint32_t usage, VkBuffer* buf,
                    VkDeviceMemory* mem, void** map,
@@ -120,6 +122,7 @@ class VulkanDrawRenderer {
 
   VkSampler sampler_ = VK_NULL_HANDLE;
   VkRenderPass pass_ = VK_NULL_HANDLE;
+  VkFormat passFormat_ = VK_FORMAT_UNDEFINED;
   VkFramebuffer fb_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;

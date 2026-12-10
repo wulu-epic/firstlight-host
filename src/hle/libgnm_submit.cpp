@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <string_view>
 
 #include "../base/log.h"
 #include "../base/sysv.h"
@@ -94,19 +95,20 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
 // Bounded probe for the first title pass that only reads a V# at s0.
 void ProbeTitlePasses(fl::gpu::VulkanDrawRenderer& renderer,
                       const fl::gpu::FrameExecutor& exec) {
-    static const bool enabled = std::getenv("FL_G7_TITLE_PROBE") != nullptr;
-    if (!enabled || VideodecEmitCount() == 0 || HasDecodedMovieSurfaces()) return;
+    static const char* const mode = std::getenv("FL_G7_TITLE_PROBE");
+    if (mode == nullptr || VideodecEmitCount() == 0 || HasDecodedMovieSurfaces()) return;
+    const bool hdrOnly = std::string_view(mode) == "hdr";
     static std::vector<uint64_t> attempted;
     if (attempted.size() >= 8) return;
     const auto& plans = exec.plans();
     for (size_t index = 0; index < plans.size(); ++index) {
         const auto& plan = plans[index];
+        const uint32_t pixelBytes = renderer.ScalarProbePixelBytes(plan);
+        if (pixelBytes == 0 || (hdrOnly && pixelBytes != 8)) continue;
         if (plan.kind != fl::gpu::DrawKind::Auto || plan.vertexCount != 3 ||
             plan.vsProgramAddress == 0 || plan.psProgramAddress == 0 ||
             plan.color0.width == 0 || plan.color0.width > 1920 ||
             plan.color0.height == 0 || plan.color0.height > 1080 ||
-            ((plan.color0.info >> 2) & 31u) != 10 ||
-            ((plan.color0.info >> 8) & 7u) != 0 ||
             !fl::gpu::DecodeGnmBufferDescriptor(std::span(plan.userDataPs).first<4>())) {
             continue;
         }
@@ -115,19 +117,25 @@ void ProbeTitlePasses(fl::gpu::VulkanDrawRenderer& renderer,
         attempted.push_back(plan.psProgramAddress);
         const size_t pixels = static_cast<size_t>(plan.color0.width) *
                               plan.color0.height;
-        std::vector<uint32_t> output(pixels);
+        std::vector<uint32_t> output(pixels * (pixelBytes / 4));
         const bool ok = renderer.PipelineCanaryOk() &&
                         renderer.ProbeScalarDraw(plan, output.data());
         unsigned nonblack = 0;
         if (ok) {
-            for (uint32_t pixel : output) nonblack += (pixel & 0xffffffu) != 0;
+            if (pixelBytes == 4) {
+                for (uint32_t pixel : output) nonblack += (pixel & 0xffffffu) != 0;
+            } else {
+                for (size_t word = 0; word < output.size(); word += 2) {
+                    nonblack += (output[word] | (output[word + 1] & 0xffffu)) != 0;
+                }
+            }
         }
-        FL_LOG("[g7-title-probe] mrt=%x dim=%ux%u vs=%llx ps=%llx ok=%d nonblack=%u",
-               plan.mrtBasePage, plan.color0.width, plan.color0.height,
+        FL_LOG("[g7-title-probe] mrt=%x dim=%ux%u bpp=%u vs=%llx ps=%llx ok=%d nonblack=%u",
+               plan.mrtBasePage, plan.color0.width, plan.color0.height, pixelBytes,
                static_cast<unsigned long long>(plan.vsProgramAddress),
                static_cast<unsigned long long>(plan.psProgramAddress),
                ok ? 1 : 0, nonblack);
-        if (ok && index + 1 < plans.size()) {
+        if (ok && pixelBytes == 4 && index + 1 < plans.size()) {
             const auto& next = plans[index + 1];
             const auto image = fl::gpu::DecodeGnmImageDescriptor(
                 std::span(next.userDataPs).first<8>());

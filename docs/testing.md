@@ -148,3 +148,6 @@ teardown and tries a bounded subset of scalar-buffer and sampled
 draws. A successful `[g7-title-probe]` or `[g7-title-chain]` reports
 an offscreen submission. Track display acceptance separately in the
 actual window.
+
+Set `FL_G7_TITLE_PROBE=hdr` to restrict the probe to the RGBA16
+float title attachment. The probe reports eight bytes per pixel.

@@ -42,11 +42,12 @@ uint32_t VulkanDrawRenderer::FindMem(uint32_t typeBits,
   return FindDrawMemoryType(memory, typeBits, required, preferred);
 }
 
-bool VulkanDrawRenderer::AllocImage(uint32_t w, uint32_t h, uint32_t usage,
+bool VulkanDrawRenderer::AllocImage(uint32_t w, uint32_t h, VkFormat format,
+                                    uint32_t usage,
                                     VkImage* img, VkDeviceMemory* mem) {
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ii.imageType = VK_IMAGE_TYPE_2D;
-  ii.format = VK_FORMAT_B8G8R8A8_UNORM;
+  ii.format = format;
   ii.extent = {w, h, 1};
   ii.mipLevels = 1;
   ii.arrayLayers = 1;
@@ -103,6 +104,41 @@ bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
           VK_SUCCESS) {
     return false;
   }
+  return true;
+}
+
+bool VulkanDrawRenderer::EnsureRenderPass(VkFormat format) {
+  if (pass_ != VK_NULL_HANDLE && passFormat_ == format) return true;
+  if (pass_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyRenderPass(device_, pass_, nullptr);
+    pass_ = VK_NULL_HANDLE;
+    passFormat_ = VK_FORMAT_UNDEFINED;
+  }
+  VkAttachmentDescription att{};
+  att.format = format;
+  att.samples = VK_SAMPLE_COUNT_1_BIT;
+  // Uncovered portions of partial draws start with defined black pixels.
+  att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription sub{};
+  sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  sub.colorAttachmentCount = 1;
+  sub.pColorAttachments = &ref;
+  VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+  rpi.attachmentCount = 1;
+  rpi.pAttachments = &att;
+  rpi.subpassCount = 1;
+  rpi.pSubpasses = &sub;
+  if (rt_.vkCreateRenderPass(device_, &rpi, nullptr, &pass_) != VK_SUCCESS) {
+    FL_LOG("[g5-draw] render pass failed");
+    return false;
+  }
+  passFormat_ = format;
   return true;
 }
 

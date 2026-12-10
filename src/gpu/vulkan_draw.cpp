@@ -55,7 +55,16 @@ bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
                     height, outBgra);
 }
 
+uint32_t VulkanDrawRenderer::ScalarProbePixelBytes(const DrawPlan& plan) {
+  const uint32_t dataFormat = (plan.color0.info >> 2) & 31u;
+  const uint32_t numberType = (plan.color0.info >> 8) & 7u;
+  if (dataFormat == 10 && numberType == 0) return 4;
+  if (dataFormat == 12 && numberType == 7) return 8;
+  return 0;
+}
+
 bool VulkanDrawRenderer::ProbeScalarDraw(const DrawPlan& plan, void* outBgra) {
+  if (ScalarProbePixelBytes(plan) == 0) return false;
   return SubmitDraw(plan, plan.vsProgramAddress, plan.psProgramAddress,
                     InputKind::Scalar, nullptr, plan.color0.width,
                     plan.color0.height, outBgra);
@@ -102,8 +111,11 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
                                          InputKind kind, const void* pixels,
                                          int width,
                                          int height, void* outBgra) {
-  if (!EnsureObjects(width, height)) return false;
   const bool scalarPass = kind == InputKind::Scalar;
+  const uint32_t pixelBytes = scalarPass ? ScalarProbePixelBytes(plan) : 4;
+  const VkFormat format = pixelBytes == 8 ? VK_FORMAT_R16G16B16A16_SFLOAT
+                                          : VK_FORMAT_B8G8R8A8_UNORM;
+  if (!EnsureObjects(width, height, format)) return false;
   if (!BuildPipeline(vsAddr, psAddr, kind)) return false;
   if (scalarPass && !UpdateScalarBuffer(plan)) return false;
   // The frame: I420 -> BGRA on the CPU, then the staging upload.
@@ -211,7 +223,7 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   }
   if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
   std::memcpy(outBgra, readMap_,
-              static_cast<size_t>(width) * height * 4);
+              static_cast<size_t>(width) * height * pixelBytes);
   return true;
 }
 

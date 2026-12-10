@@ -260,9 +260,9 @@ bool VulkanDrawRenderer::UpdateDescriptors() {
   return true;
 }
 
-bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
-  if (colorImage_ != VK_NULL_HANDLE && objWidth_ == width &&
-      objHeight_ == height) {
+bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
+  if (fb_ != VK_NULL_HANDLE && objWidth_ == width &&
+      objHeight_ == height && passFormat_ == format) {
     return true;
   }
   if (colorImage_ != VK_NULL_HANDLE) {
@@ -323,15 +323,18 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
       pipe_ = VK_NULL_HANDLE;
     }
   }
+  if (!EnsureRenderPass(format)) return false;
   const size_t bgraBytes = static_cast<size_t>(width) * height * 4;
-  if (!AllocImage(width, height,
+  const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
+                                ? bgraBytes * 2 : bgraBytes;
+  if (!AllocImage(width, height, format,
                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   &colorImage_, &colorMem_)) {
     FL_LOG("[g5-draw] color image FAILED");
     return false;
   }
-  if (!AllocImage(width, height,
+  if (!AllocImage(width, height, VK_FORMAT_B8G8R8A8_UNORM,
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                       VK_IMAGE_USAGE_SAMPLED_BIT,
                   &frameImage_, &frameMem_)) {
@@ -350,7 +353,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
                    &stageMem_, &stageMap_)) {
     return false;
   }
-  if (!AllocBuffer(bgraBytes,
+  if (!AllocBuffer(colorBytes,
                    VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                    &readBuf_, &readMem_, &readMap_,
                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
@@ -360,7 +363,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height) {
   VkImageViewCreateInfo cvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   cvi.image = colorImage_;
   cvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  cvi.format = VK_FORMAT_B8G8R8A8_UNORM;
+  cvi.format = format;
   cvi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   if (rt_.vkCreateImageView(device_, &cvi, nullptr, &colorView_) !=
       VK_SUCCESS) {

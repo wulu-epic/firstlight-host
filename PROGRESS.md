@@ -2918,6 +2918,16 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-10 - G7 native title HDR attachment.** Control captured
+MRT 17c9d00 as CB_INFO 0x40f30 (RGBA16 float), extent 1920x1080,
+and reached flip 896 without a crash. The offscreen renderer now
+uses the correct Vulkan attachment format and readback size.
+The bridge-disabled HDR probe ran original VS 16da9f900 and PS
+16da9f400 against that target (g7_title_hdr_live.log L19925).
+The first readback was black. Subsequent title geometry, blending,
+and the final copy into the display buffer remain unresolved.
+
+
 **2026-12-10 - G7 offscreen draw chain.** With FL_G7_TITLE_PROBE=1
 and the host splash disabled, the live renderer binds the guest V#
 as R32_UINT and submits the captured 1920x1080 producer at ebd700.

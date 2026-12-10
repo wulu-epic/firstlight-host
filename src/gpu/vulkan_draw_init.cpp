@@ -150,31 +150,6 @@ bool VulkanDrawRenderer::Init() {
     Shutdown();
     return false;
   }
-  VkAttachmentDescription att{};
-  att.format = VK_FORMAT_B8G8R8A8_UNORM;
-  att.samples = VK_SAMPLE_COUNT_1_BIT;
-  // Uncovered portions of partial draws start with defined black pixels.
-  att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-  att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkSubpassDescription sub{};
-  sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-  sub.colorAttachmentCount = 1;
-  sub.pColorAttachments = &ref;
-  VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-  rpi.attachmentCount = 1;
-  rpi.pAttachments = &att;
-  rpi.subpassCount = 1;
-  rpi.pSubpasses = &sub;
-  if (rt_.vkCreateRenderPass(device_, &rpi, nullptr, &pass_) != VK_SUCCESS) {
-    FL_LOG("[g5-draw] render pass failed");
-    Shutdown();
-    return false;
-  }
   VkSamplerCreateInfo ski{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   ski.magFilter = VK_FILTER_LINEAR;
   ski.minFilter = VK_FILTER_LINEAR;
