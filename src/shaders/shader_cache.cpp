@@ -97,22 +97,23 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
                      const GcnSpirvIntr* psIface) {
     static ShaderCache processCache;
     if (cache == nullptr) cache = &processCache;
-    if (isa == nullptr || out == nullptr || count == 0 || count >= 64) {
-        return false;
-    }
-    // The program hash covers the DECODED stream: hex words + the
-    // lengths (the decoder's literal consumption makes the dword
-    // stream and the inst list differ; the inst list is the truth).
-    std::vector<uint32_t> prog;
-    prog.reserve(count * 8);
+    if (isa == nullptr || out == nullptr || count == 0) return false;
+
+    // The decoded stream carries full instructions and any separately
+    // consumed literal. An identical layout can still export a different
+    // color or use a different constant.
+    uint64_t programHash = kFnvOffset;
     for (uint32_t i = 0; i < count; ++i) {
-        prog.push_back(static_cast<uint32_t>(isa[i].hex & 0xFFFFFFFFu));
-        prog.push_back(isa[i].lengthDwords);
+        const auto& inst = isa[i];
+        programHash = Mix(programHash, static_cast<uint32_t>(inst.hex));
+        programHash = Mix(programHash, static_cast<uint32_t>(inst.hex >> 32));
+        programHash = Mix(programHash, inst.lengthDwords);
+        if (inst.hasLiteral) programHash = Mix(programHash, inst.literalDword);
     }
     // The interface is part of the key: the caller-chosen bindings
     // decorate the emitted module, so an interface shape change must
     // not serve a stale module (E116).
-    uint64_t ifaceHash = 0;
+    uint64_t ifaceHash = Mix(kFnvOffset, isPs ? 1 : 0);
     if (!isPs && vsIface != nullptr) {
         ifaceHash = Mix(Mix(Mix(ifaceHash, vsIface->texBufSet),
                             vsIface->texBufBinding),
@@ -130,8 +131,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
             ifaceHash = Mix(Mix(ifaceHash, sampler.sgpr), sampler.binding);
         }
     }
-    ShaderKey key{ShaderHash(prog.data(), prog.size()),
-                  LayoutHash(isa, count) ^ ifaceHash};
+    ShaderKey key{programHash, LayoutHash(isa, count) ^ ifaceHash};
     if (cache->Lookup(key, out)) {
         return true;
     }

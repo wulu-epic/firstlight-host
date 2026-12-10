@@ -370,3 +370,30 @@ TEST(translate_cached_resolves_image_and_sampler_sgpr_groups) {
     CHECK(!fl::shaders::TranslateCached(isa, n, true, &changed, &cache,
                                         nullptr, &iface));
 }
+
+
+TEST(translate_cached_accepts_long_straight_line_programs) {
+    std::vector<uint32_t> words(96, 0xbf800000);  // s_nop
+    words.insert(words.end(), {0x7e000280, 0xf800180f, 0, 0xbf810000});
+    std::vector<fl::shaders::GcnInst> isa(words.size());
+    const auto n = DecodeAll(words.data(), static_cast<uint32_t>(words.size()),
+                             isa.data());
+    CHECK(n > 64);
+    std::vector<uint32_t> output;
+    fl::shaders::ShaderCache cache;
+    CHECK(fl::shaders::TranslateCached(isa.data(), n, true, &output, &cache));
+    CHECK(!output.empty());
+}
+
+TEST(translate_cached_distinguishes_literal_color_exports) {
+    const uint32_t words[] = {0x7e0002ff, 0x3c003c00, 0xf8001c0f, 0};
+    fl::shaders::GcnInst isa[4];
+    const auto n = DecodeAll(words, 4, isa);
+    fl::shaders::ShaderCache cache;
+    std::vector<uint32_t> first, second;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &first, &cache));
+    isa[0].literalDword = 0x38003800;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &second, &cache));
+    CHECK(first != second);
+    CHECK_EQ(cache.Hits(), 0u);
+}

@@ -2,7 +2,7 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-09 - **Phase 3, G7: the crash gates are
+- **Last updated:** 2026-12-10 - **Phase 3, G7: the crash gates are
   CLOSED and the title render loop runs.** The G7-54 death chain
   resolved in three independent root causes, all in our code, all
   verified: Gate A - EventFlag::Wait returned EINVAL on a null result
@@ -13,16 +13,15 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
   create (26525be); Gate C - the guest's own SSE4a EXTRQ/INSERTQ are
   undefined on the Intel host CPU and #UD as 0xC000001D, now emulated
   in the crash filter (3eafcc8). Verified: zero crashes 6/6 runs,
-  25k-35k title-loop draws, 30fps presents at 1920x1080. Suite 529
-  clang / 528 MSVC; probes of the closed arcs reverted.
-- **Next gate: the BLACK TITLE FRAME.** The title loop presents
-  30fps but the frame is opaque black: ExecuteDrawPlans renders ONLY
-  IsDecodedMovieSurface plans, so every engine draw is skipped
-  (code-inspection FACT; the flip buffer fills with 00 00 00 ff per
-  Gate-0 telemetry). The fix arc (T# descriptor parser -> per-slot
-  SPIR-V bindings -> generalized ExecuteDrawPlans) is planned in the
-  standing block below. Milestone 1 (T# decoding) now feeds the
-  movie path. Per-slot title rendering is next. Open items carried: G6-29 descriptor-model follow-ups and
+  25k-35k title-loop draws, 30fps presents at 1920x1080. Suite 535
+  clang / 534 MSVC; probes of the closed arcs reverted.
+- **Next gate is title composition.** The engine-driven splash works
+  after removing the counter walker's erroneous DMA_DATA write.
+  Post-movie title draws still have no renderer route, so the window
+  retains the last splash pixels. T# decoding feeds the movie path
+  and the PS translator supports explicit resource slots. The Vulkan
+  backend still needs title bindings, shader scalar loads, and guest
+  render-target passes. Open items carried: G6-29 descriptor-model follow-ups and
   the E113 bootdiag labeling notes.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
@@ -592,7 +591,9 @@ targets; the engine's own presents tick at 30fps ("present frame
      Live title probe (logs/title_resource_probe.log L30767-L30984):
      flip 480 includes inline T# values, V# buffers, sampler words,
      and a draw sampling a target another draw writes. Slot maps alone
-     cannot handle the SMRD in PS 16da9f400 or the 562-word PS 16dab0500.
+     cannot handle the SMRD in PS 16da9f400. The 562-word PS at
+     16dab0500 motivated removing the 64-instruction reader cap.
+     It still requires instruction coverage before it can render.
   3. Generalize ExecuteDrawPlans: non-movie plans render via the same
      pipeline (the game's own VS/PS pair), sampling the parsed T#s,
      writing into the plan's CB (mrtBasePage) instead of the flip
@@ -2916,6 +2917,16 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - Longer shader programs.** The live shader reader
+uses the existing OrbShdr bound instead of a 64-instruction array.
+The shader cache includes stage and full decoded instruction bytes,
+including literals. Both toolchains pass (535 clang, 534 MSVC). In
+logs/g7_splash_final_shader.log, bridge-disabled flips change through
+flip 384 and freeze after movie teardown. Window capture showed the
+Sucker Punch logo in the Vulkan splash. The interactive menu and
+the 600-second G7 acceptance run remain pending.
+
 
 **2026-12-10 - Per-slot PS translation.** Explicit image and sampler
 bindings now reach individual IMAGE_SAMPLE instructions. Synthetic

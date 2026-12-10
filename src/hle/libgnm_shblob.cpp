@@ -181,21 +181,17 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     if (tailAt < 0) return false;
     const uint32_t endpgmAt =
         fl::shaders::WalkInstructionsToEndpgm(w, tailAt);
-    fl::shaders::GcnInst isa[64];
-    uint32_t isaCount = 0;
-    for (uint32_t d = 0; d < endpgmAt && isaCount < 64;) {
-        const fl::shaders::GcnInst inst =
-            fl::shaders::DecodeInstruction(w + d, tailAt - d);
-        if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
-            inst.opcode == 1) {
-            break;
-        }
-        isa[isaCount++] = inst;
+    std::vector<fl::shaders::GcnInst> isa;
+    isa.reserve(endpgmAt);
+    for (uint32_t d = 0; d < endpgmAt;) {
+        const auto inst = fl::shaders::DecodeInstruction(w + d, endpgmAt - d);
+        if (inst.lengthDwords > endpgmAt - d) return false;
+        isa.push_back(inst);
         d += inst.lengthDwords;
     }
-    if (isaCount == 0 || isaCount >= 64) return false;
-    return fl::shaders::TranslateCached(isa, isaCount, isPs, out,
-                                        nullptr, vsIface, psIface);
+    return fl::shaders::TranslateCached(isa.data(),
+                                       static_cast<uint32_t>(isa.size()),
+                                       isPs, out, nullptr, vsIface, psIface);
 }
 
 bool DecodeVsStageRegs(const uint32_t* words, VsStageRegs* out) {

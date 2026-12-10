@@ -104,3 +104,7 @@ the first SGPR of each image or sampler group. The layout is part of
 the shader cache key. The movie path uses the default single image
 and sampler. Title rendering still needs to supply its own resource
 maps and bind the corresponding Vulkan views.
+
+The live shader reader is bounded by the OrbShdr header search.
+The shader cache distinguishes stages and hashes complete decoded
+instructions and separately consumed literals.
