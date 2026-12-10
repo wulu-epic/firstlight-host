@@ -387,16 +387,18 @@ int VulkanDrawRenderer::CanaryMain() {
         rt.vkDestroyInstance(instance, nullptr);
         return 1;
     }
-    VkDescriptorSetLayoutBinding binds[3] = {};
+    VkDescriptorSetLayoutBinding binds[4] = {};
     binds[0] = {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1,
                 VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     binds[1] = {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1,
                 VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     binds[2] = {2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1,
                 VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    binds[3] = {kScalarBufferBinding, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+                1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dli{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dli.bindingCount = 3;
+    dli.bindingCount = 4;
     dli.pBindings = binds;
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     VkPushConstantRange pc{};

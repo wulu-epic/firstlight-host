@@ -108,3 +108,8 @@ maps and bind the corresponding Vulkan views.
 The live shader reader is bounded by the OrbShdr header search.
 The shader cache distinguishes stages and hashes complete decoded
 instructions and separately consumed literals.
+
+The PS translator can also declare R32_UINT uniform texel buffers
+for immediate scalar buffer loads. Callers provide the binding
+for the V# SGPR group. The draw plan stores CB0 layout registers
+and exact dimensions from the GNM extent hint when present.

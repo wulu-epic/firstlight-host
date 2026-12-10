@@ -397,3 +397,28 @@ TEST(translate_cached_distinguishes_literal_color_exports) {
     CHECK(first != second);
     CHECK_EQ(cache.Hits(), 0u);
 }
+
+TEST(translate_ps_loads_immediate_scalar_buffer_words) {
+    const uint32_t words[] = {
+        0xc2800120,              // s_buffer_load_dwordx4 s[0:3], s[0:3], 32
+        0x7e020201, 0x7e000203, // move loaded SGPRs to VGPRs
+        0x5e020200, 0x5e000002, // pack RG and BA
+        0xf8001c0f, 1,          // export compressed MRT0
+    };
+    fl::shaders::GcnInst isa[7];
+    const auto n = DecodeAll(words, 7, isa);
+    const fl::shaders::PsResourceBinding buffers[] = {{0, 5}};
+    fl::shaders::GcnSpirvIntr iface{};
+    iface.scalarBuffers = buffers;
+    std::vector<uint32_t> module;
+    fl::shaders::ShaderCache cache;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &module, &cache,
+                                       nullptr, &iface));
+    CHECK(Contains(BindingLiterals(module), 5u));
+    unsigned fetches = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) == 95) ++fetches;
+    }
+    CHECK_EQ(fetches, 4u);
+    CHECK(!fl::shaders::TranslatePsToSpirv(isa, n, {}, &module));
+}

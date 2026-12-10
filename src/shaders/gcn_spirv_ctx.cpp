@@ -57,6 +57,13 @@ uint32_t GcnSpirvCtx::RegTexBuf(uint32_t set, uint32_t binding) {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegScalarBuf(uint32_t set, uint32_t binding) {
+    const uint32_t id = w.Id();
+    globals.push_back({id, kScalarBuf, set, binding});
+    hasScalarBuf = true;
+    return id;
+}
+
 uint32_t GcnSpirvCtx::RegVcc() {
     const uint32_t id = w.Id();
     globals.push_back({id, kVcc, 0, 0});
@@ -81,7 +88,7 @@ uint32_t GcnSpirvCtx::RegUserData(uint32_t stageBase) {
 void GcnSpirvCtx::BeginPrelude() {
     entry = w.Id();
     w.OpCapability(1);  // Shader
-    if (hasTexBuf) {
+    if (hasTexBuf || hasScalarBuf) {
         w.OpCapability(46);  // SampledBuffer
     }
     glsl = w.ExtInstImport("GLSL.std.450");
@@ -131,6 +138,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kImage: w.OpName(g.id, "in_image"); break;
         case kSampler: w.OpName(g.id, "in_sampler"); break;
         case kTexBuf: w.OpName(g.id, "in_texbuf"); break;
+        case kScalarBuf: w.OpName(g.id, "in_scalar_buf"); break;
         case kVcc: w.OpName(g.id, "vcc"); break;
         case kVertIdx: w.OpName(g.id, "in_vertex_index"); break;
         case kUserData: w.OpName(g.id, "user_data"); break;
@@ -151,6 +159,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kImage:
         case kSampler:
         case kTexBuf:
+        case kScalarBuf:
             w.OpDecorateLit(g.id, kDecDescriptorSet, g.a);
             w.OpDecorateLit(g.id, kDecBinding, g.b);
             break;
@@ -188,6 +197,10 @@ void GcnSpirvCtx::BeginPrelude() {
     // and crashed the NVIDIA pipeline compiler.
     tImage2D = w.TypeImage(tF32, 1, 0, 0, 0, 1, 0);
     tBufImage = hasTexBuf ? w.TypeImage(tF32, 5, 0, 0, 0, 1, 0) : 0;
+    if (hasScalarBuf) {
+        tScalarBuf = w.TypeImage(tU32, 5, 0, 0, 0, 1, 0);
+        tUVec4 = w.TypeVector(tU32, 4);
+    }
     tSamplerT = w.TypeSampler();
     tSampImg = w.TypeSampledImage(tImage2D);
     // The lazy per-register variables all share this pointer type;
@@ -243,9 +256,10 @@ void GcnSpirvCtx::EmitGlobals() {
             w.OpVariableAt(g.id, ptrT, kStorageUniformConstant);
             break;
         }
-        case kTexBuf: {
-            const uint32_t ptrT =
-                w.TypePointer(kStorageUniformConstant, tBufImage);
+        case kTexBuf:
+        case kScalarBuf: {
+            const uint32_t type = g.kind == kScalarBuf ? tScalarBuf : tBufImage;
+            const uint32_t ptrT = w.TypePointer(kStorageUniformConstant, type);
             w.OpVariableAt(g.id, ptrT, kStorageUniformConstant);
             break;
         }

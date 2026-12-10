@@ -2918,6 +2918,18 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-10 - G7 title shader and target state.** Title PS
+16da9f400 reads four dwords from the V# in s0..s3 at byte offset
+128. The recorded V# spans 144 bytes. The translator now emits
+those immediate scalar reads as R32_UINT texel fetches when the
+caller supplies a buffer binding. The test failed before emission
+(logs/g7_ps_load_red.log). The generated module passed spirv-val
+for Vulkan 1.0 and compiled with a fixture VS in the Vulkan
+canary (logs/g7_scalar_canary.log). The draw executor also snapshots
+CB0 info and exact extents carried in GNM's trailing NOP. Title
+resource binding, draw execution, and presentation remain open.
+
+
 **2026-12-10 - G7 scalar memory operand decode.** At flip 480,
 the title PS at 16da9f400 reads draw constants with SMRD
 (logs/title_resource_probe.log L30773-L30789). The decode test

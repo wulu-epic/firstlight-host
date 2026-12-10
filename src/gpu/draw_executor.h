@@ -31,6 +31,16 @@ namespace fl::gpu {
 
 enum class DrawKind { Auto, Indexed, Indirect };
 
+struct ColorBufferLayout {
+    uint32_t pitch = 0;
+    uint32_t slice = 0;
+    uint32_t view = 0;
+    uint32_t info = 0;
+    uint32_t attrib = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
 struct DrawPlan {
     DrawKind kind = DrawKind::Auto;
     uint64_t vsProgramAddress = 0;
@@ -46,6 +56,7 @@ struct DrawPlan {
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
+    ColorBufferLayout color0;        // CTX rel 0x319..0x31d
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
 };
 
@@ -62,6 +73,7 @@ class FrameExecutor : public ICommandSink {
   private:
     DrawPlan state_{};
     uint64_t indirectBaseAddress_ = 0;
+    bool expectColorExtent_ = false;
     std::vector<DrawPlan> plans_;
 };
 

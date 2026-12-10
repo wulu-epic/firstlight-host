@@ -25,4 +25,15 @@ struct GnmImageDescriptor {
 std::optional<GnmImageDescriptor> DecodeGnmImageDescriptor(
     std::span<const uint32_t, 8> words);
 
+struct GnmBufferDescriptor {
+    uint64_t baseAddress;
+    uint32_t stride;
+    uint32_t records;
+
+    uint64_t ByteSize() const;
+};
+
+std::optional<GnmBufferDescriptor> DecodeGnmBufferDescriptor(
+    std::span<const uint32_t, 4> words);
+
 }  // namespace fl::gpu

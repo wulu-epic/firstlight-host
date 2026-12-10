@@ -29,6 +29,8 @@ struct GcnSpirvIntr {
     // own mapping. Empty spans keep the movie's single host image.
     std::span<const PsResourceBinding> images{};
     std::span<const PsResourceBinding> samplers{};
+    // R32_UINT uniform texel buffers keyed by the first SGPR of a V#.
+    std::span<const PsResourceBinding> scalarBuffers{};
 };
 
 // The movie-quad VS translation interface.

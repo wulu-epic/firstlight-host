@@ -2,6 +2,8 @@
 
 #include "base/log.h"
 
+#include <utility>
+
 namespace fl::gpu {
 namespace {
 
@@ -39,9 +41,23 @@ uint64_t PacketAddress(uint32_t lo, uint32_t hi) {
 }  // namespace
 
 void FrameExecutor::Packet(const Pm4Packet& packet) {
+    const bool extentFollows = std::exchange(expectColorExtent_, false);
     if (packet.dwords == nullptr || packet.count == 0) return;
+    // GNM sends exact dimensions after a complete color target setup.
+    // Pitch and slice encode padded storage rather than the draw extent.
+    if (extentFollows && packet.header == 0xc0001000u && packet.count == 1) {
+        state_.color0.width = packet.dwords[0] & 0xffffu;
+        state_.color0.height = packet.dwords[0] >> 16;
+        return;
+    }
     if (packet.opcode == kOpSetSh || packet.opcode == kOpSetContext) {
         const uint32_t base = packet.dwords[0];
+        if (packet.opcode == kOpSetContext) {
+            const auto values = packet.count - 1;
+            expectColorExtent_ =
+                (base == 0x318 && (values == 11 || values == 13 || values == 14)) ||
+                (base == 0x31f && values == 4);
+        }
         for (uint32_t i = 1; i < packet.count; ++i) {
             const uint32_t rel = base + i - 1;
             const uint32_t v = packet.dwords[i];
@@ -64,7 +80,19 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                     WriteProgramAddress(state_.vsProgramAddress, rel - kVsProgramBase, v);
                 }
             } else {
-                if (rel == 0x318) state_.mrtBasePage = v;
+                switch (rel) {
+                case 0x318:
+                    state_.mrtBasePage = v;
+                    state_.color0.width = 0;
+                    state_.color0.height = 0;
+                    break;
+                case 0x319: state_.color0.pitch = v; break;
+                case 0x31a: state_.color0.slice = v; break;
+                case 0x31b: state_.color0.view = v; break;
+                case 0x31c: state_.color0.info = v; break;
+                case 0x31d: state_.color0.attrib = v; break;
+                default: break;
+                }
             }
         }
         return;
@@ -109,9 +137,12 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         plan.drawInitiator = packet.dwords[1];
         plans_.push_back(plan);
         FL_LOG("[g5-exec] draw #%zu count=%u init=%x yuv=%x mrt=%x "
-               "ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
+               "cb=%x/%x/%x/%x/%x extent=%ux%u ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
                plans_.size() - 1, plan.vertexCount, plan.drawInitiator,
                plan.sampledSurfacePage, plan.mrtBasePage,
+               plan.color0.pitch, plan.color0.slice, plan.color0.view,
+               plan.color0.info, plan.color0.attrib,
+               plan.color0.width, plan.color0.height,
                plan.userDataPs[0], plan.userDataPs[5],
                plan.userDataVs[0], plan.userDataVs[1],
                plan.userDataVs[2]);
@@ -123,6 +154,7 @@ void FrameExecutor::Reset() {
     state_ = DrawPlan{};
     plans_.clear();
     indirectBaseAddress_ = 0;
+    expectColorExtent_ = false;
 }
 
 }  // namespace fl::gpu

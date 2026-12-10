@@ -130,6 +130,10 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         for (const auto& sampler : psIface->samplers) {
             ifaceHash = Mix(Mix(ifaceHash, sampler.sgpr), sampler.binding);
         }
+        ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->scalarBuffers.size()));
+        for (const auto& buffer : psIface->scalarBuffers) {
+            ifaceHash = Mix(Mix(ifaceHash, buffer.sgpr), buffer.binding);
+        }
     }
     ShaderKey key{programHash, LayoutHash(isa, count) ^ ifaceHash};
     if (cache->Lookup(key, out)) {

@@ -27,4 +27,18 @@ std::optional<GnmImageDescriptor> DecodeGnmImageDescriptor(
     };
 }
 
+uint64_t GnmBufferDescriptor::ByteSize() const {
+    return stride == 0 ? records : uint64_t{stride} * records;
+}
+
+std::optional<GnmBufferDescriptor> DecodeGnmBufferDescriptor(
+    std::span<const uint32_t, 4> words) {
+    if (words[3] >> 30 != 0) return std::nullopt;
+    return GnmBufferDescriptor{
+        .baseAddress = words[0] | (uint64_t{words[1] & 0xffu} << 32),
+        .stride = (words[1] >> 16) & 0x3fffu,
+        .records = words[2],
+    };
+}
+
 }  // namespace fl::gpu

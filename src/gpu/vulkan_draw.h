@@ -66,6 +66,8 @@ class VulkanDrawRenderer {
   static int CanaryMain();
 
  private:
+  static constexpr uint32_t kScalarBufferBinding = 5;
+
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
   bool EnsureObjects(int width, int height);
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr);

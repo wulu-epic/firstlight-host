@@ -47,6 +47,9 @@ uint32_t GcnSpirvCtx::ExtInst3(uint32_t type, uint32_t instr, uint32_t a,
 }
 
 uint32_t GcnSpirvCtx::SgprF32(uint32_t code) {
+    if (code < 104 && sLoaded[code] != 0) {
+        return w.EmitOp(tF32, kOpBitcast, &sLoaded[code], 1);
+    }
     // E130: a scalar the program itself defined reads back the
     // tracked constant (the movie threshold), not the ud slot.
     if (code < 104 && sConstSet[code]) {
@@ -173,6 +176,8 @@ void GcnSpirvCtx::EmitScalarOp(const GcnInst& inst) {
         default: break;
         }
         if (dst < 104) {
+            sLoaded[dst] = s.field == OperandField::ScalarGpr && s.code < 104
+                               ? sLoaded[s.code] : 0;
             sConst[dst] = v;
             sConstSet[dst] = set;
         }
@@ -183,6 +188,7 @@ void GcnSpirvCtx::EmitScalarOp(const GcnInst& inst) {
                       inst.encoding == InstEncoding::SOP2 ||
                       inst.encoding == InstEncoding::SOPK)) {
         sConstSet[dst] = 0;
+        sLoaded[dst] = 0;
     }
 }
 

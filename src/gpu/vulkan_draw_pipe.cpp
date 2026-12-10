@@ -4,6 +4,8 @@
 // sibling vulkan_draw.cpp.
 #include "gpu/vulkan_draw.h"
 
+#include "gpu/gnm_image_descriptor.h"
+
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
 #include "../hle/libgnm_shblob.h"
@@ -151,24 +153,20 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan) {
   // dword1 = {base_hi [7:0], stride [29:16]}, dword2 = num_records.
   // When it does not parse, the synthetic strip stands in (logged
   // once).
-  const uint64_t base = plan.userDataVs[0];
-  const uint32_t stride = (plan.userDataVs[1] >> 16) & 0x3FFFu;
-  const uint32_t records = plan.userDataVs[2];
-  const uint64_t bytes64 = stride != 0
-                               ? static_cast<uint64_t>(records) * stride
-                               : 0ull;
+  const auto buffer = DecodeGnmBufferDescriptor(
+      std::span(plan.userDataVs).first<4>());
   const uint8_t* src = nullptr;
   size_t bytes = sizeof(kSynthStrip);
-  if (base >= 0x1000000ull && base <= 0xffffffffull && stride >= 16 &&
-      records >= 4 && bytes64 <= 65536ull &&
-      fl::hle::ReadableRange(base, bytes64)) {
-    src = reinterpret_cast<const uint8_t*>(base);
-    bytes = static_cast<size_t>(bytes64);
+  if (buffer && buffer->baseAddress >= 0x1000000ull && buffer->stride >= 16 &&
+      buffer->records >= 4 && buffer->ByteSize() <= 65536ull &&
+      fl::hle::ReadableRange(buffer->baseAddress, buffer->ByteSize())) {
+    src = reinterpret_cast<const uint8_t*>(buffer->baseAddress);
+    bytes = static_cast<size_t>(buffer->ByteSize());
   } else if (!synthStripLogged_) {
     synthStripLogged_ = true;
     FL_LOG("[g5-draw] KNOWN-DIFF v# unparseable (ud0=%x ud1=%x ud2=%x) - "
            "the synthetic strip stands in",
-           plan.userDataVs[0], plan.userDataVs[1], records);
+           plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2]);
   }
   if (vbuf_ == VK_NULL_HANDLE) {
     if (!AllocBuffer(65536,

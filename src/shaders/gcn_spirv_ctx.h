@@ -71,6 +71,7 @@ struct GcnSpirvCtx {
     // The execution model the entry point declares.
     uint32_t model = kModelFragment;
     bool hasTexBuf = false;
+    bool hasScalarBuf = false;
     // Preallocated ids.
     uint32_t entry = 0;
     uint32_t fnType = 0;           // the void() function type
@@ -79,6 +80,7 @@ struct GcnSpirvCtx {
     uint32_t glsl = 0;
     uint32_t tF32 = 0, tU32 = 0, tBool = 0, tV2 = 0, tV4 = 0;
     uint32_t tImage2D = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    uint32_t tScalarBuf = 0, tUVec4 = 0;
     uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;
     // Registered globals (id + their interface metadata). The kind
@@ -96,12 +98,14 @@ struct GcnSpirvCtx {
         kImage,
         kSampler,
         kTexBuf,
+        kScalarBuf,
         kVcc,
         kVertIdx,
         kUserData,
     };
     std::vector<Global> globals;
     uint32_t vVars[32] = {};
+    uint32_t sLoaded[104] = {};  // SPIR-V uint values from scalar loads
     uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
     uint32_t sConstSet[104] = {};  // 0 = unknown, 1 = sConst[code] valid
     uint32_t vccVar = 0;
@@ -119,6 +123,7 @@ struct GcnSpirvCtx {
     uint32_t RegImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);
     uint32_t RegTexBuf(uint32_t set, uint32_t binding);
+    uint32_t RegScalarBuf(uint32_t set, uint32_t binding);
     uint32_t RegVcc();
     uint32_t RegVertexIndex();
     // The user-data push-constant block: one float[16] array in a

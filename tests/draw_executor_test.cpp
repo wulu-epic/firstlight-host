@@ -193,3 +193,41 @@ TEST(draw_executor_reset_clears_everything) {
     CHECK_TRUE(exec.plans().empty());
     CHECK_EQ(exec.state().userDataPs[0], 0u);
 }
+
+TEST(draw_executor_snapshots_color_buffer_format_and_layout) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x318, {0x34500, 0x120, 0x3500, 0, 0x8828, 0x1ce});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x31c, {0x8028});
+    DrawIndexAuto(cb, 6);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    const auto& first = exec.plans()[0].color0;
+    CHECK_EQ(first.pitch, 0x120u);
+    CHECK_EQ(first.slice, 0x3500u);
+    CHECK_EQ(first.info, 0x8828u);
+    CHECK_EQ(first.attrib, 0x1ceu);
+    CHECK_EQ(exec.plans()[1].color0.info, 0x8028u);
+    CHECK_EQ(exec.plans()[1].color0.pitch, first.pitch);
+}
+
+TEST(draw_executor_captures_color_extent_only_after_target_setup) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x318, {0x34500, 0x120, 0x3500, 0, 0x8828,
+                           0x1ce, 0, 0, 0, 0, 0});
+    cb.insert(cb.end(), {0xc0001000, (1080u << 16) | 1920u});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x318, {0x35000});
+    cb.insert(cb.end(), {0xc0001000, (100u << 16) | 100u});
+    DrawIndexAuto(cb, 3);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    CHECK_EQ(exec.plans()[0].color0.width, 1920u);
+    CHECK_EQ(exec.plans()[0].color0.height, 1080u);
+    CHECK_EQ(exec.plans()[1].color0.width, 0u);
+    CHECK_EQ(exec.plans()[1].color0.height, 0u);
+}
