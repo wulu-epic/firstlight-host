@@ -585,10 +585,14 @@ targets; the engine's own presents tick at 30fps ("present frame
      against registered I420 surfaces. Three synthetic cases pass.
      logs/splash_after_texture_decoder.log L7026/L7859-L17073
      verifies nonblack, changing native movie flips through flip 384.
-  2. Extend the SPIR-V iface from the single-image movie shape to
-     per-slot T# bindings (the PS's s# indices from the shader's own
-     resource layout, bounded to the slots the plan's user data
-     covers).
+  2. In progress: the PS translator now accepts explicit image and
+     sampler bindings by SGPR group and keys its cache on both maps.
+     The movie uses its existing single-image interface. Vulkan still
+     needs to populate the maps and bind actual title resources.
+     Live title probe (logs/title_resource_probe.log L30767-L30984):
+     flip 480 includes inline T# values, V# buffers, sampler words,
+     and a draw sampling a target another draw writes. Slot maps alone
+     cannot handle the SMRD in PS 16da9f400 or the 562-word PS 16dab0500.
   3. Generalize ExecuteDrawPlans: non-movie plans render via the same
      pipeline (the game's own VS/PS pair), sampling the parsed T#s,
      writing into the plan's CB (mrtBasePage) instead of the flip
@@ -2912,6 +2916,12 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - Per-slot PS translation.** Explicit image and sampler
+bindings now reach individual IMAGE_SAMPLE instructions. Synthetic
+tests cover multiple images, a shared sampler, missing mappings, and
+shader-cache isolation. Clang/MSVC passed 533/532 unit tests.
+
 
 **2026-12-10 - G7 T# format decoder.** Integrated the decoder in
 the movie submit path. Clang passed 532 unit cases and all five CTest

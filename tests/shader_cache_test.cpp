@@ -337,3 +337,36 @@ TEST(translate_cached_iface_key_does_not_collide) {
     CHECK_EQ(static_cast<uint64_t>(1), cache.Hits());
     CHECK(a == b);
 }
+
+
+TEST(translate_cached_resolves_image_and_sampler_sgpr_groups) {
+    // Two image_sample instructions: T# in s0 and s8, both use S# in s12.
+    const uint32_t code[] = {0xf0800100u, 0x00600000u,
+                             0xf0800100u, 0x00620100u};
+    fl::shaders::GcnInst isa[2];
+    const uint32_t n = DecodeAll(code, 4, isa);
+    CHECK_EQ(n, 2u);
+    using fl::shaders::PsResourceBinding;
+    const PsResourceBinding images[] = {{0, 6}, {8, 9}};
+    const PsResourceBinding otherImages[] = {{0, 6}, {8, 10}};
+    const PsResourceBinding sampler[] = {{12, 7}};
+    fl::shaders::GcnSpirvIntr iface{};
+    iface.images = images;
+    iface.samplers = sampler;
+    fl::shaders::ShaderCache cache;
+    std::vector<uint32_t> output, changed;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &output, &cache,
+                                       nullptr, &iface));
+    const auto bindings = BindingLiterals(output);
+    CHECK_EQ(bindings.size(), 3u);
+    CHECK(Contains(bindings, 6u) && Contains(bindings, 9u) &&
+          Contains(bindings, 7u));
+    iface.images = otherImages;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &changed, &cache,
+                                       nullptr, &iface));
+    CHECK(Contains(BindingLiterals(changed), 10u));
+    CHECK_EQ(cache.Hits(), 0u);
+    iface.images = std::span(images).first<1>();
+    CHECK(!fl::shaders::TranslateCached(isa, n, true, &changed, &cache,
+                                        nullptr, &iface));
+}

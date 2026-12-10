@@ -96,3 +96,11 @@ readback and falls back to another compatible coherent type.
 - Everything unit-testable without game data (ADR-005).
 - Guest-call entries re-establish the thread pointer (ADR-013); a faulting
   thread heals to its OWN recorded TCB, never a global boot TCB.
+
+#### Pixel shader resource slots
+
+Pixel shader translation accepts explicit Vulkan bindings indexed by
+the first SGPR of each image or sampler group. The layout is part of
+the shader cache key. The movie path uses the default single image
+and sampler. Title rendering still needs to supply its own resource
+maps and bind the corresponding Vulkan views.

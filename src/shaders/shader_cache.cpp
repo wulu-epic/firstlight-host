@@ -121,6 +121,14 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(Mix(ifaceHash, psIface->samplerSet),
                         psIface->samplerBinding);
         ifaceHash = Mix(ifaceHash, psIface->outputLocation);
+        ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->images.size()));
+        for (const auto& image : psIface->images) {
+            ifaceHash = Mix(Mix(ifaceHash, image.sgpr), image.binding);
+        }
+        ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->samplers.size()));
+        for (const auto& sampler : psIface->samplers) {
+            ifaceHash = Mix(Mix(ifaceHash, sampler.sgpr), sampler.binding);
+        }
     }
     ShaderKey key{ShaderHash(prog.data(), prog.size()),
                   LayoutHash(isa, count) ^ ifaceHash};

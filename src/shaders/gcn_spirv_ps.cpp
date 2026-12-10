@@ -8,10 +8,46 @@
 
 #include "shaders/gcn_spirv.h"
 
+#include <algorithm>
+
 #include "shaders/gcn_spirv_ctx.h"
 
 namespace fl::shaders {
 namespace {
+
+constexpr uint32_t kResourceGroupCount = 32;
+
+bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
+                        const GcnSpirvIntr& iface, uint32_t* images,
+                        uint32_t* samplers) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& inst = insts[i];
+        if (inst.encoding != InstEncoding::MIMG) continue;
+        const uint32_t image = inst.src[2].code;
+        const uint32_t sampler = inst.src[3].code;
+        if (inst.opcode != 32 || image >= kResourceGroupCount ||
+            sampler >= kResourceGroupCount) {
+            return false;
+        }
+
+        const auto imageBinding = std::ranges::find(
+            iface.images, image * 4, &PsResourceBinding::sgpr);
+        const auto samplerBinding = std::ranges::find(
+            iface.samplers, sampler * 4, &PsResourceBinding::sgpr);
+        if (imageBinding == iface.images.end() ||
+            samplerBinding == iface.samplers.end()) {
+            return false;
+        }
+        if (images[image] == 0) {
+            images[image] = c.RegImage(iface.samplerSet, imageBinding->binding);
+        }
+        if (samplers[sampler] == 0) {
+            samplers[sampler] = c.RegSampler(iface.samplerSet,
+                                             samplerBinding->binding);
+        }
+    }
+    return true;
+}
 
 bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                const uint32_t* inputVars, uint32_t inputAttrCount,
@@ -153,18 +189,29 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
         if (attrUsed[a]) inputVars[a] = c.RegInV4(a);
     }
-    const uint32_t imgVar = c.RegImage(iface.samplerSet,
-                                       iface.samplerBinding);
-    const uint32_t sampVar = c.RegSampler(iface.samplerSet,
-                                          iface.samplerBinding + 1);
+    uint32_t images[kResourceGroupCount] = {};
+    uint32_t samplers[kResourceGroupCount] = {};
+    const bool useSlots = !iface.images.empty() || !iface.samplers.empty();
+    if (useSlots) {
+        if (!DeclarePsResources(c, insts, count, iface, images, samplers)) {
+            return false;
+        }
+    } else {
+        images[0] = c.RegImage(iface.samplerSet, iface.samplerBinding);
+        samplers[0] = c.RegSampler(iface.samplerSet, iface.samplerBinding + 1);
+    }
     c.RegVcc();
     c.RegUserData(0);  // the PS's s0..s7 = the block's first half
     c.BeginPrelude();
     c.EmitGlobals();
     c.BeginFunction();
     for (uint32_t i = 0; i < count; ++i) {
-        if (!EmitPsOne(c, insts[i], inputVars, usedAttrs,
-                       imgVar, sampVar, outVar)) {
+        const auto& inst = insts[i];
+        const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
+        const uint32_t image = hasSlots ? inst.src[2].code : 0;
+        const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
+        if (!EmitPsOne(c, inst, inputVars, usedAttrs,
+                       images[image], samplers[sampler], outVar)) {
             return false;
         }
     }
