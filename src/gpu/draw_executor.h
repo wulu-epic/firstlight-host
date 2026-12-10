@@ -62,6 +62,12 @@ struct DrawPlan {
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
 };
 
+// A title-chain pass: a fullscreen fan/triangle writing a display-
+// sized target with both programs set. The predicate is the filter
+// the chain renderer executes in plan order (G7, the composite chain
+// ebd700/ec5680/ecd600 ping-pong).
+bool IsTitleChainPass(const DrawPlan& plan);
+
 class FrameExecutor : public ICommandSink {
   public:
     void Packet(const Pm4Packet& packet) override;

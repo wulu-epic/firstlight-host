@@ -167,4 +167,13 @@ void FrameExecutor::Reset() {
     expectColorExtent_ = false;
 }
 
+bool IsTitleChainPass(const DrawPlan& plan) {
+    if (plan.kind != DrawKind::Auto) return false;
+    if (plan.vertexCount != 3 && plan.vertexCount != 4) return false;
+    if (plan.color0.width != 1920 || plan.color0.height != 1080) {
+        return false;
+    }
+    return plan.vsProgramAddress != 0 && plan.psProgramAddress != 0;
+}
+
 }  // namespace fl::gpu

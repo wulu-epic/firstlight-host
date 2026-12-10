@@ -26,6 +26,25 @@
 
 namespace fl::gpu {
 
+// Shared by the draw and chain command recorders (ps[8] | vs[8]).
+constexpr size_t kPushBytes = 16 * sizeof(float);
+inline void Barrier(VulkanRt& rt, VkCommandBuffer cmd, VkImage image,
+                    VkImageLayout src, VkImageLayout dst, uint32_t srcAccess,
+                    uint32_t dstAccess, uint32_t srcStage,
+                    uint32_t dstStage) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.oldLayout = src;
+  b.newLayout = dst;
+  b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.srcAccessMask = srcAccess;
+  b.dstAccessMask = dstAccess;
+  b.image = image;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  rt.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0,
+                          nullptr, 1, &b);
+}
+
 // Select an allowed type with all required bits, preferring one that
 // also has all the preferred bits. UINT32_MAX means no usable type.
 uint32_t FindDrawMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
@@ -63,22 +82,37 @@ class VulkanDrawRenderer {
   // driver's compiler faults on this host's injected-hook setup and
   // the fault would kill the live process (see vulkan_draw_canary.cpp).
   bool PipelineCanaryOk();
-  bool dormant() const { return dormant_; }
-
+  // Whether a chain target exists for the page (the pass-to-pass
+  // input decision at submit time; no GPU work).
+  bool HasChainTarget(uint64_t page) const { return FindChainTarget(page) != nullptr; }
+  // Title-chain rendering (G7, probe-gated by the caller): one
+  // fullscreen pass into an offscreen image keyed by the plan's MRT
+  // page, sampling the image ud_PS_0 names (a rendered target or
+  // guest-memory BGRA).
+  bool RenderChainPass(const DrawPlan& plan, uint64_t inputPage,
+                       bool inputGpu, const void* inputPixels);
+  // The BGRA readback of a chain target (the flip-copy source).
+  bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes);
   // The canary child's entry (flboot --g5canary). Returns 0 only
   // when the whole chain through vkCreateGraphicsPipelines worked.
   static int CanaryMain();
-
  private:
+  bool PostJob();
+
+  bool dormant() const { return dormant_; }
+
+
   static constexpr uint32_t kScalarBufferBinding = 5;
 
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
   bool EnsureObjects(int width, int height, VkFormat format);
   bool EnsureRenderPass(VkFormat format);
-  enum class InputKind { Movie, Scalar, Sampled };
+  enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind);
   bool UpdateScalarBuffer(const DrawPlan& plan);
-  bool UpdateDescriptors();
+  // view=nullptr binds frameView_ (the movie/chain upload image); a
+  // chain target's view passes here for GPU-side pass-to-pass input.
+  bool UpdateDescriptors(VkImageView view = VK_NULL_HANDLE);
   bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
@@ -135,6 +169,7 @@ class VulkanDrawRenderer {
   uint64_t pipeKey_ = 0;
 
   char deviceName_[256] = {};
+  bool probeClearMagenta_ = false;  // (revert with investigation 11)
   bool synthStripLogged_ = false;
   int objWidth_ = 0;
   int objHeight_ = 0;
@@ -153,6 +188,12 @@ class VulkanDrawRenderer {
     int width = 0;
     int height = 0;
     void* outBgra = nullptr;
+    // Chain jobs (G7): the offscreen target key and the input image
+    // source (a previously rendered target or guest-memory BGRA).
+    uint64_t chainTargetPage = 0;
+    uint64_t chainInputPage = 0;
+    bool chainInputGpu = false;
+    size_t outBytes = 0;
     bool ok = false;
   };
   void WorkerLoop();
@@ -162,6 +203,25 @@ class VulkanDrawRenderer {
   bool RenderPlanOnGpu(const DrawPlan& plan, uint64_t vsAddr,
                        uint64_t psAddr, InputKind kind, const void* pixels,
                        int width, int height, void* outBgra);
+  // The chain-target pool (mrt page -> offscreen image).
+  struct ChainTarget {
+    uint64_t page = 0;
+    int w = 0;
+    int h = 0;
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+  };
+  ChainTarget* EnsureChainTarget(uint64_t page, int w, int h);
+  ChainTarget* FindChainTarget(uint64_t page);
+  const ChainTarget* FindChainTarget(uint64_t page) const;
+  void DestroyChainTargets();
+  static constexpr int kChainTargets = 3;
+  ChainTarget chain_[kChainTargets];
+  int chainCount_ = 0;
+  bool RenderChainOnGpu();
+  bool ReadChainOnGpu();
   std::thread worker_;
   std::mutex jobM_;
   std::condition_variable jobCv_;

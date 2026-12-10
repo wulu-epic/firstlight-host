@@ -12,8 +12,10 @@
 
 #include "test_harness.h"
 
+using fl::gpu::DrawKind;
 using fl::gpu::DrawPlan;
 using fl::gpu::FrameExecutor;
+using fl::gpu::IsTitleChainPass;
 using fl::gpu::Pm4DecodeBuffer;
 using fl::gpu::Pm4OpcodeName;
 using fl::gpu::Pm4Recorder;
@@ -247,4 +249,38 @@ TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {
     CHECK_EQ(exec.plans()[0].blendControl, 0x40000504u);
     CHECK_EQ(exec.plans()[1].primitiveType, 6u);
     CHECK_EQ(exec.plans()[1].blendControl, 0u);
+}
+
+TEST(title_chain_pass_predicate_accepts_fullscreen_fan_passes) {
+    DrawPlan ok{};
+    ok.kind = DrawKind::Auto;
+    ok.vertexCount = 3;
+    ok.color0.width = 1920;
+    ok.color0.height = 1080;
+    ok.vsProgramAddress = 0x16da9f900;
+    ok.psProgramAddress = 0x16da9f400;
+    CHECK(IsTitleChainPass(ok));
+    ok.vertexCount = 4;
+    CHECK(IsTitleChainPass(ok));
+}
+
+TEST(title_chain_pass_predicate_rejects_non_display_passes) {
+    DrawPlan small = {};
+    small.kind = DrawKind::Auto;
+    small.vertexCount = 4;
+    small.color0.width = 16;
+    small.color0.height = 16;
+    small.vsProgramAddress = 0xc8e9fc10;
+    small.psProgramAddress = 0x1621ba5;
+    CHECK(!IsTitleChainPass(small));
+    small.color0.width = 1920;
+    small.color0.height = 1080;
+    small.vertexCount = 0;
+    CHECK(!IsTitleChainPass(small));
+    small.vertexCount = 3;
+    small.vsProgramAddress = 0;
+    CHECK(!IsTitleChainPass(small));
+    small.vsProgramAddress = 0xc8e9fc10;
+    small.kind = DrawKind::Indexed;
+    CHECK(!IsTitleChainPass(small));
 }

@@ -578,6 +578,52 @@ targets; the engine's own presents tick at 30fps ("present frame
   pointer (deref page 0x1799e7700). The title draws are count=4 QUADS
   with MANY distinct vs/ps program pairs (the full UI compositing
   system), not one fullscreen blit.
+- SESSION 44 (2026-12-10, the GPT-6.2-Sol handoff + investigation 11
+  opened): Sol landed 8 commits (228db12..d5cdae7) - the DMA_DATA
+  counter-walker fix (the old EOP branch was writing counter values
+  INTO guest shader code: "eop-write addr=16da9e300 val=3022c" in the
+  g8 logs), the T# image-descriptor parser (98c0819), explicit PS
+  resource bindings, longer programs, scalar operand decode, the
+  offscreen target capture (CB_INFO 0x40f30 = RGBA16F) and the HDR
+  probe (readback black, honestly reported). 542 tests. Review
+  verified: builds green both toolchains, logs match claims, no game
+  data, honest reporting. The old walker bug is CORROBORATED by the
+  g8-era "eop-write addr=16da9e300" lines.
+- INVESTIGATION 11 opened (the chain render): the title composite is
+  a sequence of fullscreen count=3 passes ping-ponging between the
+  game's own targets (the live [g5-exec] chain: yuv=ebd700 ->
+  mrt=ecd600, yuv=c8e8a290 -> mrt=ebd700, ...; 822 fullscreen passes
+  per frame in g11_chain_run2/3, plus 2419 count=4 quads at 16x16 =
+  the UI atlas phase). ExecutedDrawPlans skipped them all (the movie
+  gate). Landed this session: IsTitleChainPass predicate (+2 tests),
+  the chain renderer (vulkan_draw_chain.cpp: per-MRT-page offscreen
+  targets, pass-to-pass GPU sampling, guest-memory input upload,
+  ChainReadback), ExecuteChainPasses (FL_G7_CHAIN_DRAW), and the
+  magenta-clear discriminator (FL_G7_CLEAR).
+- THE FAILING PS IS FULLY DECODED (g11_chain_run8, 16da94400, the
+  census + 33-instruction stream): 2x image_sample (op=32) with
+  srsrc=s[0:3] and srsrc=s[4:7] - BOTH INLINE user-data descriptors -
+  ssamp=s[2:5] for both, 3x SMRD all based on s[12:15] (ud12 = a
+  256B-page pointer: [3] s_load_dwordx8 s[16:23],s12+0 - a full 8-
+  dword T#; [4] s_load_dwordx4 s[12:15],s12+8 - a V# that then feeds
+  [15] s_buffer_load_dword s0,s[12:15],0x3a - a scalar constant), 4x
+  VINTRP (attr 0), 13x VOP2 incl. 4x v_mac_f32 with YUV->RGB literals
+  (bf504000=-0.815, bec86c00=-0.390, 3fcc4300=1.595, 40012400=2.018)
+  - THE SHADER IS A YUV->RGB CONVERTER: the game presents its video
+  through its OWN pipeline (the menu background video), which our
+  translator's single-image iface rejects (DeclarePsResources find
+  fails on srsrc=4/ssamp=2; the SMRD base 12 is undeclared).
+- NOTE the first IsTitleChainPass plan in a frame is a DIFFERENT pair
+  (its ud12=0, ud0=c8e8a290) - the chain contains multiple programs;
+  the iface is per-program data. NEXT STEPS (ordered): (1) extend the
+  chain iface per program: images {0->0, 4->4}, samplers {2->1},
+  scalarBuffers {12->3}; the renderer binds binding 3 = a texel
+  buffer of the guest memory at (ud12<<8) (>=0x3b dwords) and binding
+  4 = the second image (the T# the s_load at [3] fetches, decoded
+  host-side via DecodeGnmImageDescriptor from that same memory).
+  (2) Probe the readback (FL_G7_CLEAR magenta discriminates coverage).
+  (3) The movie special case becomes a special case of this chain.
+  The probes in this investigation are revert-marked. Suite 544.
 - PLAN (ordered, each milestone independently verifiable):
   1. DONE (2026-12-10): decode the 8-dword GNM T# image descriptor.
      The movie submits now validate the decoded base and dimensions

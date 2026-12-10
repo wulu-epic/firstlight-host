@@ -228,10 +228,10 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
   return true;
 }
 
-bool VulkanDrawRenderer::UpdateDescriptors() {
+bool VulkanDrawRenderer::UpdateDescriptors(VkImageView view) {
   VkWriteDescriptorSet writes[3] = {};
   VkDescriptorImageInfo imgInfo{};
-  imgInfo.imageView = frameView_;
+  imgInfo.imageView = view != VK_NULL_HANDLE ? view : frameView_;
   imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   writes[0].dstSet = dset_;

@@ -206,6 +206,9 @@ void VulkanDrawRenderer::Shutdown() {
     worker_.join();
   }
   rt_.vkDeviceWaitIdle(device_);
+  // The chain framebuffers reference pass_ and their own views: they
+  // die before the render pass and the device.
+  DestroyChainTargets();
   if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
   if (playout_ != VK_NULL_HANDLE)
     rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);

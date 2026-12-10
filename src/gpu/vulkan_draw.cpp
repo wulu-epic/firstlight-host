@@ -3,6 +3,8 @@
 // half lives in vulkan_draw_res.cpp.
 #include "gpu/vulkan_draw.h"
 
+#include <array>
+
 #include "../base/log.h"
 #include "../media/yuv_to_bgra.h"
 
@@ -11,25 +13,6 @@
 
 namespace fl::gpu {
 
-namespace {
-constexpr size_t kPushBytes = 16 * sizeof(float);  // ps[8] | vs[8]
-
-void Barrier(VulkanRt& rt, VkCommandBuffer cmd, VkImage image,
-             VkImageLayout src, VkImageLayout dst, uint32_t srcAccess,
-             uint32_t dstAccess, uint32_t srcStage, uint32_t dstStage) {
-  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  b.oldLayout = src;
-  b.newLayout = dst;
-  b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.srcAccessMask = srcAccess;
-  b.dstAccessMask = dstAccess;
-  b.image = image;
-  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  rt.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0,
-                          nullptr, 1, &b);
-}
-}  // namespace
 
 void VulkanDrawRenderer::WorkerLoop() {
   std::unique_lock<std::mutex> lk(jobM_);
@@ -37,9 +20,15 @@ void VulkanDrawRenderer::WorkerLoop() {
     jobCv_.wait(lk, [&] { return !workerRun_ || (jobPosted_ && !jobDone_); });
     if (!workerRun_) return;
     jobDone_ = true;
-    job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
-                              job_.kind, job_.pixels, job_.width, job_.height,
-                              job_.outBgra);
+    if (job_.kind == InputKind::Chain) {
+      job_.ok = RenderChainOnGpu();
+    } else if (job_.kind == InputKind::ChainRead) {
+      job_.ok = ReadChainOnGpu();
+    } else {
+      job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
+                                job_.kind, job_.pixels, job_.width,
+                                job_.height, job_.outBgra);
+    }
     lk.unlock();
     doneCv_.notify_all();
     lk.lock();
@@ -65,6 +54,11 @@ uint32_t VulkanDrawRenderer::ScalarProbePixelBytes(const DrawPlan& plan) {
 
 bool VulkanDrawRenderer::ProbeScalarDraw(const DrawPlan& plan, void* outBgra) {
   if (ScalarProbePixelBytes(plan) == 0) return false;
+  // (revert with investigation 11) the magenta clear discriminates
+  // fragment coverage: magenta readback = the draw rasterized nothing
+  // (vertex/geometry), black readback = fragments ran and wrote black.
+  probeClearMagenta_ =
+      std::getenv("FL_G7_CLEAR") != nullptr;
   return SubmitDraw(plan, plan.vsProgramAddress, plan.psProgramAddress,
                     InputKind::Scalar, nullptr, plan.color0.width,
                     plan.color0.height, outBgra);
@@ -160,7 +154,10 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   }
   // The draw.
   VkClearValue clear{};
-  clear.color = {{0.f, 0.f, 0.f, 1.f}};
+  if (probeClearMagenta_) {
+    clear.color.float32[0] = 1.f;
+    clear.color.float32[2] = 1.f;
+  }
   VkRenderPassBeginInfo rp{
       VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = pass_;
