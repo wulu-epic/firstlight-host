@@ -315,6 +315,13 @@ that file, not a re-statement here.
 
 ## Revision log
 
+- **2026-12-10 (state-file split integration).** The repo now keeps the
+  operational snapshot in `STATE.md` (read first at wake-up/compaction)
+  and the historical record + evidence ledger in `PROGRESS.md` (read on
+  demand via STATE.md's retrieval map). This skill's citations are
+  unaffected: every decode still lands in `PROGRESS.md`'s evidence
+  ledger; only the wake-up reading order (AGENTS.md catch-up steps) and
+  the snapshot location changed. No methodology body changes.
 - **2026-12-06 (GhidraMCP server wired in + verified).** Added the
   GhidraMCP 2.0 headless MCP server as the preferred interactive access
   path for decompile/xref loops (Section 3): verified live against

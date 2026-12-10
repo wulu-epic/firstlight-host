@@ -1,4 +1,11 @@
-# PROGRESS.md - Live Project Status
+# PROGRESS.md - Historical Record and Evidence Ledger
+
+> Since 2026-12-10 this file is the comprehensive historical record and
+> evidence ledger of record. The operational snapshot (current milestone,
+> active investigation, hypotheses, blockers, tests, HEAD, next actions,
+> retrieval map) lives in `STATE.md` - read that first at wake-up or
+> compaction recovery, and sync it whenever a material finding or next
+> action changes. Nothing is deleted from this file.
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
@@ -3022,6 +3029,20 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - the state split: STATE.md.** Context-cost optimization
+(user-directed): the operational snapshot moved to STATE.md (<=150
+lines; milestone, active investigation, verified laws, hypotheses,
+blockers, tests, HEAD, ordered next actions, and a retrieval map into
+this file). This file remains the comprehensive historical record and
+evidence ledger of record - nothing deleted; the header note marks the
+new role. AGENTS.md's catch-up protocol now reads STATE.md as step 2
+and pulls PROGRESS.md sections on demand; the pre-compaction audit and
+Hard Rules 7/8 reference both files. Both project skills carry dated
+revision-log entries (smart-debugging section 3 write-loop wording
+updated; ghidra skill citations unaffected). Audit done: no stale
+'PROGRESS.md alone' claims, catch-up steps renumbered consistently,
+STATE.md claims verified against HEAD/tests/logs, ASCII scan clean.
 
 **2026-12-10 - G7 native title HDR attachment.** Control captured
 MRT 17c9d00 as CB_INFO 0x40f30 (RGBA16 float), extent 1920x1080,

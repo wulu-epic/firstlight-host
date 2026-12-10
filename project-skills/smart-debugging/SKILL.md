@@ -137,8 +137,8 @@ Escalate from Tier 1 to Tier 2 when the initial explanation proves insufficient.
 # 3. Investigation Workflow
 
 **The write loop is part of this workflow, not its report.** The
-investigation's state lives in `PROGRESS.md` (this repo's
-compaction-survival record), not in the session. Open the block (the
+investigation's ledger lives in `PROGRESS.md` (this repo's
+evidence record), not in the session. Open the block (the
 Step 3 hypothesis table + the §5 ledger) when the investigation starts.
 After EVERY experiment result: write one ledger row and update the
 hypothesis table if beliefs changed - before choosing the next
@@ -146,6 +146,14 @@ experiment. The cost is one small edit; the alternative is rebuilding
 the whole evidence chain from memory after a compaction (or, as this
 project proved three times, writing it only at the end and losing the
 live discipline entirely).
+
+The operational mirror of that ledger is `STATE.md`: the current gate,
+active hypotheses, and next actions are synced there when they change,
+so a wake-up reads STATE.md (~140 lines) instead of all of PROGRESS.md
+and pulls the full ledger on demand via STATE.md's retrieval map. The
+division is strict: the ledger rows are history (PROGRESS.md,
+append-only); STATE.md only mirrors what is true now. An edit that
+updates one without the other is a stale-state bug.
 
 ## Step 1: Establish the Failure
 
@@ -341,7 +349,7 @@ At meaningful checkpoints, summarise:
 5. What investigation actions have already been performed.
 6. The single most informative next action.
 
-For long-running investigations, preserve this state across context changes or session handoffs where possible. In this repo, put the checkpoint in the `PROGRESS.md` "Recent log" entry or the investigation's commit message - an agent waking up after compaction must be able to resume the investigation from repo state alone.
+For long-running investigations, preserve this state across context changes or session handoffs where possible. In this repo, put the checkpoint in the `PROGRESS.md` ledger and mirror the current gate + next action in `STATE.md` (the operational snapshot) or the investigation's commit message - an agent waking up after compaction reads `STATE.md` first and resumes the full evidence chain from `PROGRESS.md` on demand.
 
 # 6. Root-Cause Confirmation
 
@@ -611,4 +619,5 @@ commit hashes and test names are the right currency.
 | 2026-12-08 | -7.4 extended: EVERY function-pointer cast targeting an HLE stub in test or diagnostic code carries the SysV ABI macro; a plain cast silently calls the stub with MS-ABI registers - garbage arguments and a deterministic "mystery" crash far from the cast. | Sessions 41-42 (commit d510173): a new EF-guard test cast CreateFn/SetFn mocks without the macro and produced a phantom "stub returns an error it cannot return" plus a deterministic fault two frames into a SysV trampoline; the same wrong cast had crashed a probe process earlier in the session. All four casts fixed; 496 tests passed. | session 42 |
 | 2026-12-09 | -7.4 extended: a linker MAP file is a cache that goes stale on EVERY rebuild - regenerate it immediately before any symbol resolution and parse from the produced file, never the last session's copy. | Session 42 (4 occurrences in one session): stale maps confidently misattributed addresses twice in one day (a literal "rw" read as a cut NID string; a phantom PadService frame). The recipe (regenerate via the build command + python subprocess, section-parse, subtract preferred base) lives in tools/flboot's notes; the redraw corrected both attributions. | session 42 |
 | 2026-12-09 | -7.4 extended: decode the OS crash record's field CONTRACT before theorizing - ExceptionAddress is the instruction address, not the accessed data address; the access/operand fields must be read against the documented record layout, not assumed to be what the pname suggests. | Session 42 (PROGRESS.md G7-26): a fault at 0x2f5d39 with addr==rip was read as "execute on a lost page" and drove a mprotect instrumentation round; the correct read (addr = ExceptionAddress, 0x26da = the memory-operand displacement) showed a plain cmp [r14+0x26d8] data READ through a clobbered pointer - a different bug class for the same signature. | session 42 (G7-26) |
+| 2026-12-10 | Repo state split: STATE.md (an under-150-line operational snapshot) now mirrors the current gate, hypotheses, and next actions; PROGRESS.md remains the append-only ledger of record. Section 3's write loop is unchanged - the ledger rows still land in PROGRESS.md per experiment - but a wake-up reads STATE.md first and pulls the ledger on demand, cutting the compaction-recovery context load. The stale-state rule: an edit that updates one file without the other is a bug. | Repo facts: PROGRESS.md had grown to ~3800 lines and was a mandatory full wake-up read (AGENTS.md catch-up step 4); the split was integrated into AGENTS.md's catch-up and pre-compaction protocols in the same commit. | integration (context-cost optimization, user-directed) |
 | 2026-12-09 | -7.4 extended: a crash diagnostic must not fault while reading the crashed state - instruments that read cross-thread or memory-corrupted state use fault-free OS reads (ReadProcessMemory); a diagnostic that dies IN the crash path eats the report it exists to produce. | Sessions 41-42 (G6-25 safe_read.h + G7-3): the SEH-based stack reader died when the fault nested inside exception dispatch, and IsFsPrefixedCode byte-scanning a corrupted rip faulted inside the filter, so two real crash reports never surfaced; rewritten fault-free and pinned by test tp_heal_fs_scan_on_unmapped_code_returns_false_not_crash (497 tests). Extends the session-18 non-invasiveness rule: the instrument must also SURVIVE its target's state. | session 42 (G7-3) |

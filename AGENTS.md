@@ -10,7 +10,12 @@ GPL-3.0. Not an emulator: no CPU emulation, no virtualization.
 Work in this order before touching anything:
 
 1. This file (standards, layout, commands).
-2. `project-skills/ghidra-mcp-reversing/SKILL.md` - the reverse-engineering
+2. `STATE.md` - the operational snapshot: current milestone, active
+   investigation, verified laws, blockers, test count, HEAD, and the
+   ordered next actions, each with pointers into `PROGRESS.md`, the
+   logs, and the commits. Read it IN FULL - it is the ~140-line
+   replacement for reading all of `PROGRESS.md`.
+3. `project-skills/ghidra-mcp-reversing/SKILL.md` - the reverse-engineering
    methodology of record (see "Reverse Engineering" below). Read it BEFORE
    any work that touches a closed-source binary: decompilation, patch
    analysis, call-graph mapping, wire-protocol or data-layout recovery, or
@@ -18,7 +23,7 @@ Work in this order before touching anything:
    it pre-empts repeat-of-record failures (silent register-signature
    misfiles, decompiler-trust traps, fabricated completions) that recent
    sessions actually hit before it existed.
-3. `project-skills/smart-debugging/SKILL.md` - the debugging methodology of
+4. `project-skills/smart-debugging/SKILL.md` - the debugging methodology of
    record (see "Debugging" below). Read it at EVERY wake-up, not only when
    a bug is already visible: the sessions where it was skipped are exactly
    the ones that flailed (repetive inspection, unvalidated evidence, and
@@ -28,15 +33,29 @@ Work in this order before touching anything:
    (cause / supporting / contradicting / test / expected / cost) and the
    §5 evidence ledger. If it does not, that is a process violation to
    fix before resuming - not optional formatting.
-4. `PROGRESS.md` - what is done, what is in flight, what is next.
 5. `docs/decisions.md` - every architectural decision and WHY (do not re-litigate).
 6. `docs/roadmap.md` - phase map and what each phase needs.
 7. `docs/plans/` - the current phase's task-level plan, if one is active.
 8. `git log --oneline -20` - the ground truth of what actually happened.
 
-At the end of every work session you MUST update `PROGRESS.md` (status table +
-"Recent log") and commit it alongside your work. An agent that wakes up after
-compaction must be able to reconstruct state from `PROGRESS.md` alone.
+**PROGRESS.md is read on demand, not wholesale.** It is the comprehensive
+historical record and evidence ledger (~3800 lines). Pull the sections the
+current work needs via `STATE.md`'s retrieval map (grep anchors, commit
+hashes, log names) - e.g. the active investigation's standing block, a
+closed arc being cited, or the frame-rate rows. Reading it cover-to-cover
+at every wake-up wastes context without adding discipline.
+
+The two files have distinct contracts: `PROGRESS.md` is append-only
+history and the evidence ledger of record (nothing is deleted or
+rewritten away); `STATE.md` is the always-current mirror of "what is
+true now" - current gate, hypotheses, next actions - kept under 150
+lines and synced the moment a material finding or next action changes.
+At the end of every work session you MUST update BOTH: `PROGRESS.md`
+(status table + "Recent log" + the standing investigation block) and
+`STATE.md` (snapshot + next actions), committed alongside the work. An
+agent that wakes up after compaction must be able to reconstruct the
+current state from `STATE.md` alone and the full evidence chain from
+`PROGRESS.md` on demand.
 
 ## Pre-Compaction Protocol - trigger phrase: **"compact prep"**
 
@@ -46,15 +65,19 @@ session's state made compaction-safe.  Do exactly this, in order, then stop:
 1. **Close the loop**: finish or revert any in-flight work (transient probes
    REVERTED, `git status` clean); both toolchains build + all tests green.
 2. **Docs audit against reality** - verify every claim with a grep whose output
-   you actually SEE (never trust a remembered edit): PROGRESS.md header /
-   Current Phase / standing investigations (hypothesis + evidence tables) /
-   Next Actions / Recent Log; README + roadmap status rows; architecture
-   Components table; testing.md suite count + fixture list; decisions.md ADR
-   statuses; worklist counts.  Fix every drift; `git diff` each doc edit
-   before committing (anti-fabrication); commit docs-only.
+   you actually SEE (never trust a remembered edit): STATE.md (sync point:
+   milestone, active investigation, hypotheses, blockers, tests, HEAD,
+   next actions, retrieval map - the wake-up anchor reads THIS file first);
+   PROGRESS.md header / Current Phase / standing investigations (hypothesis
+   + evidence tables) / Next Actions / Recent Log; README + roadmap status
+   rows; architecture Components table; testing.md suite count + fixture
+   list; decisions.md ADR statuses; worklist counts.  Fix every drift;
+   `git diff` each doc edit before committing (anti-fabrication); commit
+   docs-only.
 3. **Confirm with the wake-up anchor** and end the reply with exactly
    **COMPACT-READY**: repo path, HEAD hash, test count (from a real run),
-   current gate, first next action, and where the playbook lives.
+   current gate, first next action, and where the playbook lives (STATE.md
+   + the skills).
 
 ## Hard Rules (never break, no exceptions)
 
@@ -78,11 +101,14 @@ session's state made compaction-safe.  Do exactly this, in order, then stop:
    LOOP).** A session that ran a Tier-2 investigation commits only with
    `PROGRESS.md`'s standing "Open investigation" block filled (the §3
    hypothesis table + the §5 evidence ledger, updated per experiment, not
-   written retrospectively). An unfilled block is a process violation, the
-   same class as rule 6's missing doc.
+   written retrospectively) AND `STATE.md` synced (the snapshot's
+   hypotheses/next actions/verified findings reflect the new evidence).
+   An unfilled block is a process violation, the same class as rule 6's
+   missing doc.
 8. **Sessions run to resolution.** A session that has taken ownership of an
-   issue - the gate, bug, or failing test named in `PROGRESS.md`'s
-   "Current gate" - does not conclude while that issue remains resolvable
+   issue - the gate, bug, or failing test named in `STATE.md`'s "Active
+   investigation" (mirrored in `PROGRESS.md`'s standing block) - does not
+   conclude while that issue remains resolvable
    with the access, evidence, and budget in hand. Evidence-gathering is a
    means, not a deliverable: once the cause is pinned, the next action is
    the TDD fix and its verification, not a wrap-up. An open issue may be
@@ -191,6 +217,8 @@ src/game/      engine quirks (phase 4-5)      tools/       flinspect, flpkg, flb
 tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
 docs/          architecture, decisions, roadmap, formats, testing, plans, specs
 project-skills/ smart-debugging + ghidra-mcp-reversing methodology (see above)
+STATE.md       the operational snapshot - read first at wake-up/compaction
+PROGRESS.md    the historical record + evidence ledger (read on demand)
 dump/          USER DROPS GAME DATA HERE (gitignored, never committed)
 ```
 
