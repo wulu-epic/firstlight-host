@@ -130,3 +130,12 @@ assert observable effects.
 Frame/state diffs against shadPS4 output and real PS4 captures live in
 `tests/oracle/` (planned) and are driven by `tools/framediff` (planned).
 They need user-supplied captures but never game code.
+
+### Engine splash regression
+
+In a clang-cl boot with the v1.04 layered game mount and `--no-splash`,
+check that `[g5-draw] RENDERED` is followed by changing, nonblack
+`[gate0-flip]` samples during the movie. This exercises the guest
+decoder and Vulkan draw path with the host splash disabled. The
+synthetic counter-walker test checks that a DMA_DATA packet preserves
+its source bytes and that the following EVENT_WRITE_EOP still runs.

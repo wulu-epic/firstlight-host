@@ -263,29 +263,25 @@ TEST(gnm_process_pending_satisfies_fence_wait_contract) {
     CHECK_EQ(table[0], 7u);
 }
 
-// Event-write (0xc0044700) and EOP (0xc0055000) families, byte-pinned
-// against the live frame command buffer (INVESTIGATION 5): d3's top 16
-// bits are flag bits for 4700 (addr high = its low 16 bits).
-TEST(gnm_counter_packets_event_write_families) {
-    static uint64_t slots[2] = {0xDEADBEEFCAFEBABEull, 0ull};
+// DMA_DATA is a transfer packet. A shader prefetch using a readable,
+// writable source must not be consumed by the fence walker.
+TEST(gnm_counter_walker_preserves_dma_source_and_executes_following_fence) {
+    alignas(8) uint64_t shaderCode = 0x11223344aabbccddull;
+    uint64_t counter = 0;
+    const auto shader = reinterpret_cast<uintptr_t>(&shaderCode);
+    const auto fence = reinterpret_cast<uintptr_t>(&counter);
     uint32_t stream[] = {
-        // 0xc0044700 (6d): addr high in d3's low 16 bits, flags on top.
-        0xC0044700u, 0x00000504u, 0u, 0x40000000u, 3u, 0u,
-        0xC0001000u, 0x00000000u,
-        // 0xc0055000 (7d): addr = d2:d3, value = d4:d5; d6 is control.
-        0xC0055000u, 0x60000000u, 0u, 0u, 0x1234u, 0u, 0x200u,
+        0xC0055000u, 0x60000000u,
+        static_cast<uint32_t>(shader), static_cast<uint32_t>(shader >> 32),
+        0x3022cu, 0, 0x200u,
+        0xC0044700u, 0x504u, static_cast<uint32_t>(fence),
+        0x40000000u | static_cast<uint32_t>(fence >> 32), 3u, 0u,
     };
-    const uintptr_t base = reinterpret_cast<uintptr_t>(&slots[0]);
-    stream[2] = static_cast<uint32_t>(base & 0xFFFFFFFFu);
-    stream[3] = 0x40000000u | static_cast<uint32_t>(base >> 32);
-    stream[10] = static_cast<uint32_t>((base + 8) & 0xFFFFFFFFu);
-    stream[11] = static_cast<uint32_t>((base + 8) >> 32);
-    const int n = fl::hle::ExecuteCounterPackets(stream, stream + 15);
-    CHECK_EQ(n, 2);
-    CHECK_EQ(slots[0], 3u);
-    CHECK_EQ(slots[1], 0x1234u);
-    // Idempotent: nothing re-executes.
-    CHECK_EQ(fl::hle::ExecuteCounterPackets(stream, stream + 15), 0);
+    CHECK_EQ(fl::hle::ExecuteCounterPackets(stream, stream + 13), 1);
+    CHECK_EQ(shaderCode, 0x11223344aabbccddull);
+    CHECK_EQ(stream[0], 0xC0055000u);
+    CHECK_EQ(counter, 3u);
+    CHECK_EQ(fl::hle::ExecuteCounterPackets(stream, stream + 13), 0);
 }
 
 // The submit surface executes the counters of the submitted command
@@ -430,19 +426,14 @@ TEST(gnm_wait_reg_mem_and_event_release_mem_span_seven_dwords) {
 }
 
 TEST(gnm_dma_data_packet_skipped_by_its_span_keeps_walk_aligned) {
-    // Live shape (logs/g8_fix1.log, per frame): a DMA_DATA-shaped
-    // 0xC0055000 packet is matched by the EOP branch and skipped as
-    // not-writable - the old one-dword advance desynced the walk 6
-    // dwords and the payload dwords then fabricated a fence write. The
-    // bait fence hides INSIDE the packet (d1..d6), so only the
-    // desynced walk can reach it; the aligned walk lands straight on
-    // the real fence that follows.
+    // A packet payload that resembles a fence must be skipped with
+    // its enclosing DMA_DATA packet. The real fence follows it.
     alignas(8) uint64_t canary = 0x4444444444444444ull;
     uint64_t counter = 0;
     const auto ca = reinterpret_cast<uint64_t>(&canary);
     const auto ka = reinterpret_cast<uint64_t>(&counter);
     uint32_t buf[24] = {};
-    buf[0] = 0xC0055000u;                  // EOP/DMA-shaped header
+    buf[0] = 0xC0055000u;                  // DMA_DATA header
     buf[1] = fl::hle::kPm4FenceHeader;     // d1 = bait header
     buf[2] = 0x62f;                        // d2 = bait flags
     buf[3] = 0x23000000u;                  // d3 = bait ctrl (addr!=0 too)

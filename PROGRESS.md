@@ -520,6 +520,28 @@ crash_diag wiring + 11 tests (529 clang / MSVC suite OK). Verified:
 zero crashes across 3+3 runs, 25k-35k title-loop draws, 30fps
 presents, 6 distinct EXTRQ sites emulated.
 
+## RESOLVED - splash visibility (2026-12-10)
+
+Check the splash before extending title rendering. Use the two-layer
+v1.04 mount and the clang-cl build for the live baseline.
+
+| Cause | Supporting evidence | Contradicting evidence | Test | Expected if true | Cost |
+|---|---|---|---|---|---|
+| Launch skips or cannot load the host splash | CLI accepts --no-splash and an optional game root | The retained run can load the movie from the layered root | Default boot, check host playback and present logs | No host playback or an explicit asset/presenter failure | One live boot |
+| Engine movie draw outputs a black image | Retained run2 reports rendered movie plans and later an opaque-black flip hash | The retained hash samples sparse flips and could miss the movie | Check contiguous movie output and guest shader inputs | Decoded I420 varies while the draw output stays black | One targeted probe |
+| Present path drops the rendered splash | The display consumes the flip buffer after movie rendering | Retained run2 initializes Vulkan | Compare draw output with visible window frames | Useful pixels at draw output, black display | Same live boot |
+
+| Evidence | Observation | Classification |
+|---|---|---|
+| logs/g8_sse4a_run2.log L7433-L7538 | Canary passed and three movie draws returned success. The first post-draw periodic sample, flip 64, was opaque black. | FACT |
+| logs/splash_check.stderr.log L27/L60/L683 | Default launch found the movie, initialized Vulkan, and submitted 368 host splash frames in 12.1 seconds. Display content has not been verified. | FACT |
+| logs/splash_engine_probe.log L7403-L13520 | Engine-only Vulkan run decoded changing nonblack I420 frames. Every sampled readback was black. The renderer selected VS/PS through global register tracking, and both program addresses differed from the movie draw's captured addresses. | FACT |
+| logs/splash_engine_per_draw.log L7482-L7510 | Selecting the captured programs exposed a PS translation failure. The counter walker wrote 0x3022c at that PS program address just before translation. The stream labels opcode 0x50 DMA_DATA while the walker treats it as an EOP write. | FACT |
+| logs/splash_test_red.log L960-L964 | Synthetic DMA_DATA with a writable shader source is executed as a second fence. The expected count of one fails. | FACT |
+| logs/splash_engine_dma_fixed.log L7134-L7140 | The fence regression passes after removing the 0x50 write path. The live movie vertex shader translates from unchanged bytes, but the captured fragment shader still fails. Its failing instruction and the legacy pair's output need comparison. | FACT |
+| logs/splash_engine_compare.log L7020-L7065/L8125-L13738 | With shader bytes preserved, the existing movie bridge produces nonblack GPU readback and changing flip hashes. The exact draw PS uses an unsupported subset, including scalar memory ops and multiple image samples. Keep the existing movie shader pairing for the verified path. | FACT |
+| logs/splash_engine_fixed.log L6907-L6916/L7848-L13402 | Clean build with only the counter fix renders the engine splash with the host bridge disabled. Vulkan receives changing nonblack flip buffers through at least flip 256. | FACT |
+
 ## OPEN - the black title frame (session 43 close; supersedes Gate C
 as the current gate)
 
@@ -2888,6 +2910,13 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - G7 splash regression resolved.** The counter executor
+interpreted DMA_DATA as an EOP write, overwriting the source shader.
+The synthetic test first reproduced the overwrite. Removing the false
+fence decode restored nonblack movie flips in a clang-cl live boot
+with --no-splash. G7 title rendering remains open.
+
 
 - **2026-12-09 (session 43 cont. 2, Gate C SOLVED + the black-frame
   arc opened):** Gate C root-caused to SSE4a: the guest's audio
