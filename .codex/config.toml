@@ -1,0 +1,25 @@
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
+model_instructions_file = "primary.md"
+
+[features]
+multi_agent_v2 = false
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 2
+max_depth = 1
+default_subagent_model = "gpt-6-luna"
+default_subagent_reasoning_effort = "high"
+
+[agents.researcher]
+description = "Use for bounded, read-only evidence gathering: code and log exploration, Ghidra extraction, and cross-references. Never edit files or run live runtime experiments."
+config_file = "agents/researcher.toml"
+
+[agents.implementer]
+description = "Use for a verified, isolated implementation task with synthetic regression tests. Assign exclusive file ownership. Never run live runtime experiments or commit."
+config_file = "agents/implementer.toml"
+
+[agents.specialist]
+description = "Escalate a concrete, difficult debugging, shader-semantics, ABI, or reverse-engineering bottleneck here. Return evidence and a bounded recommendation."
+config_file = "agents/specialist.toml"

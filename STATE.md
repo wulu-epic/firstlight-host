@@ -20,11 +20,12 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: the chain video went live)
-- **HEAD:** `48555ab` (main, pushed) - **Tests:** 546 clang, all green
+- **Last synced:** 2026-12-10 (session: local Codex delegation setup)
+- **HEAD:** `8053f3a` (main) - **Tests:** 546 clang, all green
   (MSVC `build.bat` green; its count drifts behind clang)
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
+- Codex delegation profile: `.codex/README.md` (project trust required).
 
 ## Milestone
 

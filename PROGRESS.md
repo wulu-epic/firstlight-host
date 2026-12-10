@@ -3030,6 +3030,17 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-10 - project-local Codex delegation.** Added `.codex/`
+coordinator instructions and researcher, implementer, and specialist roles.
+Codex CLI 0.174.0-alpha.17 reported all requested model IDs and High
+reasoning in its local catalog. A read-only CLI smoke run started the
+researcher role. Its rollout recorded a Terra coordinator and Luna child.
+The smoke prompt mistakenly prohibited commands, so the child could not
+inspect its TOML. Ephemeral CLI delegation failed to create child rollout
+state. The standard CLI run succeeded, and the temporary project-trust
+entry was removed with the user config restored byte-for-byte. Project
+trust remains a user choice; project settings load only for trusted repos.
+
 **2026-12-10 - the state split: STATE.md.** Context-cost optimization
 (user-directed): the operational snapshot moved to STATE.md (<=150
 lines; milestone, active investigation, verified laws, hypotheses,
