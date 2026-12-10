@@ -38,7 +38,7 @@ void VulkanDrawRenderer::WorkerLoop() {
     if (!workerRun_) return;
     jobDone_ = true;
     job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
-                              job_.i420, job_.width, job_.height,
+                              job_.kind, job_.pixels, job_.width, job_.height,
                               job_.outBgra);
     lk.unlock();
     doneCv_.notify_all();
@@ -50,13 +50,37 @@ bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
                                     uint64_t psAddr, const uint8_t* i420,
                                     int width, int height,
                                     void* outBgra) {
-  if (!alive() || i420 == nullptr || outBgra == nullptr) return false;
+  if (i420 == nullptr) return false;
+  return SubmitDraw(plan, vsAddr, psAddr, InputKind::Movie, i420, width,
+                    height, outBgra);
+}
+
+bool VulkanDrawRenderer::ProbeScalarDraw(const DrawPlan& plan, void* outBgra) {
+  return SubmitDraw(plan, plan.vsProgramAddress, plan.psProgramAddress,
+                    InputKind::Scalar, nullptr, plan.color0.width,
+                    plan.color0.height, outBgra);
+}
+
+bool VulkanDrawRenderer::ProbeSampledDraw(const DrawPlan& plan,
+                                          const void* inputBgra, void* outBgra) {
+  if (inputBgra == nullptr) return false;
+  return SubmitDraw(plan, plan.vsProgramAddress, plan.psProgramAddress,
+                    InputKind::Sampled, inputBgra, plan.color0.width,
+                    plan.color0.height, outBgra);
+}
+
+bool VulkanDrawRenderer::SubmitDraw(const DrawPlan& plan, uint64_t vsAddr,
+                                     uint64_t psAddr, InputKind kind,
+                                     const void* pixels,
+                                     int width, int height, void* outBgra) {
+  if (!alive() || outBgra == nullptr) return false;
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_.plan = plan;
     job_.vsAddr = vsAddr;
     job_.psAddr = psAddr;
-    job_.i420 = i420;
+    job_.kind = kind;
+    job_.pixels = pixels;
     job_.width = width;
     job_.height = height;
     job_.outBgra = outBgra;
@@ -75,21 +99,27 @@ bool VulkanDrawRenderer::RenderPlan(const DrawPlan& plan, uint64_t vsAddr,
 
 bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
                                          uint64_t vsAddr, uint64_t psAddr,
-                                         const uint8_t* i420, int width,
+                                         InputKind kind, const void* pixels,
+                                         int width,
                                          int height, void* outBgra) {
   if (!EnsureObjects(width, height)) return false;
-  if (!BuildPipeline(vsAddr, psAddr)) return false;
+  const bool scalarPass = kind == InputKind::Scalar;
+  if (!BuildPipeline(vsAddr, psAddr, kind)) return false;
+  if (scalarPass && !UpdateScalarBuffer(plan)) return false;
   // The frame: I420 -> BGRA on the CPU, then the staging upload.
-  {
-    const uint8_t* y = i420;
-    const uint8_t* u = i420 + static_cast<size_t>(width) * height;
+  if (kind == InputKind::Movie) {
+    const auto* y = static_cast<const uint8_t*>(pixels);
+    const uint8_t* u = y + static_cast<size_t>(width) * height;
     const uint8_t* v =
         u + static_cast<size_t>(width) / 2 * (height / 2);
     auto* bgra = static_cast<uint8_t*>(stageMap_);
     fl::media::I420ToBgra(y, width, u, width / 2, v, width / 2, width,
                           height, bgra, width * 4);
   }
-  if (!EnsureVbuf(plan)) return false;
+  if (kind == InputKind::Sampled) {
+    std::memcpy(stageMap_, pixels, static_cast<size_t>(width) * height * 4);
+  }
+  if (!EnsureVbuf(plan, kind == InputKind::Movie)) return false;
   if (!UpdateDescriptors()) return false;
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{
@@ -97,23 +127,25 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) {
     return false;
   }
-  // The frame upload.
-  Barrier(rt_, cmd_, frameImage_, VK_IMAGE_LAYOUT_UNDEFINED,
-          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
-          VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-          VK_PIPELINE_STAGE_TRANSFER_BIT);
-  VkBufferImageCopy copy{};
-  copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  copy.imageExtent = {static_cast<uint32_t>(width),
-                      static_cast<uint32_t>(height), 1};
-  rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, frameImage_,
-                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                             &copy);
-  Barrier(rt_, cmd_, frameImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
-                                             VK_ACCESS_SHADER_READ_BIT,
-          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  if (!scalarPass) {
+    // The frame upload.
+    Barrier(rt_, cmd_, frameImage_, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {static_cast<uint32_t>(width),
+                        static_cast<uint32_t>(height), 1};
+    rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, frameImage_,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                               &copy);
+    Barrier(rt_, cmd_, frameImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
+                                               VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  }
   // The draw.
   VkClearValue clear{};
   clear.color = {{0.f, 0.f, 0.f, 1.f}};

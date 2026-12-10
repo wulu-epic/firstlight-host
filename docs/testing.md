@@ -139,3 +139,12 @@ check that `[g5-draw] RENDERED` is followed by changing, nonblack
 decoder and Vulkan draw path with the host splash disabled. The
 synthetic counter-walker test checks that a DMA_DATA packet preserves
 its source bytes and that the following EVENT_WRITE_EOP still runs.
+
+### G7 offscreen title draw probe
+
+Set `FL_G7_TITLE_PROBE=1` and run the clang-cl boot with the v1.04
+layered mount and `--no-splash`. The probe activates after decoder
+teardown and tries a bounded subset of scalar-buffer and sampled
+draws. A successful `[g7-title-probe]` or `[g7-title-chain]` reports
+an offscreen submission. Track display acceptance separately in the
+actual window.

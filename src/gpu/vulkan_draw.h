@@ -51,6 +51,9 @@ class VulkanDrawRenderer {
   bool RenderPlan(const DrawPlan& plan, uint64_t vsAddr, uint64_t psAddr,
                   const uint8_t* i420, int width, int height,
                   void* outBgra);
+  bool ProbeScalarDraw(const DrawPlan& plan, void* outBgra);
+  bool ProbeSampledDraw(const DrawPlan& plan, const void* inputBgra,
+                        void* outBgra);
 
   // The pipeline-compile canary: the live process runs the full
   // compile chain in a disposable child (this same binary with
@@ -70,9 +73,11 @@ class VulkanDrawRenderer {
 
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
   bool EnsureObjects(int width, int height);
-  bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr);
+  enum class InputKind { Movie, Scalar, Sampled };
+  bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind);
+  bool UpdateScalarBuffer(const DrawPlan& plan);
   bool UpdateDescriptors();
-  bool EnsureVbuf(const DrawPlan& plan);
+  bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, uint32_t usage, VkImage* img,
@@ -108,6 +113,11 @@ class VulkanDrawRenderer {
   VkDeviceMemory vbufMem_ = VK_NULL_HANDLE;
   VkBufferView vbufView_ = VK_NULL_HANDLE;
 
+  VkBuffer scalarBuf_ = VK_NULL_HANDLE;
+  VkDeviceMemory scalarMem_ = VK_NULL_HANDLE;
+  VkBufferView scalarView_ = VK_NULL_HANDLE;
+  void* scalarMap_ = nullptr;
+
   VkSampler sampler_ = VK_NULL_HANDLE;
   VkRenderPass pass_ = VK_NULL_HANDLE;
   VkFramebuffer fb_ = VK_NULL_HANDLE;
@@ -135,16 +145,20 @@ class VulkanDrawRenderer {
     DrawPlan plan;
     uint64_t vsAddr = 0;
     uint64_t psAddr = 0;
-    const uint8_t* i420 = nullptr;
+    InputKind kind = InputKind::Movie;
+    const void* pixels = nullptr;
     int width = 0;
     int height = 0;
     void* outBgra = nullptr;
     bool ok = false;
   };
   void WorkerLoop();
+  bool SubmitDraw(const DrawPlan& plan, uint64_t vsAddr, uint64_t psAddr,
+                  InputKind kind, const void* pixels, int width, int height,
+                  void* outBgra);
   bool RenderPlanOnGpu(const DrawPlan& plan, uint64_t vsAddr,
-                       uint64_t psAddr, const uint8_t* i420, int width,
-                       int height, void* outBgra);
+                       uint64_t psAddr, InputKind kind, const void* pixels,
+                       int width, int height, void* outBgra);
   std::thread worker_;
   std::mutex jobM_;
   std::condition_variable jobCv_;

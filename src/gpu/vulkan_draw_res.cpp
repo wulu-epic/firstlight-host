@@ -4,6 +4,11 @@
 // per-draw commands in vulkan_draw.cpp.
 #include "gpu/vulkan_draw.h"
 
+#include "gpu/gnm_image_descriptor.h"
+#include "hle/libgnm_queue.h"
+
+#include <cstring>
+
 #include "../base/log.h"
 
 #include <cstdio>
@@ -99,6 +104,52 @@ bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
     return false;
   }
   return true;
+}
+
+bool VulkanDrawRenderer::UpdateScalarBuffer(const DrawPlan& plan) {
+    constexpr uint64_t kCapacity = 65536;
+    const auto buffer = DecodeGnmBufferDescriptor(
+        std::span(plan.userDataPs).first<4>());
+    if (!buffer || buffer->ByteSize() == 0 || buffer->ByteSize() > kCapacity ||
+        buffer->ByteSize() % 4 != 0 ||
+        !fl::hle::ReadableRange(buffer->baseAddress, buffer->ByteSize())) {
+        return false;
+    }
+    if (scalarBuf_ == VK_NULL_HANDLE &&
+        !AllocBuffer(kCapacity, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                     &scalarBuf_, &scalarMem_, &scalarMap_)) {
+        if (scalarBuf_ != VK_NULL_HANDLE) {
+            rt_.vkDestroyBuffer(device_, scalarBuf_, nullptr);
+            scalarBuf_ = VK_NULL_HANDLE;
+        }
+        if (scalarMem_ != VK_NULL_HANDLE) {
+            rt_.vkFreeMemory(device_, scalarMem_, nullptr);
+            scalarMem_ = VK_NULL_HANDLE;
+        }
+        scalarMap_ = nullptr;
+        return false;
+    }
+    if (scalarView_ != VK_NULL_HANDLE) {
+        rt_.vkDestroyBufferView(device_, scalarView_, nullptr);
+        scalarView_ = VK_NULL_HANDLE;
+    }
+    VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    view.buffer = scalarBuf_;
+    view.format = VK_FORMAT_R32_UINT;
+    view.range = buffer->ByteSize();
+    if (rt_.vkCreateBufferView(device_, &view, nullptr, &scalarView_) != VK_SUCCESS) {
+        return false;
+    }
+    std::memcpy(scalarMap_, reinterpret_cast<const void*>(buffer->baseAddress),
+                static_cast<size_t>(buffer->ByteSize()));
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = dset_;
+    write.dstBinding = kScalarBufferBinding;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    write.pTexelBufferView = &scalarView_;
+    rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    return true;
 }
 
 }  // namespace fl::gpu

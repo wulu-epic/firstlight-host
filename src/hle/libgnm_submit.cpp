@@ -1,6 +1,8 @@
 #include "libgnm_submit.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 
 #include "../base/log.h"
 #include "../base/sysv.h"
@@ -89,11 +91,73 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
     }
 }
 
+// Bounded probe for the first title pass that only reads a V# at s0.
+void ProbeTitlePasses(fl::gpu::VulkanDrawRenderer& renderer,
+                      const fl::gpu::FrameExecutor& exec) {
+    static const bool enabled = std::getenv("FL_G7_TITLE_PROBE") != nullptr;
+    if (!enabled || VideodecEmitCount() == 0 || HasDecodedMovieSurfaces()) return;
+    static std::vector<uint64_t> attempted;
+    if (attempted.size() >= 8) return;
+    const auto& plans = exec.plans();
+    for (size_t index = 0; index < plans.size(); ++index) {
+        const auto& plan = plans[index];
+        if (plan.kind != fl::gpu::DrawKind::Auto || plan.vertexCount != 3 ||
+            plan.vsProgramAddress == 0 || plan.psProgramAddress == 0 ||
+            plan.color0.width == 0 || plan.color0.width > 1920 ||
+            plan.color0.height == 0 || plan.color0.height > 1080 ||
+            ((plan.color0.info >> 2) & 31u) != 10 ||
+            ((plan.color0.info >> 8) & 7u) != 0 ||
+            !fl::gpu::DecodeGnmBufferDescriptor(std::span(plan.userDataPs).first<4>())) {
+            continue;
+        }
+        if (std::find(attempted.begin(), attempted.end(), plan.psProgramAddress) !=
+            attempted.end()) continue;
+        attempted.push_back(plan.psProgramAddress);
+        const size_t pixels = static_cast<size_t>(plan.color0.width) *
+                              plan.color0.height;
+        std::vector<uint32_t> output(pixels);
+        const bool ok = renderer.PipelineCanaryOk() &&
+                        renderer.ProbeScalarDraw(plan, output.data());
+        unsigned nonblack = 0;
+        if (ok) {
+            for (uint32_t pixel : output) nonblack += (pixel & 0xffffffu) != 0;
+        }
+        FL_LOG("[g7-title-probe] mrt=%x dim=%ux%u vs=%llx ps=%llx ok=%d nonblack=%u",
+               plan.mrtBasePage, plan.color0.width, plan.color0.height,
+               static_cast<unsigned long long>(plan.vsProgramAddress),
+               static_cast<unsigned long long>(plan.psProgramAddress),
+               ok ? 1 : 0, nonblack);
+        if (ok && index + 1 < plans.size()) {
+            const auto& next = plans[index + 1];
+            const auto image = fl::gpu::DecodeGnmImageDescriptor(
+                std::span(next.userDataPs).first<8>());
+            if (image && image->baseAddress == (uint64_t{plan.mrtBasePage} << 8) &&
+                image->width == plan.color0.width && image->height == plan.color0.height &&
+                next.color0.width == plan.color0.width && next.color0.height == plan.color0.height &&
+                next.kind == fl::gpu::DrawKind::Auto && next.vertexCount == 3 &&
+                image->dataFormat == 10 && image->numberFormat == 0 &&
+                ((next.color0.info >> 2) & 31u) == 10 &&
+                ((next.color0.info >> 8) & 7u) == 0) {
+                std::vector<uint32_t> chained(pixels);
+                const bool sampled = renderer.ProbeSampledDraw(
+                    next, output.data(), chained.data());
+                FL_LOG("[g7-title-chain] src=%x dst=%x ps=%llx ok=%d",
+                       plan.mrtBasePage, next.mrtBasePage,
+                       static_cast<unsigned long long>(next.psProgramAddress),
+                       sampled ? 1 : 0);
+                if (!sampled) DumpShaderProgram("PS", next.psProgramAddress, 0, 0);
+            }
+        }
+        break;
+    }
+}
+
 // G5: executes the plans the frame executor gathered - the movie
 // pair renders into the flip buffer the present path uploads.
 void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
     auto* renderer = DrawRenderer();
     if (renderer == nullptr) return;
+    ProbeTitlePasses(*renderer, exec);
     VsStageRegs vs{};
     PsStageRegs ps{};
     const bool hasVs = RegStateCurrentVs(&vs);

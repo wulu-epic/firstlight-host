@@ -2918,6 +2918,16 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-10 - G7 offscreen draw chain.** With FL_G7_TITLE_PROBE=1
+and the host splash disabled, the live renderer binds the guest V#
+as R32_UINT and submits the captured 1920x1080 producer at ebd700.
+It passes that readback to the following guest texture pass at
+ecd600. Both submissions succeeded (g7_title_chain_live.log
+L18035-L18039). The producer readback was black. The probe leaves
+presentation to the existing flip path. Title composition and the
+interactive menu acceptance remain open.
+
+
 **2026-12-10 - G7 title shader and target state.** Title PS
 16da9f400 reads four dwords from the V# in s0..s3 at byte offset
 128. The recorded V# spans 144 bytes. The translator now emits

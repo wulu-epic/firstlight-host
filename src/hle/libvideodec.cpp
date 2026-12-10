@@ -108,6 +108,11 @@ void SetVideodecDecoderFactory(VideodecDecoderFactory factory) {
 // other modules can gate post-decode diagnostics on it).
 uint32_t VideodecEmitCount() { return g_decodeEmits.load(); }
 
+bool HasDecodedMovieSurfaces() {
+    std::lock_guard lock(g_surfacesMutex);
+    return !g_surfaces.empty();
+}
+
 bool IsDecodedMovieSurface(uint64_t address, int width, int height) {
     std::lock_guard lock(g_surfacesMutex);
     const auto it = g_surfaces.find(address);

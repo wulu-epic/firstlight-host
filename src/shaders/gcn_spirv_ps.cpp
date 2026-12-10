@@ -226,7 +226,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     }
     uint32_t images[kResourceGroupCount] = {};
     uint32_t samplers[kResourceGroupCount] = {};
-    const bool useSlots = !iface.images.empty() || !iface.samplers.empty();
+    const bool useSlots = !iface.images.empty() || !iface.samplers.empty() ||
+                          !iface.scalarBuffers.empty();
     if (useSlots) {
         if (!DeclarePsResources(c, insts, count, iface, images, samplers)) {
             return false;

@@ -244,6 +244,14 @@ void VulkanDrawRenderer::Shutdown() {
     rt_.vkDestroyImageView(device_, colorView_, nullptr);
   if (pass_ != VK_NULL_HANDLE)
     rt_.vkDestroyRenderPass(device_, pass_, nullptr);
+  if (scalarView_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBufferView(device_, scalarView_, nullptr);
+  if (scalarBuf_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBuffer(device_, scalarBuf_, nullptr);
+  if (scalarMem_ != VK_NULL_HANDLE) {
+    if (scalarMap_ != nullptr) rt_.vkUnmapMemory(device_, scalarMem_);
+    rt_.vkFreeMemory(device_, scalarMem_, nullptr);
+  }
   if (vbufView_ != VK_NULL_HANDLE)
     rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
   if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);

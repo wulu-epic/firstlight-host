@@ -28,8 +28,9 @@ constexpr uint32_t kSynthStrip[16] = {
 };
 }  // namespace
 
-bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
-  const uint64_t key = (vsAddr << 24) ^ psAddr;
+bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
+                                       InputKind kind) {
+  const uint64_t key = (vsAddr << 24) ^ psAddr ^ static_cast<uint64_t>(kind);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) {
@@ -57,7 +58,19 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
       fl::hle::TranslateProgram(vsAddr, false, &vsWords, &vsIface);
   FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
          vsWords.size());
-  const bool psOk = fl::hle::TranslateProgram(psAddr, true, &psWords);
+  const fl::shaders::PsResourceBinding scalarBinding{0, kScalarBufferBinding};
+  fl::shaders::GcnSpirvIntr psIface{};
+  constexpr fl::shaders::PsResourceBinding image{0, 0};
+  constexpr fl::shaders::PsResourceBinding sampler{8, 1};
+  if (kind == InputKind::Scalar) {
+    psIface.scalarBuffers = std::span(&scalarBinding, 1);
+  } else if (kind == InputKind::Sampled) {
+    psIface.images = std::span(&image, 1);
+    psIface.samplers = std::span(&sampler, 1);
+  }
+  const bool psOk = fl::hle::TranslateProgram(
+      psAddr, true, &psWords, nullptr,
+      kind == InputKind::Movie ? nullptr : &psIface);
   FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,
          psWords.size());
   if (!vsOk || !psOk) {
@@ -145,7 +158,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr) {
   return true;
 }
 
-bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan) {
+bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
   // The V# descriptor rides the VS user-data slots (E127: SH rel
   // 0x4C..0x4F = ud_VS_0..3). The gfx8 buffer-descriptor law (the
   // real stream's measured V# {c8e9a190, 00100000, 9, 20077fac}):
@@ -158,10 +171,12 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan) {
   const uint8_t* src = nullptr;
   size_t bytes = sizeof(kSynthStrip);
   if (buffer && buffer->baseAddress >= 0x1000000ull && buffer->stride >= 16 &&
-      buffer->records >= 4 && buffer->ByteSize() <= 65536ull &&
+      buffer->records >= (allowSynthetic ? 4u : plan.vertexCount) && buffer->ByteSize() <= 65536ull &&
       fl::hle::ReadableRange(buffer->baseAddress, buffer->ByteSize())) {
     src = reinterpret_cast<const uint8_t*>(buffer->baseAddress);
     bytes = static_cast<size_t>(buffer->ByteSize());
+  } else if (!allowSynthetic) {
+    return false;
   } else if (!synthStripLogged_) {
     synthStripLogged_ = true;
     FL_LOG("[g5-draw] KNOWN-DIFF v# unparseable (ud0=%x ud1=%x ud2=%x) - "
