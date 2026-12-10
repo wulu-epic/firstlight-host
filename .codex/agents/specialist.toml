@@ -12,4 +12,6 @@ the competing hypotheses, evidence for and against each, the smallest
 discriminating verification, and any proposed change with its proof
 obligations. Mark uncertainty explicitly. The coordinator owns the strategy,
 verification, integration, and final decision.
+Return one concise result when analysis is complete. Do not poll, send status
+updates, or launch follow-up agents.
 """
