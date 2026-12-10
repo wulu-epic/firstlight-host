@@ -9,6 +9,7 @@
 #include "shaders/gcn_spirv.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "shaders/gcn_spirv_ctx.h"
 
@@ -58,9 +59,20 @@ bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
         const uint32_t base = inst.src[0].code;
         const auto binding = std::ranges::find(
             iface.scalarBuffers, base, &PsResourceBinding::sgpr);
-        if (inst.opcode < 8 || inst.opcode > 12 || !inst.smrdImm ||
+        // Both load families read our bound descriptor/constant
+        // buffer: the s_load family (ops 0-7, the chain PS's T#/V#
+        // fetches) and the s_buffer_load family (ops 8-12). In our
+        // model both fetch dword[imm+i] of the bound memory.
+        if (inst.opcode > 12 || !inst.smrdImm ||
             base > 100 || inst.dst[0].code + inst.smrdCount > 104 ||
             binding == iface.scalarBuffers.end()) {
+            // (revert with investigation 11)
+            std::fprintf(stderr,
+                         "[g7-psdbg] scalar-decl fail op=%u base=%u "
+                         "imm=%d dst=%u n=%u found=%d\n",
+                         inst.opcode, base, inst.smrdImm ? 1 : 0,
+                         inst.dst[0].code, inst.smrdCount,
+                         binding != iface.scalarBuffers.end() ? 1 : 0);
             return false;
         }
         if (buffers[base] == 0) {
@@ -230,6 +242,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                           !iface.scalarBuffers.empty();
     if (useSlots) {
         if (!DeclarePsResources(c, insts, count, iface, images, samplers)) {
+            // (revert with investigation 11)
+            std::fprintf(stderr, "[g7-psdbg] DeclarePsResources fail\n");
             return false;
         }
     } else {
@@ -254,6 +268,13 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
         if (!EmitPsOne(c, inst, inputVars, usedAttrs,
                        images[image], samplers[sampler], outVar)) {
+            // (revert with investigation 11)
+            std::fprintf(stderr,
+                         "[g7-psdbg] EmitPsOne fail i=%u enc=%u op=%u "
+                         "dst=%x img=%u smp=%u\n",
+                         i, static_cast<unsigned>(inst.encoding),
+                         inst.opcode, inst.dst[0].code, images[image],
+                         samplers[sampler]);
             return false;
         }
     }

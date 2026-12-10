@@ -422,3 +422,66 @@ TEST(translate_ps_loads_immediate_scalar_buffer_words) {
     CHECK_EQ(fetches, 4u);
     CHECK(!fl::shaders::TranslatePsToSpirv(isa, n, {}, &module));
 }
+
+TEST(translate_ps_chain_iface_two_inline_images_and_scalar) {
+    // The chain PS shape (16da94400): two image_samples with inline
+    // T# descriptors at s0 and s4, a sampler at s2, and SMRD loads
+    // based on s12. The iface sgpr fields are the byte offsets
+    // (DeclarePsResources finds sgpr == code*4); scalarBuffers use
+    // the raw sgpr code.
+    const uint32_t code[] = {
+        0xf0800100u, 0x00400000u,  // image_sample srsrc=0 ssamp=2
+        0xf0800100u, 0x00440000u,  // image_sample srsrc=4 ssamp=2
+        0xc2880d00u,               // s_buffer_load_dwordx4 s[16:19], s[12:15]
+        0xc2800d00u,               // s_buffer_load_dwordx4 s[0:3], s[12:15]
+    };
+    fl::shaders::GcnInst isa[6];
+    const uint32_t n = DecodeAll(code, 6, isa);
+    CHECK_EQ(n, 4u);
+    using fl::shaders::PsResourceBinding;
+    const PsResourceBinding images[] = {{0, 0}, {16, 4}};
+    const PsResourceBinding samplers[] = {{8, 1}};  // ssamp code 2
+    const PsResourceBinding scalars[] = {{12, 3}};
+    fl::shaders::GcnSpirvIntr iface{};
+    iface.images = images;
+    iface.samplers = samplers;
+    iface.scalarBuffers = scalars;
+    std::vector<uint32_t> module;
+    fl::shaders::ShaderCache cache;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &module, &cache,
+                                       nullptr, &iface));
+    const auto bindings = BindingLiterals(module);
+    CHECK(Contains(bindings, 0u));
+    CHECK(Contains(bindings, 4u));
+    CHECK(Contains(bindings, 3u));
+    // The single-image movie iface must reject the same stream (the
+    // second sample's T# and the s12 SMRD base are undeclared there).
+    fl::shaders::GcnSpirvIntr movie{};
+    const PsResourceBinding oneImage[] = {{0, 0}};
+    const PsResourceBinding oneSampler[] = {{8, 1}};
+    movie.images = oneImage;
+    movie.samplers = oneSampler;
+    std::vector<uint32_t> rejected;
+    CHECK(!fl::shaders::TranslateCached(isa, n, true, &rejected, &cache,
+                                        nullptr, &movie));
+}
+
+// (revert with investigation 11) raw-word decode probe for the chain
+// PS VOP2 semantics.
+TEST(decode_probe_chain_vop2_words) {
+    using fl::shaders::DecodeInstruction;
+    using fl::shaders::GcnInst;
+    const uint32_t w[] = {0x060406ffu, 0x3F079A10u, 0x40060501u,
+                          0xBF504000u, 0x100408ffu, 0x3F950150u};
+    GcnInst s[6];
+    for (int i = 0; i < 6; ++i) s[i] = DecodeInstruction(w + i, 6 - i);
+    for (int i = 0; i < 6; ++i) {
+        std::printf("[dec-probe] [%d] enc=%u op=%u len=%u "
+                    "src0=%x/%u src1=%x/%u lit=%u\n",
+                    i, unsigned(s[i].encoding), s[i].opcode,
+                    s[i].lengthDwords, s[i].src[0].code,
+                    unsigned(s[i].src[0].field), s[i].src[1].code,
+                    unsigned(s[i].src[1].field),
+                    s[i].hasLiteral ? s[i].literalDword : 0u);
+    }
+}

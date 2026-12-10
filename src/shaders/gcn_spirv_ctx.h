@@ -29,6 +29,7 @@ constexpr uint16_t kOpCompositeExtract = 81;
 constexpr uint16_t kOpBitcast = 124;
 constexpr uint16_t kOpFNegate = 127;
 constexpr uint16_t kOpFMul = 133;
+constexpr uint16_t kOpFAdd = 129;  // OpFAdd (grammar-pinned)
 constexpr uint16_t kOpIAdd = 128;
 constexpr uint16_t kOpSampledImage = 86;
 constexpr uint16_t kOpImageSampleImplicitLod = 87;

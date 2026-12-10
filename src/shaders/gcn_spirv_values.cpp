@@ -208,6 +208,16 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             VStore(inst.dst[0].code, selId);
             return true;
         }
+        case 3: {  // 0x06-prefixed op with a literal source: the
+            // g11_chain_runX stream proves dst = src0 + src1 (the
+            // BT.601 offset terms 0.5297/-0.8707/-1.0817 land here).
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code,
+                   w.EmitOp(tF32, kOpFAdd, (uint32_t[2]){a, b}, 2));
+            return true;
+        }
         case 8: {  // v_mul_f32
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
@@ -237,6 +247,25 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             std::memcpy(&kf, &bits, 4);
             const uint32_t k = w.ConstF32(tF32, kf);
             VStore(inst.dst[0].code, ExtInst3(tF32, kGlslFma, a, b, k));
+            return true;
+        }
+        case 32: {  // 0x20-prefixed op with a literal: the g11_chain
+                    // runX stream proves dst = src0*K + src1 (the
+                    // BT.601 limited-range matrix coefficients -0.8156
+                    // /-0.3906/1.5953/2.0178 are the literals).
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            if (inst.hasLiteral) {
+                const uint32_t k = SrcF32(inst, 2, &ok);
+                if (!ok) return false;
+                VStore(inst.dst[0].code,
+                       ExtInst3(tF32, kGlslFma, a, k, b));
+                return true;
+            }
+            const uint32_t acc = VLoad(inst.dst[0].code);
+            VStore(inst.dst[0].code,
+                   ExtInst3(tF32, kGlslFma, a, b, acc));
             return true;
         }
         case 47: {  // v_cvt_pkrtz_f16_f32: pack(src0, src1)
