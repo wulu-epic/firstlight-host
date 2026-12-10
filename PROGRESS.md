@@ -2885,6 +2885,22 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+- **2026-12-09 (session 43 cont. 2, Gate C SOLVED + the black-frame
+  arc opened):** Gate C root-caused to SSE4a: the guest's audio
+  kernel executes EXTRQ/INSERTQ (66 0F 79 - AMD-only, undefined on
+  the Intel host) and Windows reports the #UD as 0xC000001D; the
+  "garbage rax" and tp-heal chain readings were bystanders. Fixed
+  with a crash-filter emulator (tools/flboot/sse4a.{h,cpp}, commit
+  3eafcc8, +11 tests = 529 clang / MSVC suite OK; two real bugs the
+  tests caught: len==0 means 64, INSERTQ reg len/idx live in the
+  upper quadword). Verified: zero crashes 6/6 runs, 25k-35k title
+  draws, 30fps presents, 6 EXTRQ sites emulated. The screen is still
+  black - root-caused by code inspection: ExecuteDrawPlans renders
+  ONLY IsDecodedMovieSurface plans, all engine title draws are
+  skipped (Gate-0 telemetry: the flip buffer fills with opaque black
+  00 00 00 ff). The title-screen arc (T# parser -> per-slot bindings
+  -> generalized ExecuteDrawPlans) is planned in the standing block;
+  milestone 1 is the next session's first action.
 - **2026-12-09 (session 43 cont., G7-54 Gates A+B SOLVED):** Gate A
   root cause: our EventFlag::Wait returned EINVAL on result==nullptr
   while Orbis allows it (AkEvent waits (ef,1,0x12,NULL,NULL), Tier B
