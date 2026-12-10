@@ -631,6 +631,8 @@ targets; the engine's own presents tick at 30fps ("present frame
 | AMD Southern Islands ISA sections 10.2.1 and 11.9; atlas PS | SUPPORTED | The atlas saves EXEC, expands it to WQM for interpolation and sampling, restores it before its valid-mask export. Vulkan helper invocations may provide equivalent covered-fragment behavior for this straight-line sequence. | A partial-coverage GPU test with distinguishable mip levels is still required; PackHalf2x16 rounding is a separate precision question |
 | Next discriminating experiment | PLANNED | Dump the translated atlas VS and PS modules on first matching draw and run spirv-val for Vulkan 1.0. | A validator error names structural defects; success does not prove guest semantics or pixels |
 | logs/g7_atlas_spv_live.log; spirv-val --target-env vulkan1.0 | FACT | The captured atlas VS and PS modules both passed spirv-val with exit status zero. | Structural validation passed; scalar/EXEC semantics, pipeline acceptance and rendered pixels remain unverified |
+| Next discriminating experiment | PLANNED | Feed both captured SPIR-V modules into the isolated Vulkan pipeline canary. | Driver acceptance is necessary but does not prove correct pixels or BC resources |
+| logs/g7_atlas_canary.log | FACT | The isolated driver canary accepted the captured atlas VS/PS pair and returned Vulkan success (exit 0). These modules were dumped before the negative-inline-constant fix. | Driver pipeline creation passes; corrected module and pixels still require independent verification |
 | logs/g7_atlas_topology_live.log descriptors; AMD GCN3 ISA table 8.17 | FACT | Two captured atlas image descriptors decode to 1x1 format 35 (BC1) and 128x32 format 37 (BC3), both tile mode 13 and numeric format 0. | Correct BC upload and the captured tile layout are required; ordinary BGRA upload is not evidence of texture correctness |
 | OpenGNM GnmTileMode reference | FACT | Tile mode 13 is named thin 1D thin. See https://ps4-opengnm.github.io/opengnm/reference/types/ | Confirm the byte layout independently before implementing untile |
 | vulkan_draw_init.cpp and vulkan_loader.h | FACT | The draw device currently creates VkDevice without explicitly enabling textureCompressionBC, and the loader does not expose physical-device feature or format-property queries. | A native BC upload path must query/enable supported features or choose a verified CPU decode fallback |
@@ -3072,6 +3074,19 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - docs audit (G7 chain-video session close).** Verified
+suite claims against a fresh build (557 clang tests pass, HEAD
+bad7079). Fixed doc drift: README.md and roadmap.md still said the
+title frame is opaque black (the chain video now renders the boot
+logo fade); both now record the resolution and the composition gate
+(remaining chain programs, BC1/BC3 atlas path, pipeline identity).
+architecture.md's gpu row gained the chain renderer + full-key
+pipeline identity. decisions.md needs no new ADR (topology identity
+and inline constants are implementation-level; the BC path gets its
+ADR when implemented). STATE.md/PROGRESS.md at bad7079 were synced by
+the atlas session; this commit carries them forward unchanged in
+substance.
 
 **2026-12-10 - G7 atlas shader and texture groundwork.** The atlas
 shader pair translated and passed Vulkan 1.0 spirv-val. Its sampled

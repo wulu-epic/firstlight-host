@@ -136,10 +136,20 @@ translator never registered vcc, emitting OpLoad with pointer id 0
 that the NVIDIA compiler NULL-derefs (26525be); Gate C: the guest's
 own SSE4a EXTRQ/INSERTQ are undefined on the Intel host CPU, now
 emulated in the crash filter (3eafcc8). The title render loop runs
-with zero crashes (25k-35k draws, 30fps presents). The current gate
-is the BLACK TITLE FRAME: ExecuteDrawPlans renders only the movie
-surface; the fix arc (T# descriptor parser -> per-slot bindings ->
-generalized ExecuteDrawPlans) is planned in PROGRESS.md.
+with zero crashes (25k-35k draws, 30fps presents). Resolution
+(session 44): the BLACK TITLE FRAME gate fell - the title composite
+is a fullscreen pass chain, and the video-present PS (16da94400)
+now renders the game's boot logo video through the engine's own
+YUV->RGB shader via the chain renderer (d24c702/532e08e; the VOP2
+literal-op law and the 8-dword inline T# law are recorded in
+PROGRESS.md "CHAIN VIDEO LIVE"; user-visible as the fading star).
+The remaining gate is title COMPOSITION: the other chain programs
+(16da9f100 = a buffer-descriptor pass; the composite passes that
+sample prior targets), the UI atlas (16x16 quads whose textures are
+BC1/BC3 thin-1D compressed - a compression/untile path is needed;
+atlas shaders already pass spirv-val and the driver canary), and
+general pipeline identity/topology (ffd9d1e landed the captured
+topology + full-key identity).
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

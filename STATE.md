@@ -20,8 +20,8 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: G7 atlas shader and textures)
-- **HEAD:** `ffd9d1e` (main) - **Tests:** 557 clang / 556 MSVC, CTest green
+- **Last synced:** 2026-12-10 (session: docs audit; code state bad7079)
+- **HEAD:** `bad7079` (main) - **Tests:** 557 clang / 556 MSVC, CTest green
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
 - Codex delegation profile: `.codex/README.md` (project trust required).
@@ -53,7 +53,7 @@ in the order they block:
    are skipped via the movie-pair guard. Each program needs its own
    user-data iface (the per-program doctrine).
 2. UI atlas draws use BC1/BC3 thin 1D textures. The observed shader
-   pair translates and validates; EXEC semantics and untile remain open.
+   pair validates and builds in the canary; untile and pixel checks remain.
 3. The movie special case (vs 16da9d200 / ps 16da92000) should become
    a special case of the chain, not a separate path.
 4. Probe cleanup when the arc closes: FL_G7_CLEAR/2, FL_G7_TESTPAT,
