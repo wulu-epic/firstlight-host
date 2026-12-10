@@ -51,16 +51,20 @@ unobserved; a future consumer of a scratch page fails closed loudly
 acceptance line is therefore NOT claimable yet; what IS claimable is
 the composition + zero-crash gates above.
 
-## Active investigation: the post-video park (candidate 12)
+## Active investigation: INVESTIGATION 12 (the post-video park)
 
-The game reaches the end of its title background video and parks. First
-actions: (1) timestamp a short run (pipe through a wall-clock stamper)
-to pin WHEN submits stop relative to the last flip; (2) sample the
-parked threads' guest RIPs (the cond heartbeat pair tid 12760/32180 is
-the only visible loop) and match them in Ghidra; (3) split "waiting on
-a host stub" (a syscall we never answer) from "waiting on guest work"
-(a load/event that never fired). After it, the gate is G5-P6 frame
-rate (PROGRESS.md "Next Actions" -> the G5-P6 standing rows).
+Every clean run parks at flip ~384 (the title video's end): guest main
+spins in a loader poll loop (raw 0x61bbd2) and no more submits arrive.
+The cutoff chain: world_title.xpps + heroine.xpps loads COMPLETE -> one
+cb walks with a 15-packet unknown-family burst -> DingDong -> silence.
+**The g12-cbdump entry dump of the desyncing cb hand-decodes clean
+while the live walk desynced - the game rewrote the ring mid-walk**
+(H1a; commit 06938bd). Next: (1) confirm with a double dump (cb entry
+vs first-unknown, diff the bytes); (2) the fix shape is honoring the
+ring's producer/consumer fencing in the instant-GPU walk instead of
+eager execution (ADR-019 semantics; may also explain part of the
+G5-P6 crawl). Evidence: logs/g12_cbdump4.log, PROGRESS.md
+"INVESTIGATION 12".
 
 ## Verified laws that outlive investigation 11
 
