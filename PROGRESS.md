@@ -604,6 +604,8 @@ targets; the engine's own presents tick at 30fps ("present frame
 | H2: PS 16da9f100 obtains a sampled texture indirectly | other chain PS uses a loaded texture descriptor | captured short stream appears to have no image sample | decode every instruction through endpgm | MIMG sample instruction or descriptor-based indirect path | same inspection |
 | H3: correct shader execution alone completes the frame | fullscreen passes precede UI phase | run2/3 also report thousands of UI quads and other skipped programs | compare full frame plan and presentation after restoring this pass | remaining passes affect the final image | later live run |
 | H4: 16x16 atlas draws use a small reusable shader family | log records many count=4 atlas targets with similar descriptors | shader IDs and full descriptors were not logged per draw | capture bounded per-draw shader IDs and user data during the same live run | shared IDs and decodable resources support reuse | one controlled run |
+| H5: the atlas PS needs only the existing sample/packed-export subset | captured first 16 shader words include a sample and packed operations | the first capture ends before endpgm, so later instructions are unknown | capture the complete shader through endpgm and translate its actual resource operands | all instructions and bindings have supported translations | one targeted capture |
+| H6: the observed thin 1D BC textures follow conventional AddrLib 8x8 Morton block addressing | mode 13 and BC formats match the GFX8 path; public AddrLib documents this arrangement | guest payload and allocation boundaries not yet compared against a reference | compare every synthetic block address against AddrLib, then compare real guest texture output | matching element offsets and convincing reference pixels | independent oracle and controlled capture |
 
 | Evidence | Classification | Observation | Status |
 |---|---|---|---|
@@ -618,6 +620,22 @@ targets; the engine's own presents tick at 30fps ("present frame
 | EnsureObjects / EnsureRenderPass / EnsureChainTarget | FACT | Chain framebuffers use the shared render pass; EnsureRenderPass destroys it when changing formats without first destroying chain framebuffers. | Preserve render-pass/framebuffer lifetime before mixing target formats |
 | vulkan_draw_pipe.cpp and vulkan_draw_res.cpp | FACT | The color blend attachment is zero-initialized (blend disabled), and the render pass uses CLEAR loadOp on every draw. | Recorded blend state and target preservation need implementation before general composition |
 | logs/g7_atlas_topology_live.log | FACT | Four captured 16x16 count=4 draws share VS 16da9e300 and PS 16da98f00, primitive 6, blend 0; their MRTs and image descriptors vary. The preceding scalar and sampled probes both returned ok=1; run reached flip 416. | H4 supported for these four samples; atlas shader behavior and output remain unverified |
+| logs/g7_atlas_code_live.log | FACT | Captured PS 16da98f00 through bf810000 at d18, with OrbShdr marker at d26. Its first image sample uses image slot 0 and sampler slot 2, matching the generic sampled interface. | Translate the complete captured stream and check every instruction and output |
+| Next discriminating experiment | PLANNED | Run the existing translator on the captured atlas VS and PS with the generic sampled interface, without submitting to Vulkan. | Translation failure should identify the first unsupported instruction or resource mapping |
+| logs/g7_atlas_translate_live.log | FACT | The captured atlas pair translated with VS binding 2 and PS image 0/sampler 1: VS ok=1 (517 words), PS ok=1 (583 words). No GPU submission was made by this probe. | H5 supported for translation acceptance only; SPIR-V validation, pipeline creation, resources and pixels still require checks |
+| gcn_spirv_ps.cpp EmitPsOne | FACT | SOP1/SOPP/SOPK/SOP2 instructions return success after EmitScalarOp, which does not establish complete scalar execution semantics. | Decode the captured atlas scalar and EXEC operations before treating successful translation as correct rendering |
+| logs/g7_atlas_ps.spvasm | FACT | The translated fragment module contains an implicit-LOD image sample and no OpKill, OpDemote, OpBranch, or OpSelectionMerge. | Compare guest EXEC/WQM masking with Vulkan helper-invocation behavior before assuming equivalence |
+| atlas PS d8 and gcn_spirv_values.cpp | FACT | The atlas AND uses inline code 194 for -2; the pre-fix unsigned lowering produces -15. A synthetic regression failed in logs/g7_inline_red.log. | Correct unsigned lowering and validate emitted SPIR-V and behavior |
+| gcn_spirv_values.cpp SrcF32; logs/g7_float_red.log | FACT | The unsigned subtraction emitted the wrong float constants; a synthetic emitted-operand regression for -1, -2 and -16 failed before the signed fix. | Confirm the fixed regressions in both compiler suites |
+| clang and MSVC suites after inline-constant and BC layout fixes | FACT | Synthetic operand-use regressions for -1, -2 and -16 now pass for integer and float paths. BC1/BC3 logical block sizing and overflow tests pass. Clang 557 and MSVC 556 unit tests plus five CTest entries on each toolchain passed. | Live atlas pixels, tiling and pipeline behavior remain open |
+| AMD Southern Islands ISA sections 10.2.1 and 11.9; atlas PS | SUPPORTED | The atlas saves EXEC, expands it to WQM for interpolation and sampling, restores it before its valid-mask export. Vulkan helper invocations may provide equivalent covered-fragment behavior for this straight-line sequence. | A partial-coverage GPU test with distinguishable mip levels is still required; PackHalf2x16 rounding is a separate precision question |
+| Next discriminating experiment | PLANNED | Dump the translated atlas VS and PS modules on first matching draw and run spirv-val for Vulkan 1.0. | A validator error names structural defects; success does not prove guest semantics or pixels |
+| logs/g7_atlas_spv_live.log; spirv-val --target-env vulkan1.0 | FACT | The captured atlas VS and PS modules both passed spirv-val with exit status zero. | Structural validation passed; scalar/EXEC semantics, pipeline acceptance and rendered pixels remain unverified |
+| logs/g7_atlas_topology_live.log descriptors; AMD GCN3 ISA table 8.17 | FACT | Two captured atlas image descriptors decode to 1x1 format 35 (BC1) and 128x32 format 37 (BC3), both tile mode 13 and numeric format 0. | Correct BC upload and the captured tile layout are required; ordinary BGRA upload is not evidence of texture correctness |
+| OpenGNM GnmTileMode reference | FACT | Tile mode 13 is named thin 1D thin. See https://ps4-opengnm.github.io/opengnm/reference/types/ | Confirm the byte layout independently before implementing untile |
+| vulkan_draw_init.cpp and vulkan_loader.h | FACT | The draw device currently creates VkDevice without explicitly enabling textureCompressionBC, and the loader does not expose physical-device feature or format-property queries. | A native BC upload path must query/enable supported features or choose a verified CPU decode fallback |
+| Mesa AddrLib r800 egbaddrlib.cpp and addrlib1.cpp | SUPPORTED | Public GFX6-8 1D thin layout uses 8x8 element microtiles and Morton bit ordering; BC elements are 4x4 texel blocks and pitch units need conversion. | This is a reference hypothesis, not yet verified against the guest's texture bytes or mip placement |
+| logs/g7_atlas_code_live.log; gcn_names.cpp and gcn_spirv_values.cpp | FACT | The atlas PS contains S_MOV_B64 and S_WQM_B64 around the sample. The translator currently accepts those SOP instructions without emitting their behavior. | Vulkan helper-lane equivalence and the saved execution mask have not been demonstrated |
 | DrawPipelineKey arithmetic | FACT | XOR key collides for VS 16da9dc00/list and VS 66da9dc00/strip with identical PS and kind. | Replace hash-as-identity with full key equality before accepting topology change |
 | logs/g7_key_red.log; clang and MSVC suites | FACT | The collision regression failed before full identity comparison and passes after it. Title topology 4 maps to triangle list, 6 to triangle strip; unsupported title modes fail closed. Clang 550 and MSVC 549 unit tests and five CTest entries per toolchain passed. | Topology implementation verified synthetically; full G7 presentation remains open |
 
@@ -3054,6 +3072,16 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-10 - G7 atlas shader and texture groundwork.** The atlas
+shader pair translated and passed Vulkan 1.0 spirv-val. Its sampled
+image descriptors use BC1/BC3 and thin 1D tiling; no guest texture
+upload or detile path exists yet. Fixed negative inline integer
+lowering in both integer and float paths with failing-before-fix
+synthetic regressions. Added BC1/BC3 UNORM logical block-size helpers
+with synthetic overflow and small-dimension tests. Clang 557 and MSVC
+556 unit tests and all five CTest entries passed. WQM equivalence,
+guest tile layout, texture pixels and the full G7 gate remain open.
 
 **2026-12-10 - G7 topology and atlas investigation.** A live scalar
 probe recorded black with alpha one, and four 16x16 atlas draws shared

@@ -20,8 +20,8 @@ Claims plus pointers, never evidence rows (rows live in PROGRESS.md).
 Never cite line numbers (they drift); grep anchors, commits, and log
 names only.
 
-- **Last synced:** 2026-12-10 (session: G7 topology and atlas evidence)
-- **HEAD:** `8bc4e3d` (main) - **Tests:** 550 clang / 549 MSVC, CTest green
+- **Last synced:** 2026-12-10 (session: G7 atlas shader and textures)
+- **HEAD:** `ffd9d1e` (main) - **Tests:** 557 clang / 556 MSVC, CTest green
 - **Build:** `cmake --build build-clang --target fl_tests flboot -j`
   (vcvars reconfigure via `/tmp/vc_reconf.cmd` if ninja rules error)
 - Codex delegation profile: `.codex/README.md` (project trust required).
@@ -52,8 +52,8 @@ in the order they block:
    readability gate; the composite passes that sample prior targets
    are skipped via the movie-pair guard. Each program needs its own
    user-data iface (the per-program doctrine).
-2. The UI atlas quads (2419 count=4 at 16x16) render after the chain
-   composites.
+2. UI atlas draws use BC1/BC3 thin 1D textures. The observed shader
+   pair translates and validates; EXEC semantics and untile remain open.
 3. The movie special case (vs 16da9d200 / ps 16da92000) should become
    a special case of the chain, not a separate path.
 4. Probe cleanup when the arc closes: FL_G7_CLEAR/2, FL_G7_TESTPAT,

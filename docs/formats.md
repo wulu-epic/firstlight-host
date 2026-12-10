@@ -548,9 +548,27 @@ The movie draw supplies an inline descriptor at PS user-data slot 0.
 Its base and extent must match a surface registered by the video
 decoder before the movie pipeline reads it.
 
+#### Observed BC image formats
+
+The G7 atlas descriptors recorded in PROGRESS.md identify data format 35
+as BC1 at 1x1 and data format 37 as BC3 at 128x32; both use number
+format 0 (UNORM) and tile mode 13. These format names agree with AMD's
+GCN3 ISA Table 8.17. The helper supports only those observed data and
+number format pairs: BC1 uses 8 bytes per 4x4 block and BC3 uses 16.
+
+The linear-layout helper rounds each logical dimension up to a block count
+and multiplies by depth and bytes per block with overflow checks.
+Dimensions from 1 through 4 therefore occupy one block on that axis.
+This is a logical linear payload size only; it does not predict tiled
+allocation size, tile padding, or provide detiling.
+
 #### Scalar memory operands
 
 Sea Islands SMRD encodes the first base SGPR as a pair index.
 The eight-bit offset is a dword offset in immediate mode. In
 register mode it names the SGPR holding a byte offset, or selects
 a following word when the literal marker is present.
+
+GCN inline integer operand codes 193 through 208 represent -1 through
+-16. Integer operations use the corresponding two's-complement bits;
+floating operations convert the signed value before forming a float.

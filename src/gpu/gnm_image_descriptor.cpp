@@ -1,5 +1,7 @@
 #include "gpu/gnm_image_descriptor.h"
 
+#include <limits>
+
 namespace fl::gpu {
 
 std::optional<GnmImageDescriptor> DecodeGnmImageDescriptor(
@@ -24,6 +26,53 @@ std::optional<GnmImageDescriptor> DecodeGnmImageDescriptor(
         .lastLevel = (words[3] >> 16) & 0xfu,
         .destinationSelect = {words[3] & 7u, (words[3] >> 3) & 7u,
                               (words[3] >> 6) & 7u, (words[3] >> 9) & 7u},
+    };
+}
+
+std::optional<GnmImageFormatInfo> DescribeGnmImageFormat(
+    uint32_t dataFormat, uint32_t numberFormat) {
+    if (numberFormat != 0) return std::nullopt;
+    switch (dataFormat) {
+        case 35:
+            return GnmImageFormatInfo{.blockWidth = 4,
+                                      .blockHeight = 4,
+                                      .bytesPerBlock = 8};
+        case 37:
+            return GnmImageFormatInfo{.blockWidth = 4,
+                                      .blockHeight = 4,
+                                      .bytesPerBlock = 16};
+        default:
+            return std::nullopt;
+    }
+}
+
+std::optional<GnmImageLinearLayout> ComputeGnmImageLinearLayout(
+    uint32_t width, uint32_t height, uint32_t depth,
+    const GnmImageFormatInfo& format) {
+    if (width == 0 || height == 0 || depth == 0 ||
+        format.blockWidth == 0 || format.blockHeight == 0 ||
+        format.bytesPerBlock == 0) {
+        return std::nullopt;
+    }
+
+    // Division plus a remainder flag computes ceil(dim / block) without
+    // overflowing dim + block - 1 for large descriptor dimensions.
+    const uint64_t blocksWide =
+        width / format.blockWidth + (width % format.blockWidth != 0);
+    const uint64_t blocksHigh =
+        height / format.blockHeight + (height % format.blockHeight != 0);
+    constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
+    if (blocksWide > max / blocksHigh) return std::nullopt;
+    const uint64_t blocksPerSlice = blocksWide * blocksHigh;
+    if (blocksPerSlice > max / depth) return std::nullopt;
+    const uint64_t blockCount = blocksPerSlice * depth;
+    if (blockCount > max / format.bytesPerBlock) return std::nullopt;
+
+    return GnmImageLinearLayout{
+        .blocksWide = blocksWide,
+        .blocksHigh = blocksHigh,
+        .blockCount = blockCount,
+        .byteSize = blockCount * format.bytesPerBlock,
     };
 }
 

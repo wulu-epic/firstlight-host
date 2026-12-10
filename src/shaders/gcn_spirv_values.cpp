@@ -81,7 +81,8 @@ uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
         return w.ConstF32(tF32, static_cast<float>(o.code - 128));
     case OperandField::SignedConstIntNeg:
         *ok = true;
-        return w.ConstF32(tF32, static_cast<float>(192 - o.code));
+        return w.ConstF32(tF32,
+                          static_cast<float>(192 - static_cast<int32_t>(o.code)));
     case OperandField::ConstFloatPos0_5:
         *ok = true; return w.ConstF32(tF32, 0.5f);
     case OperandField::ConstFloatNeg0_5:
@@ -131,8 +132,7 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
         return w.ConstU32(tU32, o.code - 128);
     case OperandField::SignedConstIntNeg:
         *ok = true;
-        return w.ConstU32(tU32,
-                          0u - static_cast<uint32_t>(208 - o.code + 1));
+        return w.ConstU32(tU32, 192u - o.code);
     case OperandField::LiteralConst: {
         if (!inst.hasLiteral) return 0;
         *ok = true;

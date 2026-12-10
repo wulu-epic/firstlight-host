@@ -50,6 +50,62 @@ static bool HasOpWord(const std::vector<uint32_t>& m, uint32_t opcode) {
     return false;
 }
 
+TEST(gcn_spirv_ps_bitwise_negative_inline_constants) {
+    for (uint32_t code : {193u, 194u, 208u}) {
+        GcnInst inst{};
+        inst.encoding = fl::shaders::InstEncoding::VOP2;
+        inst.opcode = 27;
+        inst.src[0] = {fl::shaders::OperandField::SignedConstIntNeg, code};
+        inst.src[1] = {fl::shaders::OperandField::VectorGpr, 0};
+        inst.srcCount = 2;
+        inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 1};
+        inst.dstCount = 1;
+        std::vector<uint32_t> m;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
+        uint32_t expectedId = 0;
+        for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+            if ((m[i] & 0xffffu) == 43 && (m[i] >> 16) == 4 &&
+                m[i + 3] == 192u - code) expectedId = m[i + 2];
+        }
+        CHECK(expectedId != 0);
+        bool used = false;
+        for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+            if ((m[i] & 0xffffu) == 199 && (m[i] >> 16) == 5 &&
+                (m[i + 3] == expectedId || m[i + 4] == expectedId)) used = true;
+        }
+        CHECK(used);
+    }
+}
+
+TEST(gcn_spirv_ps_float_negative_inline_constants) {
+    const uint32_t bits[] = {0xbf800000u, 0xc0000000u, 0xc1800000u};
+    const uint32_t codes[] = {193u, 194u, 208u};
+    for (unsigned n = 0; n < 3; ++n) {
+        GcnInst inst{};
+        inst.encoding = fl::shaders::InstEncoding::VOP2;
+        inst.opcode = 3;
+        inst.src[0] = {fl::shaders::OperandField::SignedConstIntNeg, codes[n]};
+        inst.src[1] = {fl::shaders::OperandField::VectorGpr, 0};
+        inst.srcCount = 2;
+        inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 1};
+        inst.dstCount = 1;
+        std::vector<uint32_t> m;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
+        uint32_t expectedId = 0;
+        for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+            if ((m[i] & 0xffffu) == 43 && (m[i] >> 16) == 4 &&
+                m[i + 3] == bits[n]) expectedId = m[i + 2];
+        }
+        CHECK(expectedId != 0);
+        bool used = false;
+        for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+            if ((m[i] & 0xffffu) == 129 && (m[i] >> 16) == 5 &&
+                (m[i + 3] == expectedId || m[i + 4] == expectedId)) used = true;
+        }
+        CHECK(used);
+    }
+}
+
 static uint32_t CountOpWord(const std::vector<uint32_t>& m,
                             uint32_t opcode) {
     uint32_t hits = 0;

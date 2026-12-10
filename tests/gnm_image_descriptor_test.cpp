@@ -45,6 +45,71 @@ TEST(gnm_image_descriptor_rejects_untyped_user_data) {
     CHECK(!fl::gpu::DecodeGnmImageDescriptor(words).has_value());
 }
 
+TEST(gnm_image_format_describes_observed_bc_unorm_formats) {
+    const auto bc1 = fl::gpu::DescribeGnmImageFormat(35, 0);
+    const auto bc3 = fl::gpu::DescribeGnmImageFormat(37, 0);
+    CHECK(bc1.has_value());
+    CHECK_EQ(bc1->blockWidth, 4u);
+    CHECK_EQ(bc1->blockHeight, 4u);
+    CHECK_EQ(bc1->bytesPerBlock, 8u);
+    CHECK(bc3.has_value());
+    CHECK_EQ(bc3->blockWidth, 4u);
+    CHECK_EQ(bc3->blockHeight, 4u);
+    CHECK_EQ(bc3->bytesPerBlock, 16u);
+}
+
+TEST(gnm_image_format_rejects_unobserved_data_and_number_formats) {
+    CHECK(!fl::gpu::DescribeGnmImageFormat(35, 1));
+    CHECK(!fl::gpu::DescribeGnmImageFormat(37, 15));
+    CHECK(!fl::gpu::DescribeGnmImageFormat(36, 0));
+    CHECK(!fl::gpu::DescribeGnmImageFormat(40, 0));
+    CHECK(!fl::gpu::DescribeGnmImageFormat(0, 0));
+}
+
+TEST(gnm_image_linear_layout_rounds_small_dimensions_to_blocks) {
+    const auto bc1 = fl::gpu::DescribeGnmImageFormat(35, 0);
+    const auto onePixel = fl::gpu::ComputeGnmImageLinearLayout(
+        1, 1, 1, *bc1);
+    CHECK(onePixel.has_value());
+    CHECK_EQ(onePixel->blocksWide, 1ull);
+    CHECK_EQ(onePixel->blocksHigh, 1ull);
+    CHECK_EQ(onePixel->blockCount, 1ull);
+    CHECK_EQ(onePixel->byteSize, 8ull);
+
+    const auto edgeDimensions = fl::gpu::ComputeGnmImageLinearLayout(
+        3, 5, 1, *bc1);
+    CHECK(edgeDimensions.has_value());
+    CHECK_EQ(edgeDimensions->blocksWide, 1ull);
+    CHECK_EQ(edgeDimensions->blocksHigh, 2ull);
+    CHECK_EQ(edgeDimensions->blockCount, 2ull);
+    CHECK_EQ(edgeDimensions->byteSize, 16ull);
+}
+
+TEST(gnm_image_linear_layout_computes_bc3_logical_bytes) {
+    const auto bc3 = fl::gpu::DescribeGnmImageFormat(37, 0);
+    const auto layout =
+        fl::gpu::ComputeGnmImageLinearLayout(128, 32, 2, *bc3);
+    CHECK(layout.has_value());
+    CHECK_EQ(layout->blocksWide, 32ull);
+    CHECK_EQ(layout->blocksHigh, 8ull);
+    CHECK_EQ(layout->blockCount, 512ull);
+    CHECK_EQ(layout->byteSize, 8192ull);
+}
+
+TEST(gnm_image_linear_layout_rejects_invalid_dimensions_and_overflow) {
+    const auto bc3 = fl::gpu::DescribeGnmImageFormat(37, 0);
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(0, 1, 1, *bc3));
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(1, 0, 1, *bc3));
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(1, 1, 0, *bc3));
+    const fl::gpu::GnmImageFormatInfo invalidFormat{0, 4, 8};
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(
+        1, 1, 1, invalidFormat));
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(
+        UINT32_MAX, UINT32_MAX, 1, *bc3));
+    CHECK(!fl::gpu::ComputeGnmImageLinearLayout(
+        UINT32_MAX, UINT32_MAX, UINT32_MAX, *bc3));
+}
+
 TEST(gnm_buffer_descriptor_decodes_address_and_bounds) {
     const uint32_t words[] = {0x24680000, 0x00100001, 9, 0x20077fac};
     const auto buffer = fl::gpu::DecodeGnmBufferDescriptor(words);
