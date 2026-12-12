@@ -3,6 +3,18 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
+**Current status (2026-12-11):** Phase 3 remains in progress. The G5 engine-driven
+video path and recognized G7 chain routes are implemented, and G7's 600-second
+zero-crash gate passed. Interactive-menu acceptance is still open. Investigation
+12 shows atlas-producing plans #11/#14/#22 skipped as unknown shader routes.
+The captured #14 PS translates only with synthetic scalar binding `{12 -> 2}`;
+its runtime mapping and input-target availability remain unknown. The two
+bounded attempts ended at flip 384 before the #14 trace, so no runtime verdict
+or producer output is available. Producer routes remain disabled pending
+verified resources and interfaces. Late flip samples are opaque black, and run-to-run
+progress varies; no fixed terminal park or harmful concurrent ring mutation is
+established. See `STATE.md` and `PROGRESS.md` Investigation 12.
+
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 
 ELF parsing, address space, NID import registry, worklist, loader bring-up,
@@ -29,30 +41,28 @@ session 30 landed the ADR-017 present seam + submit-and-flip wiring.
 The boot now RUNS THE ENGINE'S FRAME LOOP AT ~11 FPS, PRESENTING
 1920x1080 FRAMES CONTINUOUSLY (MILESTONE 1), and plays the game's own
 boot SPLASH VIDEO 1:1 through fl::media (MILESTONE 2; vendored LGPL
-ffmpeg, ADR-020).  Next: Phase 3 rendered content and Track 2 - the
-engine's own movie player driving the same pipeline (the libSceVideodec
-HLE LANDED in session 32: six contracts over `fl::media`).
-**RESOLVED (2026-12-06, L139-L142):** the engine's own chain now runs
-END-TO-END on real data - the movie request -> the content chain
-(node+0x38 = the raw .bsf bytes) -> the read pump -> the NAL scanner ->
-the sub-queue -> the decode kicks -> sceVideodecDecode decoding the
-real splash_america.bsf (367 AU feeds, 0 crashes, loader=4/splash=3).
-The gates that fell: the GPU-fence contract (L133/L137/L138 - the
-instant-GPU executes the management ring and satisfies the fence
-waits), the content-base semantics (L139), the guest-layout trilogy
-(L141: direct maps below 4 GiB for the engine's u32 buffer fields, the
-tp_shim TEB swap = the HLE-TLS contract, the boot-time .bsf preload),
-and the measured AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
-Remaining: verify the decoded frames are VISIBLE through the engine's
-GNM texture draws (Phase 3).
-Chapter 33 (session 33) decoded the GPU sync completely: the
+ffmpeg, ADR-020). At that 2026-12-02 checkpoint, next was Phase 3
+rendered content and Track 2 - the engine's own movie player driving the
+same pipeline (the libSceVideodec HLE LANDED in session 32: six contracts
+over `fl::media`).
+**RESOLVED (2026-12-06; see PROGRESS.md, Investigation 6):** the
+engine's own chain now runs end-to-end on real data: movie request ->
+content chain (node+0x38 = raw .bsf bytes) -> read pump -> NAL scanner ->
+sub-queue -> decode kicks -> sceVideodecDecode of real splash_america.bsf
+(367 AU feeds, 0 crashes, loader=4/splash=3). This 2026-12-06 resolution closed the GPU-fence contract (ADR-019),
+content-base semantics, and guest layout (direct maps below 4 GiB, the tp_shim TEB swap, and boot-time
+`.bsf` preload; see ADR-013). The measured AuInfo layout is tag@+0, ptr@+8, size@+0x10,
+pts/dts@+0x18/+0x20, counter@+0x28 (ADR-020).
+At that 2026-12-06 checkpoint, the remaining goal was to verify decoded
+frames through engine GNM texture draws. Chapter 33 (session 33) had
+decoded the GPU sync: the
 WAIT_REG_MEM emitter (guest 0x709540) has ctrl bit 8 = flag,
 ref_lo/ref_hi in r8/r9, and the observed ctrl 0x13 is the
 flag-0 (wait-while-zero) variant, already satisfied by the
-per-frame release's 0x3022c.  The residual #2040 quiescence is
-therefore ENGINE-INTERNAL (the queue obj 0x7faa3a0 wait, not the
-PM4 WAIT) - the named target for the next phase-3 entry.
-Chapter 34 (2026-12-05, PROGRESS L96-L125) WOKE THE REQUEST SIDE:
+per-frame release's 0x3022c. The residual #2040 quiescence was then
+understood as engine-internal (queue object 0x7faa3a0 wait, not the
+PM4 WAIT); later G5/G7/G12 work supersedes that checkpoint.
+Chapter 34 (2026-12-05, PROGRESS.md Chapter 34) WOKE THE REQUEST SIDE:
 the engine's own movie-request chain now runs natively - the
 registry resolve resolves, the request reaches state 2, the engine
 creates the decoder itself (sceVideodecQueryResourceInfo /
@@ -62,45 +72,45 @@ stream the engine read from the file's own header).  Two host bugs
 fixed along the way: the gated-unlock deadlock (HostMutex::Unlock
 now fully releases) and the guest-thread stack sizes (honored +
 64MB floor; the movie workers overflowed the 1MB host default).
-The freeze was then fully decoded and CLEARED (2026-12-06,
-L133-L142): the GPU fence wall fell first (the instant-GPU now
-executes the kicked queue's management ring, satisfies the fence
-waits, and advances the fetch pointer - L133/L137/L138), then the
-content-base semantics (L139: the engine's chunk copier reads
-node+0x38 as the RAW CONTENT BASE), then the guest-layout trilogy
-(L141: direct maps below 4 GiB, the tp_shim TEB swap = the HLE-TLS
-contract, the boot-time .bsf preload) and the measured AuInfo layout
-(L142). THE CHAIN NOW DECODES REAL H.264: 367 sceVideodecDecode
-calls of splash_america.bsf, 0 crashes, loader=4/splash=3 (g199).
-ADR-020's asterisk is retired. REMAINING for the splash: verify the
-decoded frames are VISIBLE through the engine's GNM texture draws
-(Phase 3's draw pipeline is the next milestone).
+The freeze was then fully decoded and cleared (2026-12-06; see
+PROGRESS.md, Investigation 6): the instant-GPU executes the kicked
+queue's management ring, satisfies fence waits, and advances the fetch
+pointer (ADR-019). The engine's chunk copier reads node+0x38 as the raw
+content base; guest layout required direct maps below 4 GiB, the
+tp_shim TEB swap, and boot-time `.bsf` preload (ADR-013). The measured AuInfo layout is tag@+0,
+ptr@+8, size@+0x10, pts/dts@+0x18/+0x20, counter@+0x28 (ADR-020). The chain decodes
+real H.264: 367 sceVideodecDecode calls of splash_america.bsf, 0 crashes,
+loader=4/splash=3 (g199).
+ADR-020's asterisk is retired. At this 2026-12-06 checkpoint, the
+remaining graphics goal was verifying engine-driven video through GNM
+texture draws. G5 later verified that rendering; G12 currently tracks
+title-menu acceptance (see the status at the top of this roadmap).
 
 ## Phase 3 - GPU: GNM -> Vulkan + GCN -> SPIR-V (needs Phase 2)
 
 Plan: docs/plans/2026-12-06-first-light-phase3-rendered-content.md -
 the lean goal ladder (G0..G6). G0 (the splash VISIBILITY audit) is
-DONE (2026-12-06, L144): the splash is NOT visible, the flip buffers
+DONE (historical G0 checkpoint, 2026-12-06): the splash is NOT visible, the flip buffers
 are frozen zeros. G1 (the PM4 command stream decoded + recorded) is
-DONE the same day (L145): the `src/gpu` decoder/recorder behind
+DONE the same day (G1 evidence in PROGRESS.md): the `src/gpu` decoder/recorder behind
 ICommandSink, the measured alignment law (type-3 payload = count+1),
 the count-preserving consumed-NOP, and the draws NAMED
 (sceGnmDrawIndexAuto exports, vertex counts 4/3). G2 (the Vulkan
-backend) is DONE too (L146): the runtime-loaded three-tier Vulkan
+backend) is DONE too (G2): the runtime-loaded three-tier Vulkan
 stack behind the ADR-017 seam presents the engine's own splash
 through Vulkan (RTX 4060; the device-lost copy-clip law and the
 swapchain-scoped semaphore law are contracts in ADR-021); GDI stays
-the fallback. G3's tiling chapter is DONE (2026-12-06, L147): the display path is
+the fallback. G3's tiling chapter is DONE (2026-12-06; see ADR-022): the display path is
 the video-out FLIP of two registered 1920x1080 BGRA buffers (tile-mode
 attribute measured; the display base rides SH reg 0x2F18 in page form;
-ADR-022). G4 is DONE (2026-12-06, L151-L157): the movie shaders
+ADR-022). G4 is DONE (2026-12-06; see PROGRESS.md, G4 evidence): the movie shaders
 (GCN3) decode to the instruction level, translate to SPIR-V (the
 PS gamma/select/pack chain + the VS texel-fetch/index path), pass a
 grammar-driven structural validation, and are ACCEPTED by the real
 NVIDIA driver (vkCreateShaderModule = VK_SUCCESS); the translated
-SPIR-V is cached per (shader hash, layout). The remaining gap = the
-YUV->BGRA composite (G3's sampled image + the SGPR/user-data
-bindings). G5 is verified (2026-12-08, E127-E137). The engine's draw
+SPIR-V is cached per (shader hash, layout). At the G4 checkpoint, the remaining gap was the YUV->BGRA composite
+(G3's sampled image + the SGPR/user-data bindings); G5 later closed
+that video-rendering gap. G5 is verified (2026-12-08, E127-E137). The engine's draw
 packets render the movie through the translated GCN shaders and Vulkan
 presenter with the host splash bridge disabled. The packed MRT export,
 Position Y correction, and aspect-fit upload produce an upright full
@@ -118,10 +128,10 @@ read through a clobbered movie-request pointer (ExceptionAddress is
 the instruction, not the access - PROGRESS.md G7-26), and the green
 tiled static was the flip buffer itself (the post-decoder draw
 sampled a command-buffer-range address as its I420 input; fixed by
-restricting movie rendering to decoded surfaces). Runs now pass the
-365-flip deadlock into the title world; open items: per-draw VS/PS
-register bindings (the state emitters wrote NOPs) and the still
-unidentified corrupting writer (PROGRESS.md G7 standing block).
+restricting movie rendering to decoded surfaces). At this G7 entry checkpoint, runs passed the 365-flip deadlock into
+the title world; per-draw VS/PS register bindings and the suspected
+corrupting writer were still under investigation. Later G7 results and
+Investigation 12 supersede this checkpoint; see the current status above.
 Resolution (session 43): the "corrupting writer" was the guest's own
 teardown - the shader-cache open failed ENOENT silently (empty fios2
 mount without --game-root, plus the silent -1 net stubs), the boot
@@ -137,26 +147,22 @@ that the NVIDIA compiler NULL-derefs (26525be); Gate C: the guest's
 own SSE4a EXTRQ/INSERTQ are undefined on the Intel host CPU, now
 emulated in the crash filter (3eafcc8). The title render loop runs
 with zero crashes (25k-35k draws, 30fps presents). Resolution
-(session 44): the BLACK TITLE FRAME gate fell - the title composite
-is a fullscreen pass chain, and the video-present PS (16da94400)
-now renders the game's boot logo video through the engine's own
-YUV->RGB shader via the chain renderer (d24c702/532e08e; the VOP2
-literal-op law and the 8-dword inline T# law are recorded in
-PROGRESS.md "CHAIN VIDEO LIVE"; user-visible as the fading star).
-topology + full-key identity). Resolution (2026-12-10): the
-composition gate fell - all four chain pass classes route by PS
-program (chain_route) and render (buffer-fill, YUV video-present,
-composite fade, UI-atlas mip chains into extent-keyed scratch pages),
-the 600s zero-crash acceptance passed with the validation layer on
-(4d5f64e; PROGRESS.md "ARC CLOSED"). Boundary carried forward (refined in
-investigation 12, 2026-12-10): every run parks at ~384 flips (the
-title video's end) - not a crash and not a blocked wait: the guest
-spins in a loader poll loop. The g12-cbdump entry dump of the
-world-load command buffer hand-decodes clean while the live walk
-desynced - the game rewrites its ring mid-walk and the eager
-instant-GPU reads a hybrid stream, so the world-load completion never
-executes (PROGRESS.md "INVESTIGATION 12"; commit 06938bd). The UI
-overlay's path into the display chain is unobserved in this phase.
+(session 44): the video-present pass (PS 16da94400) renders the boot-logo video
+through the engine's YUV->RGB chain renderer (d24c702/532e08e; see PROGRESS.md "CHAIN VIDEO LIVE").
+
+Resolution (2026-12-10): the G7 route work recognizes four chain pass
+classes by PS program, and its 600-second zero-crash acceptance passed
+with validation enabled (4d5f64e; PROGRESS.md "ARC CLOSED"). This did
+not establish that every guest producer draw renders or that the
+interactive menu is visible. Investigation 12 found same-frame atlas
+writers #11/#14/#22 target page `17eaf00` but remain `kUnknown` and are
+skipped; their shaders exceed current translator support. The atlas
+reader then fails on descriptor format 12/7, tile mode 14. Late flip
+samples are opaque black. Earlier fixed-384-park and mid-walk
+ring-mutation interpretations are not supported by the newer
+variable-progress and bounded-buffer evidence. The interactive menu
+remains the acceptance boundary; see STATE.md and PROGRESS.md G12-50,
+G12-90..95.
 
 Presenter path (ADR-017): the splash milestone presents through a
 `PresentFrame(pixels, w, h)` seam implemented with GDI (`StretchDIBits`);

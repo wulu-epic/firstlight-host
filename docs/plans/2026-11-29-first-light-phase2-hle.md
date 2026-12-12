@@ -15,8 +15,8 @@ library, each exposing `registerXxx(Registry&)` (no static-init magic).
 Every stub is declared `FL_SYSV_ABI` with its real Orbis signature — game
 code calls it directly. Import keys are exactly the
 `(module, library, nid)` triples in `docs/worklists/CUSA00575-v1.04.json`
-(483/510 named; names verified by the NID derivation in
-`docs/formats.md`).
+(510 unique imports; 483 named; generated-table coverage independently
+rechecked against these names in `docs/formats.md`).
 
 **Tech Stack:** C++20, clang-cl **required from this phase** (SysV-ABI
 stubs; `FL_SYSV_ABI` is a no-op on MSVC — ADR-003). MSVC stays green as a

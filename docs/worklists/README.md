@@ -9,7 +9,8 @@ flinspect <dump>/eboot.bin --worklist docs/worklists/<serial>-<version>.json
 Each entry is an Orbis library function the game imports and our runtime does
 not implement yet: `{module, library, name, nid, hits, first_rip, last_rip}`.
 `name` is resolved through the generated NID database (docs/formats.md) and
-may be empty for NIDs it does not cover.
+may be empty for NIDs it does not cover. The pinned CUSA00575 v1.04 worklist
+has 510 unique imports, of which 483 carry a name.
 
 **These files are the master task list for Phase 2.** Every entry becomes an
 HLE stub; `hits` tells us which functions the game actually calls (sort by

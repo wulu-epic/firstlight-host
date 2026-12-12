@@ -30,17 +30,18 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **567 tests (clang) / 566
-tests (MSVC)** (MSVC is second-class per ADR-003).
+are documented in the header). Current suite: **575 tests (clang-cl) / 574
+tests (MSVC)** (MSVC is second-class per ADR-003). Latest MSVC and clang-cl
+builds plus CTest verification: 5/5 passed on both toolchains on 2026-12-11.
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
-The G4 driver-acceptance test (L156) creates a real instance/device
+The G4 driver-acceptance test creates a real instance/device
 and calls vkCreateShaderModule on the trivial control and both
 synthetic movie modules - the driver must accept the emitted SPIR-V,
 not merely parse it structurally (it skips on hosts without the
 runtime/WSI).
-The shader cache tests (L157) pin the hash stability, the
+The G4 shader-cache tests pin hash stability, the
 layout-hash sensitivity (a dfmt change hashes differently; a
 literal-only change does not), the FIFO eviction, and the
 cache-hit/no-per-frame-recompile counters.
@@ -57,8 +58,9 @@ Media tests (8) cover the I420->BGRA
 converter, the splash player's pacing with fakes, and real H.264
 decode of the synthetic `tests/fixtures/tiny_splash.h264` (compiled
 only when the vendored ffmpeg is present - FL_HAVE_FFMPEG; the
-libvideodec AuInfo fixture pins the live-measured engine layout
-the g201-measured layout: tag@+0, ptr@+8, SIZE@+0x10, pts/dts@+0x18/+0x20 = -1, L144). GNM
+libvideodec AuInfo fixture pins the measured engine layout:
+tag@+0, ptr@+8, size@+0x10, pts/dts@+0x18/+0x20 = -1 (ADR-020).
+GNM
 state-emitter contracts (8) pin every Set*/Update* span/advance pair;
 service contracts pin the one-shot login event and the status
 eventNum answer; math pins __isfinitef. libvideodec (4) pins the six movie-decoder
@@ -67,25 +69,25 @@ vendored ffmpeg (FL_HAVE_FFMPEG only gates flboot's factory).
 libgnm_pm4_census (4) pins the unknown-family census; libgnm_relmem
 (3) pins the RELEASE_MEM counter-write + WAIT_REG_MEM completion
 contracts. gcn_decode (5) pins the GCN3 encoding cascade + opcode
-fields + the OrbShdr binary-info tail walk; gcn_inst (13) pins the
+fields + the OrbShdr binary-info tail walk; gcn_inst (17) pins the
 operand-level decode (the shadPS4 operand-field code space, the
 per-encoding operand/control extraction, the literal-dword rule, the
 HasAdditionalLiteral rule - v_madak_f32/v_madmk_f32/s_setreg_imm32_b32
 carry an extra literal dword, shadPS4 decodeLiteralConstant - and the
 literal-aware s_endpgm walk); gcn_names (3) pins the shadPS4
 opcode-name tables over the movie pair's (encoding, opcode) surface
-plus the complete SOPP/VINTRP families - all live-anchored to the
-movie shader streams (L148/L149/L151), synthetic fixtures only.
-spirv_writer (6) pins the SPIR-V word-stream structure (the module
+plus the complete SOPP/VINTRP families - live-anchored to the movie
+shader streams (G4 evidence in PROGRESS.md); synthetic fixtures only.
+spirv_writer (8) pins the SPIR-V word-stream structure (the module
 header, the (wordcount<<16)|opcode packing, the id bound, string
-words, memoized types/constants) - the SPIR-V numbers are pinned
-against the SPIRV-Headers grammars, not memory (L152);
-gcn_spirv (6) pins the movie-PS translation (the straight-line op
-mapping, the interface declarations, the VOP3 canonicalization, and
-the unsupported-opcode rejection) - live-validated on the real movie
-PS (L154); the VS translator (2) pins the movie-VS shape (the texel
-fetches, the sad index bump, the Position/param exports) -
-live-validated on the real movie VS (L155).
+words, memoized types/constants, and late arithmetic annotations) -
+the SPIR-V numbers are pinned against the SPIRV-Headers grammars, not
+memory (G4 evidence in PROGRESS.md);
+gcn_spirv (20) pins the movie-PS/VS translation (straight-line op mapping,
+interface declarations, VOP3 canonicalization, unsupported-opcode rejection,
+separate MAC/MAD operations with NoContraction, rejection of unhandled MAD
+modifiers, and the movie-VS fetch/export shape) - live-validated on the real
+movie pair where noted in G4 evidence in PROGRESS.md.
 ## Fixtures
 
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates
@@ -155,20 +157,32 @@ actual window.
 Set `FL_G7_TITLE_PROBE=hdr` to restrict the probe to the RGBA16
 float title attachment. The probe reports eight bytes per pixel.
 
-### G12 park-probe command-buffer dump (revert-marked)
+### Investigation 12 bounded diagnostics (opt-in)
 
-Set `FL_G12_CBDUMP=1` to retain the walk-entry bytes of every command
-buffer submitted after the video decoder is deleted and hex-dump the
-last four at the first unknown-family hit (`[g12-cbdump]` lines). This
-is investigation 12's evidence probe: the dump caught the post-video
-park's command buffer mid-walk mutation (the entry bytes hand-decode
-clean while the live walk desynced - the game rewrites its ring while
-the instant-GPU consumer walks it). Remove with the arc.
+Set `FL_G12_CBDUMP=1` to enable bounded command-buffer sampling after
+the video decoder is deleted (`[g12-*]` lines). Direct-buffer differences
+include expected instant-GPU fence/NOP self-consumption. In the sampled
+run, all 13 captured nested targets were unchanged. This is bounded
+evidence only: neither harmful concurrent mutation nor a universal
+no-mutation law is established. Do not change ring/fence semantics on
+this evidence.
+
+Set `FL_G12_ATLAS_ROUTE=1` to log matching atlas readers, same-frame
+MRT writers and address-filtered producer shader dumps. For writer #11,
+it also reads a single bounded 256-byte block at the captured `s12:s13`
+user-data pointer, after a readable-range check. The option does not change
+route, shader, detile, or ring behavior. Current findings and logs are in
+PROGRESS.md G12-49..95. The captured #14 shader translation test uses a
+synthetic scalar binding; live runtime mapping and input-target availability
+remain unverified, so the producer route stays disabled.
 
 ### Chain routing unit tests
 
-`tests/chain_route_test.cpp` pins the four title pass classes by PS
-program (video-present, buffer-fill, composite, atlas) with the
+`tests/chain_route_test.cpp` pins the four recognized title-chain pass
+classes by PS program (video-present, buffer-fill, composite, atlas) with the
 measured descriptor words, and the fail-closed behavior on unparseable
-descriptors. `chain_route` has no Vulkan dependency and runs on both
-toolchains.
+descriptors. The tests also pin atlas number format/tile mode and retention
+of the original guest MRT page across scratch-plan substitution. Recognition
+does not mean every guest draw is supported: G12 producer plans #11/#14/#22
+are currently `kUnknown` and skipped. `chain_route` has no Vulkan dependency
+and runs on both toolchains.

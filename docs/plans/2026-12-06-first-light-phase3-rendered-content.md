@@ -1,5 +1,15 @@
 # First Light Host - Phase 3 (Rendered Content) Goal List
 
+> **Current status (2026-12-11):** G5 engine-driven video and recognized G7
+> chain classes are implemented; the 600-second zero-crash gate passed, but
+> interactive-menu acceptance remains open. G12 producers #11/#14/#22 remain
+> unrouted. The captured #14 PS translates only with synthetic scalar binding
+> `{12 -> 2}`; runtime binding and source-target availability are unknown. Both
+> bounded runs ended at flip 384 before its trace. MAC/MAD use separate
+> `NoContraction` operations; PKRTZ uses RTZ, but packed-op edge behavior is
+> open. Late frames are black; neither a fixed park nor harmful ring mutation
+> is established. See `STATE.md` and `PROGRESS.md` G12-43..95.
+
 > Written 2026-12-06. This is the FOLLOW document for Phase 3: a ladder of
 > certain goals, each with measurable acceptance criteria and a status.
 > It is deliberately lean - edit goals in place as reality changes, and
@@ -7,13 +17,13 @@
 > breakdowns happen per-goal when a goal goes active, not upfront.
 
 **Standing facts (all ledger-traceable):**
-- Track 2 is closed (L139-L144): the engine decodes real 1920x1080
+- Track 2 is closed (see PROGRESS.md, Investigation 6): the engine decodes real 1920x1080
   frames into four surfaces (0xd1000000 + 4 MiB stride) and submits 665
   real-shader frame pipelines per splash run, flipping at frame rate.
-- Gate 0 verdict (L144): the splash is NOT visible - the pixel writes
-  are GPU commands (TC upload + draw stores) and the instant-GPU
-  (ADR-019) executes queue rings as counter-bumps only. The flip
-  buffers stay frozen zeros.
+- Historical Gate 0 verdict (2026-12-06; see PROGRESS.md, G0 checkpoint): the splash was NOT
+  visible at that checkpoint; the instant-GPU then executed queue rings
+  as counter-bumps and the flip buffers stayed frozen zeros. G5 later
+  rendered engine-driven video; this is not the current display verdict.
 - The movie-quad shaders are stable and named: vs pgm=0x16da9d200,
   ps pgm=0x16da92000 - the first GCN->SPIR-V targets.
 - The ADR-017 seam (`PresentFrame`) with the GDI backend is the only
@@ -21,11 +31,12 @@
 
 ## The goal ladder
 
-### G0 - splash visibility audit - **DONE (2026-12-06, L144)**
-Verdict: NOT VISIBLE; gap = G1 + G2 + G4. Bonus: fixed the L142 AuInfo
-misread (size lives at +0x10; +0 is a 0x30 tag) with a RED->GREEN test.
+### G0 - splash visibility audit - **DONE (historical checkpoint, 2026-12-06)**
+Verdict at that checkpoint: NOT VISIBLE; gap = G1 + G2 + G4. G5 later
+verified engine-driven video in the Vulkan window. The AuInfo correction
+is recorded in PROGRESS.md and ADR-020: tag@+0, pointer@+8, size@+0x10.
 
-### G1 - the PM4 command stream is decoded and recorded - **DONE (2026-12-06, L145)**
+### G1 - the PM4 command stream is decoded and recorded - **DONE (2026-12-06)**
 The engine's frame command buffers decode into typed, test-recorded
 command streams behind `fl::gpu::ICommandSink` (recorder backend =
 test-visible; the Vulkan executor plugs in at the same seam in G2).
@@ -41,7 +52,7 @@ test-visible; the Vulkan executor plugs in at the same seam in G2).
       the consumed-NOP now preserves the count field so stream walks
       stay aligned - a G1-discovered fix).
 
-### G2 - the Vulkan backend is alive behind the seam - **DONE (2026-12-06, L146)**
+### G2 - the Vulkan backend is alive behind the seam - **DONE (2026-12-06)**
 Device + swapchain (Win32 surface) behind `PresentFrame`; GDI stays as
 the fallback backend.
 - [x] A host-driven clear color reaches the window through Vulkan
@@ -56,7 +67,7 @@ the fallback backend.
 The TC/texture path: engine texture descriptors become Vulkan images/
 views/samplers; the decoder surfaces upload (or map, if the layout
 proves linear).
-**TILING VERDICT - MEASURED (2026-12-06, L147):** the decoder surfaces
+**TILING VERDICT - MEASURED (2026-12-06; G3 evidence in PROGRESS.md):** the decoder surfaces
 are LINEAR tight I420; the DISPLAY buffers the engine registers with
 video-out (0xEC568000/0xECD60000, 1920x1080x4 BGRA) are TILE-tiled
 32bpp sRGB-family (the video-out attribute's tilingMode=0 =
@@ -71,13 +82,13 @@ shader ISA decode settles it.
       known).
 - [ ] A host-driven test draw displays one decoded frame on screen.
 - [x] The tiling verdict for the video surface is ledger-pinned
-      (L147: decoder = linear I420; display buffers = tile-mode
+      (G3 evidence: decoder = linear I420; display buffers = tile-mode
       BGRA, flip-presented).
 
-### G4 - the movie shaders translate to SPIR-V - **DONE (2026-12-06, L151-L157)**
+### G4 - the movie shaders translate to SPIR-V - **DONE (2026-12-06)**
 Parse the engine's shader blobs (shblob work), decode the GCN ISA they
 use, translate to SPIR-V (shadPS4-derived, GPL).
-Rename candidate for the worklist (L147): the guest-side WRITER of the
+Rename candidate for the worklist (G3 tiling evidence): the guest-side WRITER of the
 SH register block at 0x2F18+ (the per-frame bind emitter that passes
 the display buffer base in 256B-page form) - its output is measured
 (g273), its address is not; name it when a probe or the shader decode
@@ -88,7 +99,7 @@ registry, the 0xEC display buffers) are heap data, not image anchors.
       (Slices 2-7: the OrbShdr law, the operand-level decoder, the
       field-forcing fix, the PS+VS translators, and the REAL NVIDIA
       driver accepting both modules via vkCreateShaderModule -
-      L156.)
+      see the G4 evidence in PROGRESS.md.)
 - [x] Synthetic ISA fixtures cover every opcode those two use.
       (The pinned opcode-surface test - 21 (encoding, opcode) pairs,
       each with a real spelling - plus the full movie-shape
@@ -120,7 +131,7 @@ canary remains in place (ADR-023).
 - [x] The bridge-disabled boot remained responsive past 150 seconds.
       The 177-second check counted 232 submit-and-flips (E137).
 
-### G6 - The first post-splash screen renders — DONE (2026-12-08, G6-20..G6-29)
+### G6 - The first post-splash screen renders - DONE (2026-12-08, G6-20..G6-29)
 
 Capture the first submissions after movie decode ends with the bridge
 disabled. Identify the expected screen and trace its shaders, render
@@ -138,7 +149,7 @@ render fully recognizable at 1920x1080 through the engine path
 (BMP captures at flips 128/320, g6_pump17), with flip activity
 continuing (n=352+ in the 600s run).
 
-### G7 - The post-logo world load holds together
+### G7 - Post-logo world load (initial hypotheses below are historical)
 
 Past the logo cards the guest enters the world-load path and starts
 passing GARBAGE event-flag handles again (evolving values from the
@@ -184,16 +195,37 @@ clean final logo frame in place of static at post-decoder flip 384.
 The real title-screen draw path and intermittent pointer corruption
 remain open.
 
-The live title load now emits direct compute packets. Indexed and
-indirect draw packet emission is covered by synthetic tests. The next
-rendering work is to consume those draws with their own shader state,
-index and argument buffers, and render targets. The Vulkan executor
-currently supports the movie path.
+The live title load emits direct compute packets. Indexed and indirect
+draw packet emission is covered by synthetic tests. This was the G7
+starting boundary; the current renderer additionally has recognized
+chain routes, while Investigation 12 producer draws #11/#14/#22 remain
+untranslated and skipped (current status below).
 
 One post-decoder stall was a lock cycle between the movie registry
 guard and the worker queue mutex. File delivery no longer runs from
 `scePthreadCondWait`, where the caller still owns its mutex. The
 frame and sleep hooks continue to drive delivery.
+
+#### Current G7 / Investigation 12 status (2026-12-11)
+
+The G7 crash-gate acceptance passed, and route identities exist for the
+observed video-present, buffer-fill, composite, and atlas classes. This is
+not full title/menu acceptance: same-frame atlas producer plans #11/#14/#22
+write page `17eaf00` but are `kUnknown` and skipped. G12-58 captured their
+actual PS/VS registers and full code streams. G12-61 found no outer `Shdr`
+header; ADR-004 and HLE non-NEO support base-PS4/GFX7 for this run, but the
+shader target-mode flag remains unobserved. G12-62 decodes resources and
+image/sampler slots; PS #11 descriptor contents and control flow remain open.
+The atlas reader samples `17eaf0000` (480x270, format 12/7, tile mode 14) and
+fails `unsupported atlas data format`. Its live span was all zero in one
+bounded capture, so it does not validate detiling. G12-85 lowers MAC/MAD as
+separate `OpFMul`/`OpFAdd`, decorates both results `NoContraction`, and passes
+`spirv-val --target-env vulkan1.1`; no producer route is enabled. Exact half
+round-toward-zero is specified, but packed-op edge behavior remains open.
+Sampled late frames are opaque black; no title menu has appeared. Runs vary; no
+fixed ~384-flip park or harmful ring mutation is established. Keep ring/fence
+semantics unchanged. Next: resolve packed-op denormal/overflow behavior and
+continue producer support only after resource/interface semantics are established.
 
 ## Standing constraints (unchanged from the repo rules)
 
@@ -207,118 +239,11 @@ frame and sleep hooks continue to drive delivery.
 
 ## Change log
 
-- **2026-12-06:** Created (replacing the same-day task-level draft).
-  G0 already DONE via the Gate 0 audit (L144).
-- **2026-12-06 (later):** G1 DONE (L145) - the PM4 decoder + recorder
-  modules, the alignment law, the count-preserving NOP fix, and the
-  draw-export naming handler.
-- **2026-12-06 (later still):** G2 DONE (L146) - the Vulkan loader
-  (three-tier resolution), the device/swapchain/staging/present stack,
-  the device-lost copy-clip law, the swapchain-scoped semaphore law,
-  and the splash presenting through Vulkan live. Next active goal: G3.
-- **2026-12-06 (latest):** G3's tiling chapter (L147) - the display
-  path is the FLIP of two registered 1920x1080 BGRA buffers (tile-mode
-  attribute measured), the decoder surfaces are linear I420, and the
-  display base reaches the GPU via SH reg 0x2F18 in page form. The
-  YUV input bind waits on G4's shader decode.
-- **2026-12-06 (G4 slice 2):** the operand-level GCN decoder landed
-  (src/shaders/gcn_inst.{h,cpp}, TDD, 6 tests; suite 428 clang): the
-  shadPS4 operand-field code space (OperandField), per-encoding
-  operand/control extraction (SOP1/SOPC/SOPK/SOP2/VOP1/VOPC/VOP2/
-  SMRD/VINTRP/VOP3/VOP3P/MUBUF/MTBUF/MIMG/DS/EXP), the literal-dword
-  rule (src code 255 consumes the next dword), and the literal-aware
-  s_endpgm walk (WalkInstructionsToEndpgm). Wired into the [g4-prog]
-  dump (libgnm_shblob DumpShaderProgram now walks + logs the decoded
-  ISA stream). Acceptance item 2 ("synthetic ISA fixtures cover every
-  opcode those two use") advances with the L149 histogram families
-  now decoded at operand level; the SPIR-V translation is next.
-- **2026-12-06 (G4 slice 3):** the HasAdditionalLiteral fix (TDD,
-  2 tests; src/shaders/gcn_inst.cpp) - v_madak_f32/v_madmk_f32
-  (VOP2 32/33) and s_setreg_imm32_b32 (SOPK 21) carry an extra
-  literal dword that the walk must consume (shadPS4
-  decodeLiteralConstant short-circuit); the shadPS4 opcode-name
-  tables landed (src/shaders/gcn_names.{h,cpp}, TDD, 3 tests,
-  suite 433 clang) wired into the [g4-prog] isa log lines. Live
-  re-validation: the movie PS walks 41 instructions contiguously
-  d0..d57 with s_endpgm exactly at d59 (the 240-byte law), reading
-  as a real shader (interp -> sample -> per-channel gamma
-  log/exp -> mad bias -> pack f16 -> EXP MRT0). The movie pair's
-  opcode surface is fully named; the SPIR-V translation is next.
-- **2026-12-06 (G4 slice 4):** the SPIR-V word-stream writer landed
-  (src/shaders/spirv_writer.{h,cpp}, TDD, 6 tests, suite 439 clang):
-  module header with the backpatched id bound, (wordcount<<16)|opcode
-  packing, memoized types/constants, string-word emitters. All
-  SPIR-V numbers pinned against the SPIRV-Headers spirv.py +
-  GLSL.std.450.h grammars (fetched; the memory-based numbers were
-  wrong in several places and the fetch corrected them).
-- **2026-12-06 (G4 slice 4.5):** decoder field-forcing fix (TDD,
-  5 tests, suite 444 clang): vector dsts/src1s were misread as
-  SGPRs; VOPC's dst = vcc now recorded; MIMG's result register =
-  dst[0]; VGPR codes normalized (shadPS4 convention). The movie
-  PS's flow reads coherently now (the two-range transfer curve).
-  The gcn-to-SPIR-V translator is next.
-- **2026-12-06 (G4 slice 5):** the gcn-to-SPIR-V translator landed
-  (src/shaders/gcn_spirv.{h,cpp}, TDD, 6 tests, suite 450 clang):
-  the movie-PS opcode surface maps to SPIR-V (OpSelect/FMul/Fma/
-  PackHalf2x16/Exp2/Log2/FOrdGreaterThanEqual/varying loads/
-  OpImageSampleImplicitLod/EXP stores; registers = function
-  variables; SGPR reads = OpUndef until the binding slice). LIVE:
-  the real movie PS translates to 709 words with a clean structural
-  walk. Next: vkCreateShaderModule validation + the VS translation.
-- **2026-12-06 (G4 slice 6):** the movie-VS translator landed
-  (gcn_spirv split into gcn_spirv_ctx/ps/vs honoring the line
-  ceiling; TDD, 2 tests, suite 452 clang): the MTBUF pair =
-  OpImageFetch on a uniform texel buffer (SampledBuffer cap), the
-  v_sad_u32 const-zero shape = OpIAdd (CLRX: dst = src2 +
-  abs(src0 - src1)), EXP 12 = the Position builtin, EXP 32 = the
-  param-space varying. LIVE: BOTH movie stages translate (VS 319
-  words / PS 732 words, structural walks clean). Remaining: the
-  driver-level module validation, the SGPR bindings, the pipeline
-  cache.
-- **2026-12-06 (G4 slice 7):** driver-level FACT validation landed
-  (TDD, suite 453 clang): vkCreateShaderModule accepts the trivial
-  control and both synthetic movie modules on the real NVIDIA driver.
-  The emitter bugs the probe loop exposed and fixed: the reversed
-  OpConstant operand order, the missing Function storage class on
-  the lazy variables, the entry point id != the function id, the
-  logical-layout section order (names -> decorations -> types ->
-  variables), the vcc variable's storage/placement, and the header
-  bound = the highest id + 1. Remaining: the SGPR bindings, the
-  pipeline cache.
-- **2026-12-06 (G4 slice 8, FINAL):** the shader cache landed
-  (shader_cache.{h,cpp}, TDD, 6 tests, suite 460 clang):
-  ShaderHash (FNV-1a over the decoded stream), LayoutHash (the
-  resource surface: descriptor operands + formats + export targets
-  + interp attrs - a dfmt change hashes differently, a literal-only
-  change does not), a bounded FIFO cache with hit/miss counters,
-  and TranslateCached wired into the shblob path (a failed translate
-  is never cached). Plus the acceptance-coverage test: the movie
-  pair's full 21-opcode surface pinned against real spellings. G4
-  is DONE: both modules driver-accepted, the surface covered, the
-  cache in. G5's first item: the SGPR/user-data binding (the PS's
-  s0 threshold + s44 reads currently OpUndef).
-- **2026-12-08 (G5 + investigation 8):** the G5 status rewritten to the
-  E85-E111 ledger state: the hook-ecosystem blame RETIRED (the -13
-  blocker was the probe's own fixture, L161; the seven SPIR-V writer
-  defects fixed, L162; the canary gate green, ADR-023). The live fault
-  = the driver reading an uninitialized private-heap slot (pinned
-  statically); hooks/layers/VEH/FS/canary/reservation-shape all
-  exonerated by A/B; the --g5rec in-flboot clean room stays green with
-  the real pair + record cycles + field replay. Next: the
-  commit-geometry replay from a relocated child, then the
-  guest-call-sequence audit. Suite 470 clang / 469 msvc.
-- **2026-12-08 (later, session 41):** investigation 8 RESOLVED (the
-  framebuffer attachment-view lifetime bug, E112-E113) and
-  investigation 9 opened: the engine's own draws render black with
-  bright input; the validation layer named the three defects
-  (texel-buffer descriptor model, VS stageFlags, missing VS
-  export). The next-actions list moved to PROGRESS.md's E115 row.
-- **2026-12-08 (session 42):** G6 DONE (G6-20..G6-29). The
-  movie-to-menu transition completed: the frame-gated guest pump
-  (frame tick = primary, HLE entries = backup), the host park wake,
-  the fault-free SafeRead diag readers, and the kernel-boundary
-  event-flag handle guard (ADR-024). The SCE presents card and the
-  Sucker Punch logo card render 1920x1080 through the engine path.
-  G7 opened: the post-logo world load passes NEW garbage ef
-  handles (the guest-side source) and crashed at guest 0x305d39
-  once (g6_smoke.log); suite 496 clang.
+- **2026-12-06:** Created the Phase 3 goal ladder; G0-G3 checkpoints were recorded.
+- **2026-12-06:** G1/G2 command-stream and Vulkan milestones completed; see PROGRESS.md G1/G2 records.
+- **2026-12-06:** G3 tiling evidence and the G4 decoder, translators, driver validation, and cache were completed; details remain in PROGRESS.md.
+- **2026-12-08:** G5 renderer and canary status updated; investigations 8 and 9 recorded in PROGRESS.md.
+- **2026-12-08:** G6 acceptance completed and G7 post-logo world-load investigation opened.
+- **2026-12-10:** G12 refresh distinguishes recognized routes and the zero-crash gate from menu acceptance; see STATE.md and PROGRESS.md G12-43..55.
+- **2026-12-11:** Corrected shifted evidence references and synchronized the AuInfo layout; see PROGRESS.md's documentation-sync entry.
+- **2026-12-11:** Corrected producer opcode names to PS4/GFX7, scanned shader prefixes, decoded resources, then added tested MAC/MAD SPIR-V lowering and verified with both toolchains and `spirv-val`. See PROGRESS.md G12-59..88.

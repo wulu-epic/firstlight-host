@@ -9,27 +9,33 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-10 - **Phase 3, G7: the crash gates are
-  CLOSED and the title render loop runs.** The G7-54 death chain
-  resolved in three independent root causes, all in our code, all
-  verified: Gate A - EventFlag::Wait returned EINVAL on a null result
-  pointer (Orbis-legal; the AkEvent path) so late completions wrote
-  into recycled stack slots (bcd08c5); Gate B - the VS translator
-  never registered vcc, so every v_cndmask_b32 emitted OpLoad with
-  pointer id 0 and the NVIDIA compiler NULL-derefs it at pipeline
-  create (26525be); Gate C - the guest's own SSE4a EXTRQ/INSERTQ are
-  undefined on the Intel host CPU and #UD as 0xC000001D, now emulated
-  in the crash filter (3eafcc8). Verified: zero crashes 6/6 runs,
-  25k-35k title-loop draws, 30fps presents at 1920x1080. Suite 535
-  clang / 534 MSVC; probes of the closed arcs reverted.
-- **Next gate is title composition.** The engine-driven splash works
-  after removing the counter walker's erroneous DMA_DATA write.
-  Post-movie title draws still have no renderer route, so the window
-  retains the last splash pixels. T# decoding feeds the movie path
-  and the PS translator supports explicit resource slots. The Vulkan
-  backend still needs title bindings, shader scalar loads, and guest
-  render-target passes. Open items carried: G6-29 descriptor-model follow-ups and
-  the E113 bootdiag labeling notes.
+- **Last updated:** 2026-12-11 - **Current status:** Phase 3,
+  Investigation 12 remains open. G7's crash gates are closed, and the
+  recognized chain routes exist, but interactive-menu acceptance is
+  not met. Sampled late presented frames are opaque black; same-frame
+  atlas writers #11/#14/#22 remain skipped as unknown routes. Captured
+  #14 PS translation covers its observed instructions only with synthetic
+  scalar binding `{12 -> 2}`; runtime mapping and source-target availability
+  remain unknown. Both bounded follow-up runs ended at flip 384 before the
+  #14 trace. MAC/MAD lower separately with NoContraction, but producer
+  semantics and packed-half edge behavior remain unresolved. Runs vary:
+  no fixed terminal park or harmful concurrent ring mutation is established.
+  Current tests: 575 clang-cl / 574 MSVC, CTest 5/5 on both; worklist:
+  510 unique imports, 483 named. See STATE.md and G12-43..95.
+- **Historical checkpoint (2026-12-09, session 43):** the G7-54 crash
+  chain was resolved in three independent root causes, all in our code:
+  Gate A - EventFlag::Wait returned EINVAL on a null result pointer
+  (Orbis-legal; AkEvent path), so late completions wrote into recycled
+  stack slots (bcd08c5); Gate B - the VS translator never registered
+  vcc, so v_cndmask_b32 emitted OpLoad with pointer id 0 and the NVIDIA
+  compiler NULL-dereferenced it at pipeline create (26525be); Gate C -
+  the guest's SSE4a EXTRQ/INSERTQ are undefined on the Intel host CPU
+  and #UD as 0xC000001D, now emulated in the crash filter (3eafcc8).
+  Verified then: zero crashes 6/6 runs, 25k-35k title-loop draws,
+  30fps presents at 1920x1080. The next gate at that checkpoint was
+  title composition; subsequent G7/G12 findings below supersede that
+  summary. Suite at that checkpoint: 535 clang / 534 MSVC; probes of
+  the closed arcs reverted.
 - Prior (2026-12-07, session 37 - G5 draws are LIVE through the frame
   executor, with the renderer gated behind the pipeline-compile
   canary (L158-L159): the real DRAW_INDEX_AUTO packets, the
@@ -98,45 +104,52 @@ runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
 
 | # | Area | Status | Notes |
 |---|---|---|---|
-| 1 | Build system + tests (CMake/Ninja/CTest) | ? Done | Green on MSVC + clang-cl; `./build.bat`, `./build-clang.bat` |
-| 2 | Synthetic ELF fixture generator | ? Done | Python, deterministic; fixtures checked in |
-| 3 | ELF64/SELF container parsing | ? Done | Segments + section lookup; SELF sniffing in flinspect |
-| 4 | Process address space (RWX pages) | ? Done | VirtualAlloc/mmap, overlap refusal |
-| 5 | NID import registry | ? Done | Strict resolve-or-null; no silent stubs |
-| 6 | Unresolved-import worklist (JSON) | ? Done | Master task list for Phase 2+ HLE work |
-| 7 | Loader bring-up (load->resolve->execute) | ? Done | Executes generated x86-64 fixture in-process |
-| 8 | `flinspect` CLI (identify/inspect) | ? Done | Container sniffing + ELF report |
-| 9 | HLE stub framework seed | ? Done | `FL_STUB` macro + registration; no libs yet |
-| 10 | Real dump fingerprinting + version pin | ? Done | **CUSA00575 base + v1.04 update pinned** (SHA-256 in docs/formats.md) |
-| 10a | PKG parsing (header/entries/names) + param.sfo | ? Done | `flpkg list/sfo/extract`; layout verified vs both pkgs |
-| 10b | Crypto + PFS decryption + full extraction (eboot.bin) | ? Done | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
-| 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | ? Done | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
-| 11 | Orbis HLE: libkernel, FS/PFS, saves | ? Done (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
-| 12 | GNM -> Vulkan renderer | ? Phase 3 (goal ladder) | G5 splash verified in Vulkan with the host bridge disabled. G6 is post-splash graphics. |
-| 13 | GCN -> SPIR-V shader translation | ? Phase 3 | Movie pair translates and renders. Wider shader support starts in G6. |
-| 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | ? Phase 4 | |
-| 15 | Engine correctness (Sucker Punch quirks) | ? Phase 5 | The real work - Second Son engine only "boots" in shadPS4 |
-| 16 | Ship polish (launcher, FSR/DLSS, settings) | ? Phase 6 | |
+| 1 | Build system + tests (CMake/Ninja/CTest) | DONE | Green on MSVC + clang-cl; latest CTest 5/5 on both toolchains (2026-12-11); 574 MSVC / 575 clang-cl unit tests (G12-95) |
+| 2 | Synthetic ELF fixture generator | DONE | Python, deterministic; fixtures checked in |
+| 3 | ELF64/SELF container parsing | DONE | Segments + section lookup; SELF sniffing in flinspect |
+| 4 | Process address space (RWX pages) | DONE | VirtualAlloc/mmap, overlap refusal |
+| 5 | NID import registry | DONE | Strict resolve-or-null; no silent stubs |
+| 6 | Unresolved-import worklist (JSON) | DONE | Master task list for Phase 2+ HLE work |
+| 7 | Loader bring-up (load->resolve->execute) | DONE | Executes generated x86-64 fixture in-process |
+| 8 | `flinspect` CLI (identify/inspect) | DONE | Container sniffing + ELF report |
+| 9 | HLE stub framework seed | DONE | `FL_STUB` macro + registration; no libs yet |
+| 10 | Real dump fingerprinting + version pin | DONE | **CUSA00575 base + v1.04 update pinned** (SHA-256 in docs/formats.md) |
+| 10a | PKG parsing (header/entries/names) + param.sfo | DONE | `flpkg list/sfo/extract`; layout verified vs both pkgs |
+| 10b | Crypto + PFS decryption + full extraction (eboot.bin) | DONE | Verified EKPFS chain + XTS; update eboot.bin (18.1 MB FSELF) extracted |
+| 10c | Extraction chain ported to C++ (`flpkg pfs extract`) | DONE | 122 TDD tests; eboot.bin byte-identical to python reference (SHA-256 match) |
+| 11 | Orbis HLE: libkernel, FS/PFS, saves | IN PROGRESS (core) | P2.1-P2.9 + P2.7 Fios2 core + ctype tables + boot-surface stubs live; saves TBD |
+| 12 | GNM -> Vulkan renderer | IN PROGRESS (Phase 3) | G5 engine video and recognized G7 chain paths render; G12 producer shaders/atlas remain unresolved; title menu not accepted |
+| 13 | GCN -> SPIR-V shader translation | IN PROGRESS (Phase 3) | Movie pair translates/renders; G12 producer opcodes/control flow/resources exceed current translator coverage |
+| 14 | Audio (ATRAC9) + input (DS4 incl. gyro) | PLANNED (Phase 4) | |
+| 15 | Engine correctness (Sucker Punch quirks) | PLANNED (Phase 5) | |
+| 16 | Ship polish (launcher, FSR/DLSS, settings) | PLANNED (Phase 6) | |
 
-Legend: ? done - ? in progress - ? blocked (needs user input) - ? planned
+Status values: DONE, IN PROGRESS, BLOCKED (needs user input), PLANNED.
 
 ## Current Phase
 
-**Phase 3, G7 (2026-12-09, session 43 close).** The G7-54 crash chain
-is CLOSED: Gate A (event-flag null result, bcd08c5), Gate B (VS vcc
+**Current snapshot (2026-12-11): Phase 3, Investigation 12 open.** G7's
+crash gates are closed and recognized chain route identities exist, but
+interactive-menu acceptance is not met. The latest evidence identifies
+same-frame atlas writers #11/#14/#22 as skipped `kUnknown` routes; their
+producer shader requirements exceed the current translator. Sampled late
+presented buffers are uniform opaque black. Runs progress variably, so
+neither a fixed terminal park nor harmful concurrent ring mutation is
+established. #14 translation uses a synthetic scalar binding, and two
+bounded runs ended before its runtime trace. See STATE.md and G12-43..95.
+
+**Historical checkpoint (2026-12-09, session 43 close).** The G7-54 crash
+chain was CLOSED: Gate A (event-flag null result, bcd08c5), Gate B (VS vcc
 registration, 26525be) and Gate C (SSE4a EXTRQ/INSERTQ emulation in
-the crash filter, 3eafcc8) all fixed and verified - the title render
-loop runs with ZERO crashes (25k-35k draws, 30fps presents at
+the crash filter, 3eafcc8) were fixed and verified - the title render
+loop ran with ZERO crashes (25k-35k draws, 30fps presents at
 1920x1080, 6/6 clean runs). Earlier arc results stand: the post-logo
 green static resolved at the captured flip 384 (G7-18); the PM4
 walker advances every packet by its TRUE span (G7-40, 10018d3); the
 granule lifetime is process-global (G7-48/49, 7eadc99); the "EH
 corruption" chain was the silent guest quit + teardown race
-(G7-52/53, 8f2772f). REMAINING G7 gate: the BLACK TITLE FRAME -
-ExecuteDrawPlans renders only the movie surface; the fix arc (T#
-descriptor parser -> per-slot bindings -> generalized
-ExecuteDrawPlans) is planned in the standing block; milestone 1 (the
-T# parser) is the next session's first action.
+(G7-52/53, 8f2772f). At that checkpoint, the remaining gate was
+composition; the G12 findings below refine the status.
 
 **The boot pipeline reaches real draw calls (session 30).** The long
 cascade that owned sessions 28e-30 is fully root-caused and closed:
@@ -181,9 +194,10 @@ fields - kDirectMapBase 0x80000000; the tp_shim TEB swap = the
 HLE-TLS contract; the boot-time .bsf preload), and the measured
 AuInfo layout {u32 size@+0, u64 ptr@+8} (L142).
 
-**Phase 3's active goal is G6.** G5's engine-drawn splash is visible
-in the Vulkan window with the host splash bridge disabled (E133-E137).
-The M2 history below records the earlier host-side bridge.
+At the 2026-12-06 checkpoint, Phase 3's active goal was G6. G5's
+engine-drawn video is visible in the Vulkan window with the host splash
+bridge disabled (E133-E137). The M2 history below records the earlier
+host-side bridge; current Phase 3 / G12 status is summarized at the top.
 
 **Prior state (session 32): MILESTONE 2 - SPLASH VIDEO - ACHIEVED
 (user-confirmed).** The boot plays the game's own splash
@@ -1942,6 +1956,30 @@ compiles/tests green first.
 
 ## Next Actions (in order)
 
+### Investigation 12 - producer-to-consumer rendering slice
+
+G12-58 captured full PS/VS binaries and actual `rsrc1/rsrc2` for all three
+same-frame atlas writers. G12-60 verifies PS4/GFX7 opcode meanings; the
+captured GPU code does not include the outer shader file's Base/NEO target
+flag. G12-62..83 resolves resources, interfaces, and #22's weighted blend.
+G12-85/92 add tested translation for separate MAC/MAD operations, explicit
+LOD-zero sampling, and VOP2 `V_SUBREV_F32`; #14's captured PS translates only
+with synthetic scalar binding `{12 -> 2}`. Two bounded runs ended at flip 384
+before the #14 trace (G12-93/95), so runtime binding and source-target
+availability remain unknown. First action: obtain an informative bounded
+run that reaches the #14 trace, capture actual scalar binding and whether
+`17e9b00` has a compatible host target, and keep the producer unrouted until
+both are verified. Do not enable detiling or claim rendering progress without
+a non-black guest-target readback. Packed-op denormal/overflow semantics and
+G12-54's process termination also remain unresolved. See STATE.md and
+G12-52..95.
+
+### Historical next-action snapshots (superseded by Investigation 12)
+
+The G7-54 Gate C item below was closed by the Investigation 10 fixes; the
+G5 frame-rate and G6 transition notes are carried historical plans. They
+are not the current next actions.
+
 ### G7-54 Gate C - the guest AVX kernel's garbage rax (INVESTIGATION 10, opens the session)
 
 Gates A and B are closed (event-flag null result, VS RegVcc). First
@@ -3118,6 +3156,112 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-11 - G12-93..95 probe outcome and documentation audit.** The two
+watchdog-free bounded attempts (`g12_atlas_input_target_run600.log` and
+`g12_atlas_input_target_run1200.log`) both ended at flip 384 before the #14
+trace, so runtime scalar binding and input-target availability remain unknown.
+No route was enabled. Recomputed NID coverage from the checked-in generated
+table and pinned worklist: 483/510 names agree, correcting the historical
+472/510 figure. Direct test rerun passes: 574 MSVC / 575 clang-cl; CTest passes
+5/5 on both. One MSVC direct invocation first faulted in
+`fios2_callback_fires_on_open_success`, but its immediate retry and CTest both
+passed. Synchronized current-facing docs without changing shader, render,
+route, ring/fence, or detile behavior.
+
+**2026-12-11 - G12-84 shader-lowering design evidence.** G12-83's static
+trace established separate GFX7 MAC/MAD multiply and add semantics plus packed
+half RTZ. Khronos SPIR-V specifies `NoContraction` to prevent operation
+combining and reassociation; the writer could not emit late decorations
+without violating module section order, so deferred annotation emission was
+required. `FPRoundingMode`/Float16 is not a safe shortcut in the current Vulkan
+path: device creation enables neither float controls nor shader-float16
+features. Captured #22 PS `rsrc1=0x002c0045` has `FLOAT_MODE=0`; exact GFX7 half
+denormal/overflow semantics still need proof. This analysis row predates the
+G12-85 implementation and its tests; see the following entry.
+
+**2026-12-11 - G12-85 MAC/MAD lowering and final verification.** Added
+VOP2 `V_MAC_F32` and VOP3 `V_MAD_F32` as separate `OpFMul`/`OpFAdd`
+sequences with `NoContraction` on both results; deferred `OpDecorate`
+annotations are placed before types/constants. VOP3 ABS/CLAMP/OMOD/NEG
+modifiers are rejected, and MADMK/MADAK lowering is preserved. The MIMG
+regression scanner now advances by instruction word count. 572 clang / 571 MSVC and CTest passes 5/5 on both. A generated MAC/MAD-only
+module passes `spirv-val --target-env vulkan1.1`; disassembly shows exactly two
+FMul and two FAdd operations, with all four results decorated, and no FMA.
+No guest run, producer route, detile, ring/fence or rendering behavior changed.
+Packed RTZ is specified; its denormal/overflow edge behavior remains open; `flboot.exe` is stopped.
+
+**2026-12-11 - G12-78..80 #22 VS and PS interface trace.** Corrected the
+VOP2 src0 classification: seven slot4 records supply each PARAM's XY offset
+and Z, combined with the second MTBUF fetch's XY. The full VS fetch/export
+map is established. Static PS decoding maps all seven IMAGE_SAMPLE sites to
+image0/sampler2 and coordinate VGPR pairs v4, v2, v4, v2, v9, v13, v15; their
+output groups begin at v14, v10, v6, v2, v6, v10, v2. Detailed coordinate
+construction and sample-combine semantics remain open. Added the observed
+V_ADD_F32 opcode name and decoder-field regression only; no translation,
+routing, or render behavior changed. MSVC and clang CTest pass 5/5 (568/569
+direct tests); `flboot.exe` remains stopped.
+
+**2026-12-11 - G12-63..66 descriptor and varying trace.** Added an opt-in,
+readability-checked 256-byte dump at PS #11's user-data pointer and captured it
+with all producer stage registers and the atlas rejection. Raw stream joins map
+four PS #11 descriptor-fetch/sample paths; #14/#22 inline image/sampler slots
+and matching VS-export/PS-interpolant attribute ranges are established from
+captured words. Branch-sensitive #11 reaching definitions, sampler semantics,
+#22 VS fetch/EXP mapping is established (G12-79); #22 PS coordinate
+construction/combine semantics, branch-sensitive #11 reaching definitions,
+sampler semantics and required GFX7 lowering remain open. Clang and MSVC CTest
+pass 5/5; direct tests are 569 clang / 568 MSVC. `git diff --check` is clean
+and `flboot.exe` is stopped. No route, translation, render, detile, ring, or
+fence behavior changed.
+
+**2026-12-11 - Compaction-readiness audit.** Verified the active G12 status,
+all current-facing doc claims, 510/483 worklist counts, and the Investigation
+12 evidence/hypothesis tables. The plain MSVC build initially lacked its
+standard-library environment; `build.bat` configured and completed it, and
+CTest passed 5/5 on both MSVC and clang-cl. Direct unit totals: 566 MSVC / 567
+clang. Corrected the stale top-level Next Actions handoff and synchronized the
+test date/counts. No guest process was launched; no rendering or ring/fence
+behavior changed.
+
+**2026-12-11 - Follow-up documentation sync.** Synced STATE.md to the
+README refresh at HEAD `9d6038c`; preserved the existing Investigation 12
+status and uncommitted source changes. Replaced shifted line references in
+the current-facing docs with stable milestone names and corrected the
+AuInfo layout to tag@+0, ptr@+8, size@+0x10. No runtime behavior changed;
+at that sync, the latest clang CTest was 5/5 from 2026-12-10; `git diff --check` passed.
+
+**2026-12-11 - Shader container metadata probe.** Added opt-in, address-filtered
+logging that scans the readable 64-KiB prefix before each atlas producer's code
+pointer for documented GnmShaderFileHeader magic and reports targetgpumodes.
+A bounded run captured six scans/register packets plus writers #11/#14/#22 and
+the known atlas rejection, then supervisor-stopped the still-running guest.
+All six scans found zero candidate headers; this pointer neighborhood does not
+recover Base/NEO provenance. `flboot.exe` is stopped. MSVC and clang CTest both
+pass 5/5; direct unit totals remain 567/568. The scan is diagnostic only; no
+shader translation, routing, rendering, ring/fence, or detile behavior changed.
+
+**2026-12-10 - Documentation consistency audit.** Updated current-facing
+status in README.md, STATE.md, this file, the Phase 3 plan, roadmap, testing,
+architecture, formats, and ADR-020/022. Corrected stale fixed-park/ring-mutation
+claims, distinguished recognized chain routes from unsupported atlas producers,
+and documented the unverified mode-14 storage evidence. Replaced shifted
+PROGRESS line-number references in current-facing architecture, decisions,
+roadmap, plan, and testing docs with stable milestone/evidence names; corrected
+the documented AuInfo layout to tag@+0, ptr@+8, size@+0x10 (plus measured
+PTS/DTS/counter fields). Preserved the dated historical ledger. Latest clang
+CTest passed 5/5; `git diff --check` verified.
+
+**2026-12-10 - Investigation 12 producer shader triage.** The same-frame
+atlas writers (#11/#14/#22) are confirmed as skipped unknown routes, and their
+captured shaders require unsupported translator operations before any route
+change is safe. A bounded retry intended to emit real `rsrc1/rsrc2` values ended
+before the atlas trigger; it produced only three earlier VS dumps, so its cause
+is unknown and no resource-register values were obtained. Re-enabled the
+opt-in, address-filtered dump hook on actual PS/VS stage-register emission; no
+rendering, route, detile, or ring/fence behavior changed. Rebuilt `fl_tests` and
+`flboot`; CTest 5/5 and `git diff --check` pass. No `flboot.exe` remains.
+See G12-52..55 and `logs/g12_atlas_shader_dump.log`.
+
 **2026-12-10 - docs audit (G7 chain-video session close).** Verified
 suite claims against a fresh build (557 clang tests pass, HEAD
 bad7079). Fixed doc drift: README.md and roadmap.md still said the
@@ -3970,27 +4114,191 @@ PROGRESS/commits, not a skill revision.
 - **2026-11-29 (pre-session):** Repo, AGENTS.md, docs (architecture,
   decisions, roadmap, testing, formats), LICENSE (GPL-3.0), dump/ scaffold.
 
-## INVESTIGATION 12 (OPEN): the post-video park - the world load never completes
+## INVESTIGATION 12 (OPEN): post-video transition and command-buffer evidence
 
-The engine stops submitting at flip ~384 (the title video's end) and
-parks forever. Thread samples of the parked state: the guest main
-thread spins in a loader loop (guest 0x60bbd2 chain), the CRT teardown
-has NOT run, and the last file activity is the title world's own
-shader pack: `/app0/art/cache/world_title.xpps` + `heroine.xpps` reads
-COMPLETE, then the archive request state machine never advances.
+The flip-352 cutoff was not a confirmed park. The earlier watchdog-free run
+`logs/g12_stall_nowatch.log` sampled flips 352, 384, 416, and 448; submits
+continued after 448 until it was stopped, with archive reads continuing
+past 350 MiB. The earlier watchdog-free nested-probe run stopped after flip 384 plus
+seven submits, but the revised bounded probe run
+`logs/g12_direct_nested_probe_nowatch.log` advanced through flip 928 and
+continued submitting. The revised probe found only expected direct-buffer
+fence/NOP changes in its eight samples; all 13 sampled nested 68-dword
+buffers were unchanged across their walks. A window-owned capture at
+flip 928 is black. `gate0-flip` hashes the complete 1920x1080x4 presented
+buffer; samples n=896, 928, 960, 2688, 3456, and 3712 all match the
+computed FNV for a uniform opaque-black frame. Thus the submitted buffer is
+all black at those samples, not just the window capture. After flip 2688,
+this run made no meaningful log progress for 60 seconds while alive and
+CPU-active, but later resumed and reached flip 3712 before it was stopped.
+Thus the quiet interval was not a confirmed terminal cutoff. The watchdog
+bug is independently real: it performed
+symbol/log work before resuming its suspended thread; one reproduction
+stopped progressing with a guest thread still Suspended. The sampler now
+captures context/stack, resumes, then logs. The same unknown family at
+`0xcbe84080` occurs in both watchdog-free runs; the earlier run continued
+through ring fetch 1588->1592 and flips 416/448, so that malformed-family
+row alone does not explain the cutoff. The previous probe conflated two uses
+of `cbe84000`: an older direct EOP buffer and a later nested IB beginning
+with DMA_DATA under a 541-dword submit. Nested-layout writes still lack
+same-walk before/after evidence. The direct HLE counter executor does mutate
+its own 68-dword CB as part of normal consumption: the entry dump contains
+fence packets targeting `cbe84030`/`cbe84080`, then the same call logs those
+writes and rewrites each consumed packet header to a count-preserving NOP.
+That expected self-consumption is distinct from a concurrent producer
+write. The opt-in probe is now widened to capture the direct target before
+stream recording and diff it after the walk, plus capture/diff nested targets
+unconditionally for the first 64 post-video calls (bounded at 8 targets per
+call). It does not change ring/fence behavior. Neither a fixed eventual
+post-video park nor harmful producer mutation is established. No
+ring-consumption change is justified.
 
-| # | cause | supporting | contradicting | test |
-|---|---|---|---|---|
-| H1 | our PM4 decoder desynced on the world-load submit burst (15 "unknown family" packets right at the cutoff; fence addrs decoded as opcodes) - the dropped packets carried the fence/completion the loader polls | the desync burst's timestamp = the park's timestamp; unknown-family count jumps 0 -> 15 exactly there | the bursts also appear earlier without a park | replay the burst packets through the decoder offline, count dropped |
-| H1a | REFINED H1: the game MUTATES the ring mid-walk. The g12-cbdump captured the desyncing cb at walk ENTRY and the 68-dword hand-decode is CLEAN (fence/wait/release chain, all aligned) - yet the live walk over the same bytes desynced. So the walk READ different bytes than the dump saw: the producer thread rewrote the ring while the instant-GPU consumer walked it. The engine assumes the GPU fetches the ring asynchronously behind its own barrier (ADR-019's eager kick+submit double-walk reads a hybrid stream) | entry-dump hand-decodes clean; the live walk of the same cb does not; the cb is the game's per-submit sync prologue + the world-load burst | needs one confirming run: dump twice per cb (entry + first-unknown) and diff | diff the entry dump against a dump-at-desync of the same cb: byte deltas = the mutation window |
-| H2 | an fios2 request completion our stub never signals (REQREADY state=8 f58=0x01000001 is the last sample; the pump gate req+0x58 != 0 may already be our write) | the state-8 REQREADY row precedes the park; the loader wait would be an Equeue/fios2 wait | the guest spin is CPU-active, not a blocked wait | sample the parked main thread's guest PC and match it in Ghidra; identify the poll object |
-| H3 | the world-load thread awaits a syscall we stub as no-op (a thread-margin signal, ADR-025 class) | parked threads show two condvar waiters (host #4/#5/#6 cluster) besides the heartbeat | same | instrument the stub family return values at the park time |
+### Historical park hypotheses (superseded by G12-17..30 and G12-43..55)
 
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H1 | our PM4 decoder desynced on the world-load submit burst (15 "unknown family" packets right at the cutoff; fence addrs decoded as opcodes) - the dropped packets carried the fence/completion the loader polls | the desync burst's timestamp = the historical cutoff; unknown-family count jumps 0 -> 15 there | the same `0xcbe84080` malformed-family row occurs in a watchdog-free run that later reaches flips 416/448 and consumes ring ptr 1588->1592; the row is not sufficient to cause an immediate park | compare the precise stalled vs progressing walks and the completion values, not just the shared unknown-family row | historical, not current | not re-estimated |
+| H1a | HYPOTHESIS: producer or instant-GPU stores mutate an IB while the executor walks it, possibly because ADR-019 eagerly consumes before the guest's barrier | direct 68-dword entry words include fences targeting `cbe84030/+0x80`; same-call logs execute those writes and source then NOPs the consumed headers, proving expected self-mutation of the direct CB | revised probe's eight direct samples each show the same six executor-side fence/NOP changes; all 13 captured nested 68-dword targets show changed=0/stores=0/write-samples=0. This is evidence against harmful concurrent mutation in the sampled walks, not proof for all buffers/times; capture is black and title UI remains unseen | preserve queue semantics; monitor the run's actual cutoff/transition. Do not infer a race or modify ring consumption absent a non-self mutation | historical, not current | not re-estimated |
+| H2 | an fios2 request completion our stub never signals (REQREADY state=8 f58=0x01000001 is the last sample; the pump gate req+0x58 != 0 may already be our write) | the state-8 REQREADY row precedes the park; the loader wait would be an Equeue/fios2 wait | the guest spin is CPU-active, not a blocked wait | sample the parked main thread's guest PC and match it in Ghidra; identify the poll object | historical, not current | not re-estimated |
+| H3 | the world-load thread awaits a syscall we stub as no-op (a thread-margin signal, ADR-025 class) | parked threads show two condvar waiters (host #4/#5/#6 cluster) besides the heartbeat | same | instrument the stub family return values at the park time | historical, not current | not re-estimated |
+| H4 | the watchdog created or prolonged the apparent flip-352 freeze by suspending a guest thread while waiting on host formatting/logging | the old sampler did context + stack reads, symbol lookup, and fprintf before ResumeThread; a reproduction stalled with a guest thread still Suspended | a watchdog-free nested-probe run also stopped logging after flip 384 and seven further submits for >60 s, while an earlier watchdog-free run passed 448; the sampler is a real hazard but not a complete explanation | no deterministic cutoff is established; separate instrumentation timing from the title transition with an authorized, minimally perturbing run | historical, not current | not re-estimated |
+
+| H5 | the repeated atlas failure is an early RenderChainPass gate (renderer not alive/dormant), not a failure inside the GPU worker | these are the wrapper's two early false returns; previous caller logs hid the distinction | disproven for the matched reproduction: the stage is `unsupported atlas data format`, after pipeline setup and with 10/12 targets | use the stage diagnostic | worker-stage rejection | one bounded run |
+### Active hypotheses (producer output and atlas interpretation)
+
+| # | cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|---|
+| H6 | descriptor 12/7 is an 8-byte RGBA16F texel in base-mode GNM Thin2DThin (tile index 14); source-derived layout is 128x64 macro tiles with 64-byte tile splitting | color-target path maps 12/7 to 8-byte RGBA16F; PS4-specific OpenGNM and shadPS4 sources map mode 14 to 2D thin, P8/16-bank macro mode 3, aspect 2, and eight split slices per 64-bpp microtile | descriptor proves 480x270, pitch 512, type 9, levels 0-0, word6=0; bounded live 1,310,720-B span is readable but entirely zero, so no guest texels exist to validate or detile; Mesa Bonaire am19 remains a non-equivalent oracle | trace producer plans and atlas consumer routing for page 17eaf00; determine whether this renderer mirrors the producer target | equation/extent consistency only; candidate pixels cannot be judged from this source span | moderate |
+| H7 | atlas upload can preserve the T# selector swizzle by applying descriptor selectors to the Vulkan image view | live word3 `0x94e00f2e` decodes selectors {6,5,4,7}; AMD selector enum maps that to B,G,R,A | no proof yet that atlas samples reach display; this is separate from tile address correctness | add selector mapping in a bounded design and verify a nonblack sampled target | channel order matches the T# descriptor | low |
+| H8 | The atlas source is zero because its same-frame producer draws are skipped as unknown shader routes, not because mode-14 detiling is wrong | route trace shows all three matching MRT writers (#11/#14/#22) are `kUnknown`; their descriptors reveal #11 samples `17a1f0000` (1920x1080, 12/0) and #14/#22 sample `17e9b0000` (480x270, 12/7), while all write `17eaf00` | previous byte dump proves only that the target was zero in one run; CPU writes and earlier-frame initialization remain unmeasured | compare PS/VS instruction and resource requirements with translator support; capture correct stage registers if a render route appears viable | immediate missing-producer route established; shader dataflow is partially decoded | moderate |
+| H9 | The producer programs need more than simply adding their addresses to the known-route table | exact stream has operations outside current translation: PS #11 has VOP2 op31, MIMG op39/1 and branches; PS #14 has MIMG op39 and VOP3 op321, while VS #22 fails translation; G12-71 maps its two MTBUF fetches from descriptor slot0, three SMRD loads (correctly identified in G12-77 as S_BUFFER_LOAD via s4:s7), and PARAM0-PARAM6 exports; G12-75/77 capture and map the referenced slot4 buffer. G12-79 joins the slot4 records to all seven PARAM exports; #22 VS fetch/interface provenance is statically resolved. G12-62 decodes #14/#22 image0/sampler2; #11 samples image0/4/5 with samplers2/4, plus IMAGE_LOAD_MIP image0. G12-63/64 captures PS #11 user data at 0x00000000ea8082f0 and joins d006->d00a (pointer +0, s16:s23 -> image slot4/sampler2, descriptor base 0x17ec30000) and d308->d312 (pointer +8 dwords, s20:s27 -> image slot5/sampler2, base 0x187ec0000). G12-65 maps d209/d212 as pointer +0 -> s0:s7 -> image slot0/sampler2; d242/d246 also reload pointer +0 before image slot0/sampler4. Other scalar loads build/overwrite overlapping ranges. Branches include execnz targets d026->d356, d131->d356, and d207->d236; VCCNZ branches d231->d236 and d238->d274; unconditional branch d235->d196. G12-66 maps #14/#22's captured inline image resource to user data s0:s7 / image slot0; sampler slot2 corresponds to the next four user SGPRs, whose words differ per program. Both image groups decode to 17e9b0000, 480x270, format 12/7, tile 14. Raw stage exports/interpolants agree: #14 VS exports PARAM0 and PS reads attribute0; #22 VS exports PARAM0-PARAM6 and PS reads attributes0-6. Base-mode runtime plus ISA sources: G12-60/61. G12-69 confirms the same 384-dword PS #11 stream in three captures and resolves all five MIMG sites to unique reaching definitions. | #22 PS attribute/texture semantics remain to be traced; G12-69 resolves all five #11 MIMG paths and G12-79 resolves #22 VS fetch/EXP provenance. Required instruction lowering is incomplete. | trace #22 PS attribute0..6 uses and establish minimum required operations; test lowering before routing | address-only route change cannot translate these writers correctly | moderate |
+| H10 | The access violation observed during the register retry terminated flboot before the atlas trigger | `logs/g12_atlas_shader_dump.log` has three generic VS dumps, then a `GUEST CRASH` report for access violation `0xc0000005` at RIP 0, tid 34980 | `CrashFilter` is first-chance; no saved process exit/stop transcript establishes whether the exception terminated the process | repeat with a monitor that persists process exit code and stop reason alongside the exception log | process exit follows the fault if terminal; otherwise the process remains alive until the supervisor cap | one bounded run plus transcript |
+| H11 | The bounded monitor stopped a still-running retry before the atlas trigger | the launch script has a 12-minute deadline and the run ended before any atlas-trigger marker | the matching retry log contains a first-chance access-violation report; the saved monitor status is missing | persist process exit code, stop reason, and elapsed time on the next run | process alive at cap means supervisor stop; exited process yields its exit code | one bounded run |
+| H12 | GFX7 weighted-sample MAC/MAD arithmetic can be represented by distinct SPIR-V multiply/add operations without contraction | G12-83 traces MAC/MAD multiply then add; G12-85 decorates both results with `NoContraction`, passes structural tests and standalone `spirv-val`; the existing suite's driver-acceptance test also passes | no G12 producer shader has run through this new path; SPIR-V validation does not establish pixel-equivalence, and packed-op RTZ edge behavior remains open | after producer bindings/interfaces are complete, translate and validate a captured producer module; compare output against a trusted GFX7 oracle | separate operations remain intact and produce matching output; otherwise refine rounding/ordering before routing | after remaining shader semantics are established |
+| H13 | The GFX7 packed f32-to-f16 RTZ conversion can be faithfully emulated with explicit integer bit operations | G12-86: AMD Sea Islands ISA specifies two-lane `V_CVT_PKRTZ_F16_F32` as round-toward-zero; IEEE RTZ implies finite overflow returns signed max finite; CLRX says GCN 1.0/1.1 half conversions support denormals. G12-87: Mesa's historical SI/CIK lowering preserves half subnormal conversion results (unlike VI+) | official ISA text found does not state the packed opcode's denormal/overflow edge cases; G12-88's AMD ROCm assembler references list PKRTZ syntax but no edge semantics; CLRX and Mesa evidence concern scalar conversion; no matching GFX7 oracle | pin instruction-specific denorm/overflow behavior from an authoritative GFX7 source or hardware; then compare integer helper edge vectors against that contract | RTZ boundaries, finite overflow, subnormal results, signed zero, infinities and NaNs agree with the target | moderate |
+| H14 | Producer #14 is the smallest viable first slice if its `IMAGE_SAMPLE_LZ` inputs can bind to a known host target and its PS subset translates | G12-52/58/66: PS `16da8ab00` has nine MIMG op39 samples, VOP3 321, image slot0/sampler slot2; VS translates. G12-85/92 add separate MAC/MAD lowering, explicit LOD 0, and VOP2 op5 `V_SUBREV_F32`; the captured PS translates with synthetic scalar binding `{12 -> 2}`. Writer targets `17eaf00`, format 12/7 (RGBA16F). | G12-93/95: both bounded attempts ended at flip 384 before the trace; runtime scalar mapping and whether `17e9b00` exists as a compatible host target remain unproven; no producer route or non-black output | observe actual #14 draw-time binding/target status; only bind an existing compatible host target, then require guest-run RGBA16F readback | translated pipeline samples the actual source, output is non-black, later atlas reader consumes host target; if absent, stay fail-closed | moderate |
 | G12-1 | FACT | The park's cutoff chain (logs/g12_cbdump4.log): world_title.xpps + heroine.xpps reads complete -> one cb walks with a 15-packet unknown-family burst (fence addrs as opcodes = mid-packet entry) -> DingDong -> silence; guest main spins at 0x61bbd2 (raw). Every clean run parks here. |
-| G12-2 | FACT | The desyncing cb's ENTRY dump (FL_G12_CBDUMP, 68 dwords) hand-decodes CLEAN (c0055000/NOP/c0054902-fence x4/c0053c00-wait x2/c0055800-release, spans consistent) - so the live walk consumed DIFFERENT bytes than entry: the game rewrote the ring mid-walk (H1a). |
-Park facts (skill ?5 ledger): every clean single-writer run parks at
-the same place; a double-writer run (stray instance on the same log)
-also parked; the cadence before the park is the 2.6fps crawl (G5-P6),
-so wall-clock park time (~2.5 min) is just crawl x 384 frames. The
-engine is ALIVE at the park (guest spins; host threads heartbeat) -
-this is a wait, not a crash. (2026-12-10)
+| G12-2 | DIAG (initial interpretation corrected by G12-10) | The cb ENTRY dump (FL_G12_CBDUMP, 68 dwords) hand-decodes CLEAN (c0055000/NOP/c0054902-fence x4/c0053c00-wait x2/c0055800-release, spans consistent), while a later live walk reports desync. This did not establish that both observations were the same invocation or that the producer rewrote the ring mid-walk; H1a remains a hypothesis pending a same-invocation comparison at the anomalous cursor. |
+| G12-3 | FACT | Baseline verification: clang-cl rebuilt `fl_tests` and `flboot`; CTest passed all 5/5 suites (1.65 s). |
+| G12-4 | ENV | Initial MSVC build attempt launched `cl.exe` without initialized standard-library include paths (C1083 for csetjmp/cstdint/vector); it stopped before tests ran. Retry under vcvars per STATE.md. |
+| G12-5 | FACT | MSVC verification succeeded via `build.bat`: full build completed and CTest passed all 5/5 suites (1.33 s); two existing C4996 and one C4244 warnings remain. |
+| G12-6 | FACT | Resumed the earlier task's controlled run (PID 19844, `FL_G12_CBDUMP=1`, update+base game root): it remained responsive at gate0 flip 384, with 9 `[g12-cbdump]` rows and no first-unknown snapshot. Captured 3 local window-owned screenshots in `logs/g12_user_capture_181601/`; this is the expected G12 park. Process stopped before a new run. |
+| G12-7 | FACT | The isolated `--present-test` completed 240 frames with exit 0 (`logs/g12_present_smoke_182204/run.log`); PrintWindow window captures succeeded but the sample frame is flat gray with a black left strip, not the expected distinctive test pattern. Capture works, but the synthetic-present visual path itself is suspect; no actual guest run has been launched after the stale process. |
+| G12-8 | DIAG | First-dump probe compile stopped at `std::min` because Windows headers define `min` as a macro; the test suite did not run. Replace with a macro-safe size comparison, then rebuild. |
+| G12-9 | FACT | Replaced `std::min` with a macro-safe comparison; clang-cl rebuilt `fl_tests` and `flboot`, all 5/5 CTest suites passed, and `git diff --check` was clean. |
+| G12-10 | FACT | The first double-dump run reached flip 384; the probe captured its first generic-family branch as clean EOP `0xC0055000` at dword 0, with 0 changed dwords. This does not test the later desync point and neither confirms nor disproves H1a. Next: skip known EOP and capture the later malformed word in the same cb. Run log: `logs/g12_doubledump1.log`; four local screenshots: `logs/g12_doubledump1_captures/`. |
+| G12-11 | DIAG | After refining the trigger to require a malformed type-3 header, clang-cl compiled the change but could not link `flboot.exe` (`lld-link: permission denied`); CTest did not run. Check for an open `flboot` owner before retrying. |
+| G12-12 | FACT | The prior `flboot` PID 32024 still owned the executable after the command was aborted; it was stopped after confirming it was this task's `--watchdog-seconds 300` run. Clang-cl then linked successfully, all 5/5 CTest suites passed, and `git diff --check` was clean. |
+| G12-13 | DIAG | Initial refined trigger still copied every post-video CB and captured the known `c0055000` clean EOP (`logs/g12_doubledump2.log`); run reached flip 352, then entered a long late-world/shader phase without further log progress. Stopped the run. Narrowed capture to exactly the previously observed 68-dword CB beginning `c0055000`, and restricted diffs to dwords at/after the anomaly cursor to exclude this executor's own earlier NOP rewrites. Build and 5/5 tests passed. |
+| G12-14 | DIAG | Constrained-probe run `logs/g12_doubledump3.log`: reached flip 352 and logged archive REQREADY #3 (state 5) followed by expected draw/pipeline activity, then no flip-384 or probe marker; the process accumulated CPU but made no further log progress during observation. Stopped it cleanly. No double dump was triggered, so H1a remains unconfirmed. The window capture at this stage (`logs/g12_doubledump2_captures/flcap_00004.png`) is the Sony Computer Entertainment title frame. |
+| G12-15 | FACT | Refined the probe to only snapshot a 68-dword CB starting with EOP `0xC0055000`, and only trigger on a nonzero malformed type-3 dword whose low address points back into that CB; diff begins at the anomalous cursor to exclude executor-written NOPs. Clang-cl build, CTest 5/5, and `git diff --check` pass. |
+| G12-16 | FACT | Found and fixed a watchdog perturbation: `DumpThread` suspended a target, then performed guarded reads, symbol lookup and `fprintf` before `ResumeThread`; the first reproduction stopped progressing with guest tid 35284 still reported Suspended. `thread_dump.cpp` now snapshots RIP/RSP and raw stack while suspended, resumes immediately, then formats/logs. Clang-cl rebuild, CTest 5/5, and `git diff --check` pass. The next watchdog-enabled run completed its sample but crashed at flip 3 on a separate null read, so it is not evidence about the late phase. |
+| G12-17 | FACT | Probe-enabled, watchdog-disabled run `logs/g12_stall_nowatch.log` sampled gate flips 352, 384, 416, and 448; archive REQREADY #4 reached state 8, archive `fh=11` reads passed 350 MiB, and later `fh=13` reads continued after 384. Seven more `submitAndFlip cbs=31` calls followed n=448 before the log ended; no freeze/crash was observed before the run was stopped. This refutes a fixed park at 352/384 in this run, not a later eventual park. |
+| G12-18 | FACT | Stream log + source order clarify the target mismatch: the 68-dword `cbe84000` buffer appears nested under a 541-dword parent and its recorded stream starts with DMA_DATA (not the EOP header selected by the old direct-buffer predicate). The same address was captured in an earlier run as a direct 68-dword EOP buffer, so address/size alone conflated reused contents. The parent stream contains counter stores to `cbe84030` and `cbe84080`, offsets +0x30/+0x80 within that IB. In the recorded nested layout those land in the payload of two count-preserving NOP packets, not their headers. The logs lack exact pre/post values; this is evidence of writes into IB payload locations, not evidence of a harmful desync. |
+| G12-19 | FACT | Added an opt-in probe at `ExecuteCounterPackets`: `RecordGnmStream` can snapshot 68-dword nested IB targets before the parent scan; overlapping HLE counter stores log old/new values; the same call compares target dwords after the scan. It is gated by `FL_G12_CBDUMP` and post-video decoder deletion; it changes no queue/ring semantics. clang-cl rebuilt `fl_tests` and `flboot`; CTest passed 5/5, `git diff --check` passed. |
+| G12-20 | FACT | In `logs/g12_nestedib_probe_nowatch.log`, the entry dump at the first post-video 68-dword buffer shows `c0054902` fence headers and self-targets `cbe84030` / `cbe84080`. Immediately after the dump in the same executor call, HLE logs `counter EXEC *cbe84030 = 1` and `*cbe84080 = 1`; source writes those values and replaces each consumed fence header with a count-preserving NOP. Thus the direct CB changes during the walk by expected instant-GPU self-consumption. This is not evidence of concurrent producer mutation or harmful nested-IB corruption. |
+| G12-21 | FACT | The watchdog-free run with the new nested probe reached gate flip 384, then logged seven further `submitAndFlip` calls and the known unknown-family/fence sequence; it emitted no `[g12-ibwrite]`, `[g12-ibdiff]`, or `[g12-ibwalk]` marker. After >60 s, the log mtime and last submit were unchanged while `flboot` remained CPU-active; the run was stopped. This is inconclusive for H1a because the probe compares only after a captured nested target overlaps an HLE counter write, and the observed 68-dword buffer was direct. No `flboot.exe` remains. |
+| G12-22 | FACT | Log comparison: the progressing watchdog-free `logs/g12_stall_nowatch.log` contains the same `0xcbe84080` unknown-family/WAIT sequence (at an earlier point), then advances through ring fetch 1588->1592, submits `cbs=24`, and reaches flips 416/448. The new nested-probe run reaches the same ring pointer and unknown-family row but then stops logging. The unknown-family row is therefore not, by itself, a deterministic stop condition; run-to-run timing/other state remains unresolved. |
+| G12-23 | FACT | Reworked the opt-in probe to snapshot the direct 68-dword EOP buffer at `ExecuteCounterPackets` entry (before stream recording) and diff all dwords after the walk; it logs up to eight direct samples. Nested 68-dword IBs are logged at entry and diffed after each of the first 64 post-video calls, independent of HLE-store overlap (at most eight targets/call). This bounds copying/logging and leaves queue semantics untouched. clang-cl rebuilt `fl_tests` and `flboot`; CTest passed 5/5 (1.35 s); `git diff --check` passed. The revised probe had not run at the time this row was entered. |
+| G12-24 | FACT | The revised watchdog-free run `logs/g12_direct_nested_probe_nowatch.log` reached gate0 flip 352, then later passed the previous 384 cutoff and advanced through flips 896 and 928; at the latest check it remained alive and submitting. This rules out a fixed park at 352/384 for this run. |
+| G12-25 | FACT | Probe markers: eight direct 68-dword samples each changed only at +0x30/+0x34, +0x80/+0x84, +0xd8, and +0xf4 with the repeated `0 -> 1` fence writes / `c0054902 -> c0051000` consumed-header rewrites. All 13 sampled nested 68-dword targets reported `changed=0 stores=0 write-samples=0`. This argues against a harmful concurrent mutation during these sampled walks but is bounded evidence, not universal proof. Window capture `logs/g12_direct_nested_probe_nowatch_captures/flcap_00000.png` is fully black; the title UI has not appeared. |
+| G12-26 | FACT (observation, corrected by G12-27) | After flip 928 the same run kept submitting and reached gate0 flip 2688. Over a 60s observation, log size changed by only 8 bytes and last-write time did not change, while PID 22656 remained alive and CPU time rose from 639.4s to 811.7s. At that observation point it appeared to have hit a cutoff; later inspection corrected this interpretation. |
+| G12-27 | FACT | Final host-thread sample showed the same process had resumed: three threads (IDs 35592, 33060, 13192) each consumed 4.38-4.84 CPU seconds during a 5s interval; log output advanced through gate0 flip 3712. The window capture remains only the earlier black frame at flip 928, so title visibility after resumption is unknown. `CloseMainWindow()` returned true, but the process remained after 3s and was force-stopped; verified no `flboot.exe` remained. The 60s log-silent period after 2688 was transient, not a confirmed terminal park. Thread stacks were not captured, so the cause of the quiet interval remains unknown. |
+| G12-28 | FACT | Inspection of the post-quiet log segment showed active `g5-exec` draw processing (through draw #136) and another `submitAndFlip cbs=31`; this confirms work resumed, not that a title or menu is visible. No post-resumption window capture exists. |
+| G12-29 | FACT | Second no-watch capture attempt (`logs/g12_late_stage_nowatch.log`) ran for the 360s monitor budget and reached gate flips through n=3456, but not the n=3712 capture trigger. The process remained present at timeout and was stopped; no capture was produced and no `flboot.exe` remains. Its log is ~64.7 MB; this does not establish a terminal park or title visibility. |
+| G12-30 | FACT | Source inspection confirms `[gate0-flip]` FNV-1a covers the full 1920x1080x4 buffer passed to `PresentFrame`. Recomputing FNV over repeated bytes `00 00 00 ff` yields `792bed5a3f02a383`, exactly matching samples n=896, 928, 960, 2688, 3456, and 3712 across both runs. Therefore the presented buffer is uniform opaque black at all those sample points. Draw logs exist, but do not demonstrate those draws reached the scanout buffer. The title/menu is not visible; this redirects the display investigation toward draw/composite output, not ring-consumption semantics. |
+| G12-31 | FACT | In `g12_late_stage_nowatch.log` and `g12_direct_nested_probe_nowatch.log`, the first six `[g7-chain]` readbacks report `nonblack=0`; each pass chain therefore reads back black before the final `PresentFrame` copy. Both logs, `g12_stall_nowatch.log`, and six `park_run` logs repeat `atlas pass failed mrt=187ec00 tex=17eaf0000`. The failure is after the atlas pipeline-build log, but `RenderChainPass`'s false result has no branch detail; source allows later failures in Vbuf/target allocation (12-target cap), atlas texture handling, descriptors, or Vulkan submit/wait. Saved G11 descriptors prove earlier 1x1 BC1 and 128x32 BC3 shapes, not the failing G12 descriptor. Do not assign a root cause or change ring semantics; branch-specific diagnostics would require separately authorized source edits. |
+| G12-32 | FACT | In `g12_direct_nested_probe_nowatch.log`, sampled gate0 hashes vary at n=32 through n=352, then n=384 matches the exact opaque-black hash. The separate n=352 window capture from `g12_doubledump2_captures/flcap_00004.png` shows the Sony Computer Entertainment logo, not the game menu. This pins an observed video/logo-to-black transition around flip 384, but not its cause. |
+| G12-33 | FACT | Added diagnostic-only chain failure stages covering the RenderChainPass alive/dormant gates and every RenderChainOnGpu false return. Atlas texture setup now preserves its failing substage (descriptor/format/layout, Vulkan image/view, or staging capacity). The first atlas failure logs that stage plus the decoded raw descriptor dimensions/data+number formats/tile/mips, route texture address/format, MRT page, target count, and staging capacity. No rendering or ring/fence decisions changed. clang-cl build succeeded and CTest passed 5/5; bounded live reproduction remains. |
+| G12-34 | DIAG | The first monitor invocation failed in PowerShell `Start-Process` argument validation because the script reused its automatic `$args` variable; no guest start was issued. Retry with a distinct variable and verify process state before launch. |
+| G12-35 | DIAG | The retry launched the update eboot with the update+base game root (PID 34232). Its `/in_archive/dialogue/splash_america.wem` resolve failure is also present at the same boot stage in both previous G12 logs, so it is not a new invocation regression. |
+| G12-36 | FACT | At 22:23:56, PID 34232 had been active for 7m26s and reached gate0 flip 256 with repeated draw/pipeline activity, but no atlas failure-stage line had appeared. The intended six-minute external monitor did not stay attached to the detached child, so the process exceeded its cap; stop it now and verify exit. This run does not reproduce the previous atlas failure within the observed interval, and does not yet live-verify the diagnostic logger. |
+| G12-37 | FACT | PID 34232 was stopped, and a follow-up process query returned `NO_FLBOOT_PROCESS`. The run log ends during normal ring/fence output at n=256; searches found neither the new `[g7-chain] atlas failed stage=` line nor the old `atlas pass failed` line. |
+| G12-38 | FACT | The first run omitted `FL_G12_CBDUMP=1`; both earlier G12 logs used for comparison contain 99 `[g12-*]` probe rows, while the new run contains none. This is a reproduction-setup difference, not evidence about the failure cause. Next, match the prior probe flag and run under an attached, bounded monitor. |
+| G12-39 | FACT | The matched `FL_G12_CBDUMP=1` run (`logs/g12_atlas_stage_diag_probe.log`) reached its 600s supervisor cap at gate0 flip n=384 with 50 `[g12-*]` rows and neither `[g7-chain] atlas failed stage=` nor the old `atlas pass failed` line. Its n=384 sample has head `0d 00 0d ff` and FNV `9c5e8d60a0d917ca`, unlike the opaque-black FNV `792bed5a3f02a383` in the other run; behavior is run-dependent. The supervisor terminated PID 14860, and a process query returned `NO_FLBOOT_PROCESS`. The diagnostic has not yet been triggered live. |
+| G12-40 | FACT | Failure logging now reports `ChainRoute::targetPage`, which preserves the original guest MRT across the atlas scratch-plan substitution; it no longer risks reporting the synthetic scratch page. The atlas route test asserts the retained page. This only adds diagnostic context, not rendering behavior. `build.bat` rebuilt all targets and CTest passed 5/5; existing MSVC warnings remain. |
+| G12-41 | FACT (correction) | The matched diagnostic run did execute `ExecuteChainPasses` (unconditionally called from `libgnm_submit.cpp`): it emitted six `[g7-chain] frame passes` readbacks, all `nonblack=0`, and later built PS `16da98f00` repeatedly through G5 draw #1027, with no atlas-failure line. The run's n=384 hash differs from the earlier opaque-black sample, but no window image was captured. The earlier G12-39 marker count was miscounted (90 `[g12-*]` rows, not 50); no separate `FL_G7_CHAIN_DRAW` flag exists. This run did not reproduce the intermittent atlas failure and cannot identify the n=384 image. Next: make a bounded capture run and inspect actual frames. |
+| G12-42 | FACT | The latest `build-clang.bat` rebuilt the current source (including guest-MRT retention) and all 5 CTest targets passed. |
+| G12-43 | FACT | A matched `FL_G12_CBDUMP=1` run reproduced the atlas failure in `logs/g12_menu_capture_probe.log`: `unsupported atlas data format`, MRT `187ec00`, texture `17eaf0000`, descriptor 480x270, data format 12, number format 7, tiling index 14, mip 0; 10/12 targets existed and stage capacity was 518400 bytes. Six chain readbacks remained `nonblack=0`; gate0 output was opaque black at n=416 through 960. The only window capture (`g12_menu_capture_probe/flcap_00000.png`) is black at startup, not a menu. The monitor waited 60s after the failure then stopped the still-running guest (return code 1 is supervisor termination, not a guest crash). Existing atlas upload supports only BC1/BC3 and copies guest bytes as linear; the separate color-target path maps pair (12,7) to 8-byte RGBA16F. A format mapping alone is unsafe; resolve tile layout and staging requirements first. |
+| G12-44 | INFERRED (layout, not guest-byte verified) | Raw words decode as base `17eaf0000`, 480x270, pitch 512, depth 1, type 9, data/number 12/7, tile 14, mip 0, selectors {6,5,4,7}, word6=0 (alt off). PS4-specific shadPS4/OpenGNM sources map tile 14 to 2D thin, P8_32x32_16x16, and for 64bpp/1 sample compute macro mode 3 (1x1_16_DUP): 16 banks, aspect 2, 128x64 macro tiles. Tile split is 64 B, so each 512-B 8x8 microtile spans 8 split slices. Pitch 512 and padded height 320 imply 1,310,720 B storage; linear output is 1,036,800 B. Base is 64-KiB aligned; word6 disables alt-tile mode. These are descriptor/reference-derived, not guest-byte verified. References: shadPS4 `resource.h`, `texture_cache/tile.h`, `host_shaders/tiling.comp`; OpenGNM `gnm_types.h`, `tilemodes.c`, `surface.c`. |
+| G12-45 | DIAG (correction) | The first model's hand expectation for (0,64) was wrong (268288 is the corrected value), but source review found a more important omission: it treated each 512-byte microtile as one macro-tile contribution and skipped GNM mode 14's 64-byte tile split. The first model's address outputs/uniqueness result are invalid; no implementation may rely on them. Rebuild from the complete source formula including split slices. |
+| G12-46 | DIAG | Rebuilt the coordinate map from the complete PS4-specific OpenGNM `ComputeSurfaceAddrFromCoordMacroTiled` and matching shadPS4 `tiling.comp` steps: 64-B tile split, eight split slices, P8 pipe config, 16-bank formula, and mode-3 aspect-2 macro geometry. All 163,840 coordinates of padded 512x320 map to unique 8-byte-aligned addresses within the 1,310,720-byte extent; highest byte start is 1,310,712. This verifies internal equation/extent consistency only, not the live guest range or bytes. Mesa's Bonaire `bpe8/am19` equation differs and cannot be used as an equivalent PS4 mode oracle. Next: bounded guest range/data probe and candidate linearized readback. |
+| G12-47 | FACT | The bounded live `FL_G12_ATLAS_RAW_DUMP` probe fired before the reproduced failure in `logs/g12_atlas_live_span_probe.log`: `ReadableRange(0x17eaf0000, 1,310,720)` passed and the exact span was dumped (`fnv=96deca0f23b22325`, 1,310,720 bytes). Independent byte counts found all 1,310,720 bytes and all 327,680 dwords were zero (SHA-256 `439292e489a0a35e4a3a0fe304ea1a680337243fa53b135aa9310881e1d7e078`). The address is within the HLE direct window `[0x80000000,0x1c4000000)` at offset `0xfeaf0000`; readability does not establish initialized texture data. No detiling/readback comparison is valid for an all-zero source. The matched atlas failure reproduced immediately after the probe. |
+| G12-48 | FACT / SUPPORTED | In the same run, draw #11 targets MRT page `17eaf00`, while the atlas descriptor samples base `17eaf0000`. `ExecuteDrawPlans` renders movie-owned surfaces and selected chain routes; the atlas route currently uploads guest bytes. This supports an unpopulated producer target as the reason the sampled span is zero, but draw #11's route and CPU writes are not yet excluded. Window captures show the Sony/Sucker Punch boot sequence, not a game menu. Next: trace same-frame producer/consumer plans and matching ChainTarget availability. |
+| G12-49 | FACT | Added opt-in `FL_G12_ATLAS_ROUTE` logging for the matching atlas reader, every same-frame MRT writer for page `17eaf00`, and whether the Vulkan chain already owns that source page. Route metadata tests include atlas number format and tile mode; clang-cl built the test and boot targets and CTest passed 5/5. The first route-only guest run was stopped at its 300-second cap before any target trace or atlas failure appeared; its window capture shows the boot logo sequence. The monitor script's `Get-Content -Tail -Raw` combination was invalid, so it did not stop early on the marker. The corrected monitor retry reached gate0 flip 256 in 360s but still ended before the atlas route/failure; no route marker appeared. This is another timing-limited, inconclusive run. |
+| G12-50 | FACT | The corrected 720s route-trace run fired in `logs/g12_atlas_route_trace_final.log`: reader PS `16da98f00`, source `17eaf0000`, data/number 12/7, tile 14, target page `187ec00`, `target-exists=0`. Same-frame writer plans #11, #14, and #22 target `17eaf00`, each 480x270 color pair 12/7, but PS programs `16dab7100`, `16da8ab00`, and `16da8de00` route to kUnknown. `ExecuteChainPasses` skips unknown programs; therefore these guest MRT producer plans are not rendered into a host chain target. The source span was entirely zero in G12-47 and is directly the page the atlas later samples. This pins the immediate failure to missing producer-pass routing/rendering, not tile layout. No guest title menu observed. Next: capture the three producer plans' full user-data/resources and determine the minimum shader/resource support; keep detiling out until producer pixels exist. |
+| G12-51 | FACT | The bounded follow-up `logs/g12_atlas_producer_metadata.log` recorded plans #11/#14/#22 from the same frame as the atlas reader, then reproduced `unsupported atlas data format`; the supervisor stopped PID 21472 after the marker and confirmed it stopped. All three writers output 480x270 to page `17eaf00` with color-buffer words `pitch/slice/info/attrib=0x03f0003f/0x000009ff/0x00040f30/0x000001ce`. Their PS user-data T#s decode as: #11 reads base `17a1f0000`, 1920x1080, format 12/0, tile 14; #14 and #22 read base `17e9b0000`, 480x270, format 12/7, tile 14. PS user data words 8-15 differ per plan and are recorded verbatim in that log; route classification remains kUnknown. This describes resources but does not prove shader meanings, actual guest target writes, or why the source bytes are zero. |
+| G12-53 | DIAG | Static review of G12-52 binaries and current `gcn_spirv_ps.cpp`/`gcn_spirv_values.cpp`: PS #11 VOP2 op31 is not emitted by current `EmitValueOp`; MIMG op39 and op1 are rejected. PS #14 MIMG op39 is rejected and VOP3 unified op321 is not canonicalized by the PS translator. PS #22 uses VOP3 op321 and its VS also fails translation. AMD Sea Islands/GFX7 and the PS4 shadPS4 map identify op321 as V_MAD_F32 and MIMG 39 as IMAGE_SAMPLE_LZ; see G12-60. The seven MIMG op32 instructions in #22 all decode to image slot 0/sampler slot 2, not three separate image slots. Address-only route registration cannot resolve these translation/resource gaps; no rendering behavior changed. |
+| G12-52 | FACT / DIAG | `logs/g12_atlas_shader_dump.log` captured same-frame PS/VS binaries and plan VS user-data for #11/#14/#22 before reproducing the atlas failure; PID 31176 was supervisor-stopped and verified gone. Full code spans are 382/154/122 dwords for PS #11/#14/#22. PS #11 contains VOP2 op31, MIMG op39 and op1, branches and SMRD loads; #14 contains nine MIMG op39 instructions, VOP3 op321 and VOP2 op32; #22 contains seven MIMG op32 instructions (all decode to image slot 0 and sampler slot 2), VOP3 op321, and 37 VINTRP operations. Current translator lacks MIMG 39/1 and VOP3 321 paths, and VOP2 op31. AMD Sea Islands/GFX7 and the PS4 shadPS4 map identify VOP3 321 as V_MAD_F32 and MIMG 39 as IMAGE_SAMPLE_LZ; see G12-60. VS #11/#14 translate under the subset; VS #22 does not. The dump passed zero rsrc1/rsrc2, so no register allocation/resource execution proof is present. No format/detile or producer route fix was made. clang-cl build and CTest 5/5 passed before the run. |
+| G12-54 | DIAG | The opt-in retry intended to capture actual resource-register packets ended before the atlas route/failure trigger; it only emitted three earlier VS dumps (`logs/g12_atlas_shader_dump.log`). Its cause is unresolved, so it does not establish a guest crash or any shader-register values. The address-filtered bounded dump facility remains, but the resource-register probe is not verified. No flboot process remains. A subsequent clang-cl build succeeded, `git diff --check` was clean, and CTest passed 5/5. No producer route or detile behavior changed. |
+| G12-55 | FACT | Compaction audit verification on 2026-12-11: `build.bat` rebuilt the MSVC targets and CTest passed 5/5; clang-cl build reported no work and CTest passed 5/5. Direct unit totals are 566 MSVC and 567 clang. The worklist has 510 imports, 483 named. No guest process was launched; `tasklist` confirmed no `flboot.exe`. |
+| G12-56 | FACT / DIAG | Retry artifact audit: `logs/g12_atlas_route_trace_retry.log` has three earlier generic VS dumps and no matching producer PS/VS dumps, atlas-route marker, `GUEST CRASH`, or `GUEST_EXIT`; `logs/g12_atlas_route_retry_capture_monitor.log` records 12 screenshots and its `.err` file is empty, but neither records process exit or supervisor stop. The separate `logs/g12_atlas_shader_dump.log` has one `GUEST CRASH` report, but it is not the route-retry log and cannot be attributed to that retry. Thus the retry's actual terminal condition remains UNKNOWN; do not classify it as a guest crash or confirmed timeout. |
+| G12-57 | FACT / CORRECTION | Re-audited G12-54: the bounded register-retry launch script `g12_atlas_shader_dump.ps1` writes `logs/g12_atlas_shader_dump.log`. This matching log has only three generic VS dumps, no producer PS/VS dumps or atlas marker, then a `GUEST CRASH` report (access violation `0xc0000005`, RIP 0, tid 34980). The report proves the first-chance `CrashFilter` observed an access violation, not that the process exited; the saved harness status is missing. `g12_atlas_route_trace_retry.log` is a separate earlier retry with no crash marker. This corrects G12-56's mistaken separation of the runs. The actual terminal condition and producer resource-register values remain UNKNOWN. |
+| G12-58 | FACT / DIAG | Bounded run `logs/g12_atlas_resource_register_capture_20261211_020607.log` captured full PS/VS code streams and actual stage registers for all same-frame producer pairs. PS #11/#14/#22 spans are 382/154/122 dwords; VS #11/#14/#22 are 22/22/62 dwords. Registers: #11 VS `rsrc1/2=002c0001/00000008`, PS `002c0144/0000001c`; #14 VS `002c0001/00000008`, PS `002c0086/00000020`; #22 VS `002c0145/00000010`, PS `002c0045/00000018`. Raw log lines 33113-33116 identify all three writers targeting `17eaf00`; line 33124 rejects the atlas as unsupported data format (fmt 12/7, tile 14). No `GUEST CRASH`/`GUEST_EXIT` marker: monitor records the process alive until the 25-minute cap and supervisor stop; afterward `flboot.exe` was absent. The monitor's `atlas_failure=False` heartbeat missed the failure line that direct log scan confirms, so its trigger flag is unreliable; the raw log is authoritative. No route, shader, ring/fence, or detile behavior changed. |
+
+| G12-59 | DIAG / SUPERSEDED | Initial comparison used the AMD GCN3 table, where VOP2 31/32 are `V_ADD_F16`/`V_SUB_F16`. That was a generation-specific candidate, not a verified guest decode; G12-60 corrects the PS4/GFX7 interpretation. No rendering behavior changed. |
+| G12-61 | DIAG | OpenGNM documents the 16-byte `GnmShaderFileHeader`: magic `Shdr` at +0, stage at +8, header dword count at +9, aux at +10, and Base/NEO target mode at +11. Added opt-in scanning of the readable 64-KiB prefix before each captured atlas shader code pointer. Bounded capture `logs/g12_atlas_resource_register_capture_20261211_025403.log` found zero plausible headers for all six VS/PS programs. ADR-004 pins this title/runtime to base PS4 and HLE `sceKernelIsNeoMode()` returns 0, supporting GFX7 for this run; the shader-file targetgpumodes flag remains unobserved. It also captured live registers, writers #11/#14/#22, and the atlas rejection, then supervisor-stopped the still-running guest; no guest-crash result. `flboot.exe` is stopped. MSVC/clang CTest 5/5; 567/568 unit tests. Probe is diagnostic only; no translator, route, render, ring/fence or detile changes. |
+| G12-60 | FACT / DIAG | AMD Sea Islands/GFX7, corroborated by shadPS4, identify VOP2 31=`V_MAC_F32`, 32=`V_MADMK_F32` (extra literal), MIMG 1/39/32=`IMAGE_LOAD_MIP`/`IMAGE_SAMPLE_LZ`/`IMAGE_SAMPLE`, VOP3 321=`V_MAD_F32`. Captured PS #14 op32 instructions are 2 dwords with literals, matching decoder alignment. Added opcode names and name/literal tests; MSVC/clang CTest 5/5 (567/568 unit tests). Supersedes G12-59's GCN3 assignment. OpenGNM documents Base=GFX7, NEO=GFX8; ADR-004 pins this title/runtime to base PS4 and HLE `sceKernelIsNeoMode()` returns 0, supporting GFX7 for this run. The shader-file targetgpumodes flag remains unobserved; see G12-61. No translator/route/render/ring/fence/detile change; resources, interfaces and PS #11 control flow remain unresolved. Sources: [AMD Sea Islands ISA](https://docs.amd.com/v/u/en-us/sea-islands-instruction-set-architecture_0), [LLVM GFX7 tables](https://rocmdocs.amd.com/projects/llvm-project/en/latest/reference/AMDGPU/AMDGPUAsmGFX7.html), [shadPS4 opcode map](https://github.com/shadps4-emu/shadPS4/blob/e16a59be/src/shader_recompiler/frontend/opcodes.h), [OpenGNM shaderbinary](https://ps4-opengnm.github.io/opengnm/reference/shaderbinary/). |
+
+| G12-62 | FACT / DIAG | Decoded captured producer `rsrc1/rsrc2` with Sea Islands/GFX7 register fields. Per VS/PS (allocated VGPRs, allocated SGPRs, USER_SGPR count): #11 VS (8,8,4), PS (20,48,14); #14 VS (8,8,4), PS (28,24,16); #22 VS (24,48,8), PS (24,16,12). `SCRATCH_EN=0` for all six. Walked raw streams: PS #14's nine `IMAGE_SAMPLE_LZ` and PS #22's seven `IMAGE_SAMPLE` all use `srsrc slot0/sampler slot2`; #11's four `IMAGE_SAMPLE_LZ` ops use image slots 0/4/5 and sampler slots 2/4, while its separate `IMAGE_LOAD_MIP` uses image slot0 (sampler field zero). #11 declares 14 user SGPRs, and `s_load` instructions use pointer pair s12:s13 to load groups including s16-s23 and s20-s27, which correspond to non-user image slots 4/5. This narrows the binding path but does not prove loaded descriptor contents, PS #11 branch/dataflow semantics, or correct SPIR-V lowering. Synthetic MIMG and SMRD tests now pin the captured nonzero srsrc/ssamp operands and #11 d006/d308 loads (`s12:s13` -> `s16..s23` / `s20..s27`); MSVC and clang CTest both pass 5/5 (567/568 direct unit tests). References: [Sea Islands register guide](https://dtsheet.com/doc/1443728/sea-islands-family-3d-compute-register-reference-guide), [LLVM GFX6-GFX9 resource fields](https://releases.llvm.org/7.0.0/docs/AMDGPUUsage.html). No producer route/render/detile change. |\n\n| G12-63 | FACT / DIAG | Added an `FL_G12_ATLAS_ROUTE`-gated, one-shot 256-byte read of PS #11's user-data pointer pair (`s12:s13`) at the same-frame atlas writer, guarded by `ReadableRange`; it logs eight dwords per line and changes no rendering behavior. Updated `docs/testing.md`. Clang-cl rebuilt `fl_tests` and `flboot`; clang CTest passed 5/5. Subsequent `build.bat` rebuilt all MSVC targets and CTest passed 5/5. MSVC emitted the existing `getenv` deprecation and uint64-to-uint32 conversion warnings in `libgnm_chain_exec.cpp`; no build failures. Bounded run `logs/g12_atlas_resource_register_capture_20261211_033311.log` captured pointer `0x00000000ea8082f0` and all 64 dwords; groups resembling 8-dword descriptors appear at +0x00, +0x20, +0x80, +0xc0, and +0xe0. The matching atlas failure was reproduced; monitor records `SUPERVISOR_STOPPED_AFTER_CAPTURE`, not guest exit, and `tasklist` confirms no process remains. |
+| G12-64 | FACT / INFERRED | Byte-level join of the captured PS #11 stream and live pointer block: SMRD d006 (`s_load_dwordx8 s16, s[12:13], offset 0`) immediately precedes MIMG d00a, whose raw operands select image slot 4 and sampler slot 2; the eight loaded dwords match block +0x00. SMRD d308 loads dwordx8 into s20 from s[12:13] offset 8 dwords (+0x20 bytes), immediately preceding MIMG d312 selecting image slot 5/sampler slot 2; loaded dwords match block +0x20. Those descriptors decode to bases 0x17ec30000 and 0x187ec0000 respectively. This establishes two concrete descriptor-to-sample paths in this captured execution, not full PS #11 control flow. No route, rendering, detiling, ring, or fence behavior changed. |
+| G12-65 | FACT / DIAG | Reassembled all 382 captured PS #11 dwords and walked raw instruction boundaries/operands in the capture. The two G12-64 paths remain byte-matched. A third direct load at d209 loads eight dwords from pointer offset 0 into s0:s7; d212 samples image slot0/sampler2. At d242, the same pointer offset is loaded into s0:s7 before d246 samples image slot0/sampler4. Other SMRDs load pointer offsets 16/20/24/28 dwords, perform indirect loads through s0:s1 or s4:s5, and overwrite portions of s0-s23; examples include d028/d030/d059/d062/d063/d067, d133/d136, d241/d248/d251/d252/d274/d277/d278. Branch targets include execnz d026->d356, d131->d356, and d207->d236; VCCNZ d231->d236 and d238->d274; unconditional d235->d196. The branch-sensitive reaching definition of every descriptor at each MIMG remains unresolved; treat this as a raw map, not full dataflow proof. No behavior change. |
+
+| G12-66 | INFERRED | Joined the captured #14/#22 DrawPlan PS user data with their raw MIMG operands: both use image slot0 and sampler slot2. Under the measured slot law, the image resource is direct user data s0:s7 (words 0-7); sampler slot2 resolves to s8:s11 (words 8-11), whose values differ between #14 and #22. The image words decode with the existing GNM image descriptor decoder to base 0x17e9b0000, 480x270, format 12/7, tile 14 for both. Raw shader streams also show a matching varying interface: #14 VS exports PARAM0 and its PS interpolates attribute0; #22 VS exports PARAM0-PARAM6 and its PS interpolates attributes0-6. This does not establish sampler bit semantics or full #22 VS input/dataflow. No shader translation or routing change. |
+
+| G12-67 | FACT / DIAG | Wake-up preflight: a direct PowerShell `Get-Process flboot` query returned no process, so offline shader analysis can proceed without relink/run contention. Web reference search found OpenGNM's `GnmSampler` layout: 16 bytes/four dwords with clamp/filter/LOD/border fields; this is reference metadata only and does not yet interpret the differing captured sampler words. No code or guest behavior changed. |
+
+| G12-68 | FACT / CORRECTION | Extracted PS #11's raw 384-dword stream from all three resource captures (`20261211_020607`, `025403`, `033311`); each has the same SHA-256 `b51ffb5b7676085a62cb71c1d0be35f5d7f08b467d6430dae3f945a66ea385ea`. The raw MIMG instruction dword indices are 10 (op39 image4/sampler2), 36 (op1 image0), 212 (op39 image0/sampler2), 246 (op39 image0/sampler4), and 312 (op39 image5/sampler2). The earlier `d00a` denotes hex 0xA=decimal 10, while other notes used decimal offsets; this mixed notation was misleading but does not change the matching instruction. Use decimal dword indices consistently in new analysis. No shader or runtime behavior changed. |
+
+| G12-69 | FACT / DIAG | Parsed the byte-identical 384-dword PS #11 stream into a CFG through `s_endpgm`: 295 instructions are reachable, all seven SOPP branches have valid instruction targets, and SGPR reaching definitions converge in three passes. At dword 10, `IMAGE_SAMPLE_LZ` image slot4 (s16:s23) comes from `s_load_dwordx8` at dword 6, pointer +0x00 (descriptor base 0x17ec30000), while sampler slot2 (s8:s11) is direct user data. Dword 36 `IMAGE_LOAD_MIP` image slot0 (s0:s7) uses initial PS user data (base 0x17a1f0000). Dword 212 samples image slot0 loaded at dword 209 from pointer +0x00 (base 0x17ec30000), sampler2 direct user data. Dword 246 samples image0 loaded at dword 242 from pointer +0x00 and sampler slot4 (s16:s19) loaded at dword 241 by `s_load_dwordx4` from pointer +0x40; captured sampler words are `00000892,00fff000,06500000,00000000`. Dword 312 samples image slot5 (s20:s27) loaded at dword 308 from pointer +0x20 (base 0x187ec0000), sampler2 direct user data. No sampled image/sampler SGPR has a competing reaching definition in this CFG. This is static bytecode/dataflow evidence joined to the captured live pointer block, not proof of pixel output or complete graphics semantics. No runtime behavior changed. |
+
+| G12-70 | FACT / DIAG | Decoded the captured #11 sampler words using OpenGNM's four-dword `GnmSampler` field map (register 2: XY mag/min bits 20/22, Z bits 24, mip bits 26) and corroborating shadPS4 GFX7 enum values. Sampler2 words (`00000892,00fff000,05000000,00000000`) mean point XY magnification/minification, point Z, and point mip filtering. Sampler4 (`00000892,00fff000,06500000,00000000`) keeps words 0/1/3 identical but uses bilinear XY magnification/minification, linear Z, and point mip filtering. This identifies state differences, not which shader branch/pixel needs which filter. References: https://ps4-opengnm.github.io/opengnm/reference/sampler/ and https://ps4-opengnm.github.io/opengnm/reference/types/; shadPS4 `resource.h` enum corroborates values. No translator, routing, or render behavior changed. |
+
+| G12-71 | FACT / DIAG | Joined writer #22's captured VS program address `16da92800` to its byte stream and live `vsud` words. The stream has two MTBUF instructions, both `srsrc=0` (descriptor s0:s3), `vaddr=v0`, one XYZW fetch into v1 and one XY fetch into v5. It also has three SMRD scalar loads through user SGPR pair s4:s5 at dword offsets 0, 16, and 24, defining s28:s43, s16:s23, and s24:s27 respectively; these values then feed VOP and VOP3 arithmetic. The shader ends with seven EXP targets PARAM0-PARAM6, matching the PS interpolation interface recorded in G12-66. The second user-data group and pointed-to memory contents, exact vertex-buffer interpretation, and per-export source semantics are not established by this static join. No translator or route change. |
+
+| G12-72 | FACT / DIAG | Re-walked #22 VS with correct literal-dword consumption and decoded raw EXP operands through `s_endpgm`. Dword 21 exports raw target 12 with source v1:v4 (the preceding XYZW MTBUF fetch); dwords 39/41/43/45/47/49/51 export raw targets 38/37/36/35/34/33/32 with source tuples respectively `[v22,v23,v7,v0]`, `[v3,v4,v8,v0]`, `[v14,v15,v9,v0]`, `[v16,v17,v10,v0]`, `[v18,v19,v11,v0]`, `[v20,v21,v12,v0]`, and `[v5,v6,v13,v0]`. The raw target-32..38 order matches PARAM0..6 from G12-66; target 12 is left semantically unnamed pending an ISA export-target reference. This maps operands, not complete VGPR source provenance. No runtime behavior changed. |
+
+| G12-73 | FACT / DIAG | LLVM's AMDGPU GFX7 EXP target reference maps target 12 to `POS0` and targets 32-63 to `PARAM0`-`PARAM31`. This resolves G12-72's extra VS export: dword 21 is POS0 from v1:v4; dwords 39..51 export PARAM6..PARAM0 in descending order as mapped there. Review of all three resource-capture logs found the #22 `vsud` values and shader stream but no dump of the memory addressed by the second user-data group; its fetched constants/metadata remain unavailable. Reference: https://releases.llvm.org/23.1.0/docs/AMDGPU/gfx7_tgt.html. No code/runtime behavior changed. |
+
+| G12-74 | FACT / DIAG | Added a one-shot `FL_G12_ATLAS_ROUTE`-gated #22 VS data probe. Initial review treated the SMRD base as an `s4:s5` address; G12-77 corrects that reading to an `s4:s7` buffer resource descriptor. The probe decodes VS buffer descriptors at user-data slots 0 and 4 and dumps only their descriptor-sized contents (max 256 bytes each), range-checked. No draw/routing behavior changes. Rebuilt and passed CTest 5/5 in both MSVC and clang trees. |
+
+| G12-75 | FACT / DIAG | Bounded capture `logs/g12_atlas_resource_register_capture_20261211_040532.log` reached all six shader scans and writers #11/#14/#22; monitor terminal is `SUPERVISOR_STOPPED_AFTER_CAPTURE` (no guest exit/crash), and `flboot.exe` is stopped. The one-shot probe read VS descriptor slot0 at `c8f122f0` (stride16, 9 records, 144 bytes) and slot4 at `c8f123b0` (stride16, 7 records, 112 bytes). Slot0's first three float4 records decode as `[3,-1,0,1]`, `[-1,3,0,1]`, `[-1,-1,0,1]`; static bytecode maps its first fetch to v1:v4 and POS0. G12-77 corrects the provisional interpretation of s4:s5 as an address: the relevant SMRD instructions use the four-SGPR buffer descriptor s4:s7. The atlas still rejects `17eaf0000` as format 12/7, tile14. No rendering/routing behavior changed. |
+
+| G12-76 | FACT / DIAG | Provisional join of #22's three SMRD loads to the slot4 buffer contents found that x16 at dword offset0, x8 at offset16, and x4 at offset24 span 28 dwords/112 bytes. G12-77 identifies these as S_BUFFER_LOAD operations using the four-SGPR descriptor, superseding this row's incorrect 64-bit SBASE/address interpretation. No shader translation/routing change. |
+
+| G12-77 | FACT / DIAG | Decoded the three #22 VS SMRD opcodes using the GFX7 encoding table: opcodes 10/11/12 are S_BUFFER_LOAD_DWORDX4/X8/X16, not S_LOAD. All use `sbase=4`, hence the four-SGPR resource descriptor `s4:s7` (G12-71's 's4:s5 address' phrasing was incorrect). Live VS user data s4:s7 is exactly descriptor slot4: base `c8f123b0`, stride 16, 7 records, 112 bytes. The loads are x16 at dword offset0 to s28:s43, x8 at offset16 to s16:s23, and x4 at offset24 to s24:s27, covering the full seven-record slot4 buffer. This resolves the address-width question and confirms the data block available in G12-75 is the SMRD resource. Updated the opt-in probe to report decoded `s4:s7` descriptor fields, not an invalid 64-bit `s4:s5` pointer. The two MTBUF fetches use descriptor s0:s3; remaining vertex-fetch layout and VGPR-to-PARAM provenance still need tracing. References: https://www.techpowerup.com/gpu-specs/docs/amd-sea-islands-isa.pdf and https://llvm.org/docs/AMDGPU/gfx7_sbase_382fdf.html. No shader translation/routing change. |
+
+| G12-78 | SUPERSEDED / DIAG | Initial static join correctly identified slot4 Z constants and EXP targets, but misclassified VOP2 src0 scalar operands as VGPR indices and therefore reported false uninitialized VGPR pairs. Correct operand fields and the complete PARAM map are recorded in G12-79. |
+
+| G12-79 | FACT / DIAG | Corrected #22 VS d024..d038 using the VOP2 field split (src0 is SGPR-capable; src1 here is VGPR): the second MTBUF fetch writes v5:v6, and the three slot4 S_BUFFER_LOADs expose seven records. Each 16-byte record is `{xOffset,0,z,0}`. Records 0..6 are `{-0.0109229172,0,0.0182,0}`, `{-0.0069306251,0,0.1066,0}`, `{-0.0029647916,0,0.2843,0}`, `{0.0009879167,0,0.3458,0}`, `{0.0049452083,0,0.1921,0}`, `{0.0089229168,0,0.0486,0}`, `{0.0125,0,0.0044,0}`. VOP2 op3 is V_ADD_F32; named and regression-tested, no lowering added. EXP targets 32..38 export PARAM0..6: each XY is fetched v5:v6 plus that record's x/y scalar pair; Z is the record's z scalar; W is zero. In PARAM order the scalar pairs are s28:s29, s32:s33, s36:s37, s40:s41, s16:s17, s20:s21, s24:s25; Z sources are s30, s34, s38, s42, s18, s22, s26. P0's addition updates v5:v6 in place after P1..P6 have used the fetched pair. The first MTBUF XYZW fetch into v1:v4 feeds POS0 (G12-75). Thus slot4 is a seven-entry per-PARAM offset/third-component table and the VS interface is statically mapped; PS semantics/output and shader lowering remain unresolved. Static/capture join only; no rendering/routing change. |
+
+| G12-80 | FACT / DIAG | Static decode of captured PS #22 identifies seven `IMAGE_SAMPLE` instructions at decimal dword indices 15, 17, 24, 75, 77, 91, and 93. All use image slot0/sampler slot2; their coordinate VGPR pair bases are v4, v2, v4, v2, v9, v13, and v15, with returned vdata groups beginning at v14, v10, v6, v2, v6, v10, and v2 respectively. The stream interpolates attribute indices 0..6 and has one EXP target0 color export. G12-82 corrects the mask/lane interpretation and G12-83 completes coordinate reaching-def, arithmetic, and export analysis. No translator/routing/render change. |
+
+| G12-81 | SUPERSEDED / DIAG | The dmask values and sample destination-lane map recorded here used the wrong dword of the MIMG encoding. GFX7 dmask is bits [11:8] of the first dword, not the second; all seven captured first dwords are `f0800f01`, so all have dmask F. G12-82 replaces those claims. The coordinate provenance remains correct. |
+
+| G12-82 | FACT / CORRECTION | Re-read all seven #22 MIMG pairs from raw captured dwords and through `DecodeInstruction`: first dword `f0800f01` has dmask F at bits [11:8]; second dwords hold VADDR/VDATA and contain no dmask field. All seven samples therefore return RGBA into four consecutive VGPRs at bases v14, v10, v6, v2, v6, v10, and v2. This supersedes G12-81's E/A/6/2/6/A/2 mask and lane assignments. Coordinate provenance is unaffected: the sites use (in order) attr0.xy, attr1.xy, attr2.xy, attr3.xy, attr6.xy, attr4.xy, attr5.xy, each X masked with inline -2. G12-83 completes the texture-combine trace. Raw evidence: `logs/g12_atlas_resource_register_capture_20261211_040532.log`; AMD Sea Islands ISA Table 8.7, https://docs.amd.com/api/khub/documents/YO8RUh~LIQ5Cx3M_Kq9qkg/content. |
+
+| G12-83 | FACT / INFERRED | Reassembled PS #22 from the captured stream and traced instruction-order VGPR definitions with the repo GFX7 decoder. After applying G12-82's dmask=F, each sample's R/G/B/A occupies base..base+3. Seven sample coordinates are attr0.xy, attr1.xy, attr2.xy, attr3.xy, attr6.xy, attr4.xy, attr5.xy; each X coordinate is ANDed with inline -2 (0xfffffffe), while Y is interpolated directly. From d044 through d108, the shader accumulates every sample RGBA vector weighted by the Z component of its matching interpolated parameter: R = sum(i=0..6) attr[i].z * sample_i.R, likewise G/B/A. The bytecode accumulates the first two terms (attributes 0 and 1), then 2, 3, 4, 5, and 6; it is not safe to reassociate without preserving numerical semantics. Final packs are `v_cvt_pkrtz_f16_f32 v1,v23,v20` and `v_cvt_pkrtz_f16_f32 v0,v21,v19`, with round-toward-zero. AMD Sea Islands ISA defines packed conversion as `{f16(S1),f16(S0)}`; compressed EXP target0 `en=F` reads only pairs 0 and 1 from vsrc0=v1 and pairs 2 and 3 from vsrc1=v0. Therefore output channels are R=v23, G=v20, B=v21, A=v19, each converted to half RTZ. This is a seven-weighted-sample interpolation/blend shader; higher-level meaning of weights/sample contents, sampler behavior, exact PS-to-SPIR-V arithmetic fidelity, and visible output remain unproven. Current GLSL.std.450 `PackHalf2x16` used by the translator packs first vector lane low and second high, but its f32-to-half rounding is implementation-dependent; it cannot yet be claimed equivalent to this ISA's RTZ conversion. Important lowering consequence: GFX7 V_MAC_F32 and V_MAD_F32 implement separate multiply then add (AMD ISA says V_MAD matches ADD after MUL_IEEE; LLVM's `macToMad` maps V_MAC to V_MAD, not V_FMA), while current translator uses GLSL.std.450 Fma for both; GL std Fma is not guaranteed fused and therefore does not pin the required two-round semantics. Do not route #22 yet: current MIMG translator expands all channels by `dst+comp`, but sparse dmask must pack enabled components; this #22 stream uses F only. Arithmetic lowering and exact F16 RTZ export need focused regression tests before routing. Raw evidence `logs/g12_atlas_resource_register_capture_20261211_040532.log`, AMD Sea Islands ISA Tables 8.2.2, 11.1, 12-56, 12-59 and VOP3 321; references https://docs.amd.com/api/khub/documents/YO8RUh~LIQ5Cx3M_Kq9qkg/content and LLVM `SIInstrInfo.cpp` macToMad. No source shader/routing change. |
+| G12-84 | FACT / DESIGN | Spec review: SPIR-V `NoContraction` prevents arithmetic operations from being combined and prevents reassociation, matching the distinct GFX7 MAC/MAD multiply/add steps when each `OpFMul` and `OpFAdd` result is decorated. Current `SpirvWriter` emits decorations inline and cannot add them after function instructions without breaking logical module order; deferred annotations are required. The `FPRoundingMode RTZ` route is not adopted: current Vulkan device creation enables neither shader float controls nor shaderFloat16, while G12-83 needs f32-to-f16 RTZ. Captured #22 PS `rsrc1=0x002c0045` implies FLOAT_MODE field 0; exact GFX7 half denormal/overflow behavior remains to be established. No code/runtime change in this analysis row. G12-85 implements and verifies the separate MAC/MAD lowering; exact conversion and producer routing remain blocked. Sources: SPIR-V unified specification, Vulkan float-controls/environment specs, AMD Sea Islands ISA, and live register capture. |
+| G12-85 | FACT / IMPLEMENTATION | Added separate `OpFMul`/`OpFAdd` lowering for VOP2 opcode 31 `V_MAC_F32` and VOP3 opcode 321 `V_MAD_F32`, with `NoContraction` on each multiply and add result. `SpirvWriter` defers `OpDecorate`/`OpMemberDecorate` records and splices them before types/constants so body-result decorations stay in the annotation section. Unrepresented GFX7 VOP3 ABS/CLAMP/OMOD/NEG modifiers fail closed; MADMK/MADAK lowering is unchanged. Structural tests pin operation pairing, decoration targets and ordering; the existing MIMG test scanner was corrected to advance by SPIR-V word count. MSVC direct tests 571, clang direct tests 572; CTest 5/5 on both. A generated MAC/MAD-only module passed `spirv-val --target-env vulkan1.1`; `spirv-dis` shows two FMul, two FAdd, four NoContraction decorations before types, and no FMA. No guest run or producer route/detile/ring/fence/render change. Exact packed-half RTZ edge behavior remains open. Temporary validation files are under the system temp directory and are not deliverables. |
+| G12-86 | FACT / INFERRED / UNKNOWN | AMD Sea Islands ISA (official revision 1.3) describes `V_CVT_PKRTZ_F16_F32` as packing two `flt32_to_flt16` conversions with round-toward-zero. By IEEE RTZ, finite overflow should yield signed max finite half; CLRX's GCN 1.0/1.1 `V_CVT_F16_F32` description says denormals are enabled. However, the primary ISA text located does not specify PKRTZ denormal/overflow edge cases, and the CLRX detail is secondary and for the scalar conversion mnemonic. No matching GFX7 hardware oracle is available in this investigation. Do not treat the inference as target-verified; retain the current `PackHalf2x16` path and keep producer routing fail-closed pending an authoritative rule or oracle. Sources: https://docs.amd.com/v/u/en-US/sea-islands-instruction-set-architecture_0 and https://github-wiki-see.page/m/CLRX/CLRX-mirror/wiki/GcnInstrsVop1. |
+| G12-87 | FACT / SUPPORTED | Mesa's 2017 RADV SI/CIK fix for f32-to-f16 conversion keeps a special legacy path for SI/CIK and applies denormal-result flushing only on VI+. This supports half-subnormal preservation on the older GFX7 class for scalar `V_CVT_F16_F32`, but does not directly exercise packed `V_CVT_PKRTZ_F16_F32`. Source: https://lists.freedesktop.org/archives/mesa-dev/2017-August/165731.html and Mesa change 3f389f75b6e9b55467aca681af09b83998ee0e46. Continue to mark packed-op behavior and finite-overflow result UNKNOWN pending its own authoritative rule or a matching hardware oracle. |
+| G12-88 | FACT / UNKNOWN | AMD ROCm GFX7 assembler syntax lists `v_cvt_pkrtz_f16_f32` as a GFX7 instruction; the current GFX10/GFX12 syntax references also list operands but do not specify denormal or overflow results. This search did not close the packed-op edge semantics. Source: https://rocm.docs.amd.com/projects/llvm-project/en/latest/LLVM/llvm/html/AMDGPU/AMDGPUAsmGFX7.html and https://rocm.docs.amd.com/projects/llvm-project/en/latest/LLVM/llvm/html/AMDGPU/AMDGPUAsmGFX1030.html. |
+| G12-89 | FACT / ENV | Started the registered GhidraMCP server with `scripts/ghidra-mcp-serve.sh streamable-http 8081`. MCP `initialize`, `tools/list`, and `get_program_info` succeeded against project `FLPort`; it reports `ghidra_eboot.elf`, x86-64 ELF, 27,151 functions, SHA-256 `b33787c1b2369dcd43b362c01da8b8374232b5813576b0141d9837816273242a`. The server is a manual local process because this session's tool inventory did not expose the configured stdio server. No reverse-engineering conclusion or rendering behavior changed. Server log: `C:/Users/cente/AppData/Local/Temp/firstlight-ghidra-mcp.log`. |
+| G12-90 | FACT / DIAG | Source review confirms the next rendering experiment must not be an address-only route: PS #14 samples page `17e9b00` (format 12/7, tile14), writes page `17eaf00` (color 12/7); `RenderChainOnGpu` currently uses BGRA8 for chain targets, and the atlas consumer uploads guest memory via a BC-only path. The executor redirects atlas draws to extent-keyed scratch pages. H14 remains contingent on a real host target for #14's input; output-side host-target consumption can avoid detiling only after a producer has rendered. No code change yet. Evidence: source review of `src/gpu/vulkan_draw_chain.cpp`, `src/gpu/vulkan_draw_chain_res.cpp`, `src/gpu/vulkan_draw_chain_atlas.cpp`, `src/hle/libgnm_chain_exec.cpp`; live capture `logs/g12_atlas_resource_register_capture_20261211_040532.log`. |
+| G12-91 | FACT / TEST | Added `gcn_spirv_ps_image_sample_lz_uses_explicit_lod_zero` before translator changes. `cmake --build build-clang --target fl_tests -j 8` passed; the expected failure at `TranslatePsToSpirv` for MIMG opcode 39 confirmed it was unsupported. No renderer/guest behavior changed. |
+| G12-92 | FACT / TEST | AMD Sea Islands ISA pins VOP2 opcode 5 as `V_SUBREV_F32`, `D=S1-S0`. Added reverse-operand `OpFSub`, an operand-order regression, and the opcode name. The captured #14 PS now translates end-to-end, with explicit `IMAGE_SAMPLE_LZ` LOD 0, using a synthetic scalar-buffer binding `{12 -> 2}` solely for translation coverage; actual runtime binding is unproven. `build-clang/fl_tests.exe`: 575 passed; `ctest --test-dir build-clang --output-on-failure`: 5/5. No guest route/output change. |
+| G12-93 | FACT / DIAG | Added an env-gated one-shot trace immediately before unknown-route rejection to report #14's inline input page and `HasChainTarget`. Build succeeded. A watchdog-free 600s run reached flip 384 and stopped before #14; the trace did not fire, so it provides no input-target verdict. Log: `C:/Users/cente/AppData/Local/Temp/g12_atlas_input_target_run600.log`. No route was enabled. |
+| G12-94 | FACT | Reinitialized the live GhidraMCP HTTP service at `127.0.0.1:8081`, fetched `tools/list`, and called `get_program_info`: `ghidra_eboot.elf`, x86:LE:64, 27,151 functions. Server works; no batch-analysis fallback used. |
+| G12-95 | FACT / DOC AUDIT | The watchdog-free bounded attempts in `C:/Users/cente/AppData/Local/Temp/g12_atlas_input_target_run600.log` and `g12_atlas_input_target_run1200.log` both reached flip 384 and ended before the env-gated #14 trace; neither provides runtime scalar-binding or input-target evidence. No #14 route or producer rendering was enabled. Recomputed names from checked-in `src/nids/nid_names_data.cpp` against the pinned `docs/worklists/CUSA00575-v1.04.json`: 483 of 510 unique imports are named, matching its 483 nonempty `name` fields (94.7%); this corrects the historical generated-table claim of 472/510, not the worklist count. Direct test rerun passes: 574 MSVC / 575 clang-cl; CTest passes 5/5 on both. One MSVC direct invocation first faulted in `fios2_callback_fires_on_open_success`, but its immediate retry and CTest both passed. Both bounded runs followed successful builds; no `flboot.exe` remains. Current docs and STATE.md were aligned to these facts; no rendering, routing, ring/fence, or detile behavior changed. |
+
+Park facts (2026-12-10 correction): cutoffs/log-silent intervals vary
+across controlled runs (some stop logging at 352/384, one progressed through
+448; the revised bounded-probe run reached 2688, was log-silent for 60s,
+then resumed through flip 3712; a later run reached 3456 within 360s).
+These are not established terminal parks. The same
+`0xcbe84080` unknown-family row appears in a progressing run, so it is not
+by itself a sufficient explanation. No fixed-flip park is proven, and the
+exact post-video state/thread remains open. The verified watchdog
+suspension bug is a real instrumentation hazard, but not the sole
+explanation for every observed interval. |

@@ -336,9 +336,13 @@ platform configuration, not a retail secret (ADR-007 precedent).
 NID ~ *name* is not invertible; this project resolves names from a
 generated table (`src/nids/nid_names_data.cpp`, built by
 `tools/dev/gen_nid_names.py` from the OpenOrbis-PS4-Toolchain headers,
-GPL-3.0) through the derivation above (`src/nids/nid_db.h`). On the
-target eboot this names 472/510 unique import NIDs (92.5%); unknown NIDs
-are reported unnamed (ADR-006). Community databases (OpenOrbis/ps4libdoc,
+GPL-3.0) through the derivation above (`src/nids/nid_db.h`). Recomputing
+coverage from the checked-in table gives names for 483/510 unique import
+NIDs (94.7%), matching the 483 nonempty `name` fields in the pinned worklist
+`docs/worklists/CUSA00575-v1.04.json`; these are separate checks of the generated
+database and serialized worklist, and agree for this target. An earlier
+historical note in PROGRESS.md reports 472/510 and is superseded by G12-95. Unknown NIDs are
+reported unnamed (ADR-006). Community databases (OpenOrbis/ps4libdoc,
 shadPS4 `AeroLib`) can extend coverage but are not vendored (ps4libdoc
 ships without a license); a user-supplied database loader can be added
 on the ADR-004 pattern if needed.
@@ -522,14 +526,13 @@ payloads); the base build's pattern is 8 preads (152 B header, 1552 B
 index, then payloads). Serving the base copy to the v1.04 eboot is a
 silent version mismatch - see the layering rule under Tooling.
 
-**The boot splash is VIDEO, not engine-rendered:**
-`art/movies/cutscene/splash_america.bsf` (22.6 MB). The .bsf "container" is a
-raw H.264 Annex-B stream with no wrapper: the file begins `00 00 00 01 06`
-(Annex-B start code + SEI NAL) and the SEI carries the x264 encoder string.
-ffmpeg/libavcodec decodes these directly. Combined with the linked
-libSceVideodec import surface, the first-pixels path is:
-Fios2 file read -> libSceVideodec (H.264 decode) -> VideoOut present ->
-Vulkan blit. NO GCN shader translation is needed to reach the flash screen.
+**The boot video uses a raw H.264 Annex-B stream:**
+`art/movies/cutscene/splash_america.bsf` (22.6 MB) has no wrapper; it begins
+`00 00 00 01 06` (Annex-B start code + SEI NAL), and the SEI carries the x264
+encoder string. The engine's libSceVideodec path decodes it, and G5's engine
+movie draws render through the GCN-to-SPIR-V/Vulkan path. A separate host-side
+`fl::media` bridge remains available; `--no-splash` disables it for engine-path
+verification. Do not conflate the host bridge with current engine-driven video.
 
 **`sce_module/libSceFios2.prx` (375 KB, SELF) ships in the game tree** - the
 vendor's own Fios2 implementation is available as P2.7 evidence (strings/
@@ -561,6 +564,19 @@ and multiplies by depth and bytes per block with overflow checks.
 Dimensions from 1 through 4 therefore occupy one block on that axis.
 This is a logical linear payload size only; it does not predict tiled
 allocation size, tile padding, or provide detiling.
+
+#### G12 atlas descriptor (observed; storage not validated)
+
+The G12 atlas reader's T# descriptor is 480x270, pitch 512, data/number
+format 12/7, tile mode 14, mip 0, at base `17eaf0000`. Format 12/7 is an
+8-byte RGBA16F texel pair. PS4-specific OpenGNM/shadPS4 references derive
+mode 14 as Thin2DThin with P8, 16 banks, aspect 2, 128x64 macro tiles, and
+a 64-byte tile split. The padded 512x320 extent is 1,310,720 bytes; a
+linear 480x270 payload is 1,036,800 bytes. This is a source-derived layout,
+not a verified guest storage map. The bounded live span was readable but
+entirely zero, and the same-frame producers are skipped as unknown shader
+routes. Do not use this zero span to validate a detiler or treat format
+support alone as a rendering fix; see PROGRESS.md G12-43..66.
 
 #### Scalar memory operands
 

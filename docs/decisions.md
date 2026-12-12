@@ -108,7 +108,7 @@ value so every later EnsureThreadPointer re-applies the wrong one. A
 thread with no recorded TCB is never healed; its fault is real and gets
 reported.
 
-Revision (2026-12-06, L141): the shim ALSO swaps FS to the thread's
+Revision (2026-12-06; see PROGRESS.md, Investigation 6): the shim ALSO swaps FS to the thread's
 REAL TEB for the duration of the host call (`mov rax,gs:[0x30];
 wrfsbase rax` before `call r11`, restore on return) - the HLE-TLS
 contract. Guest threads otherwise run host CRT/locale/TLS code with FS
@@ -328,7 +328,7 @@ The model extends to any counter family the loop waits on
 (acquire-mem, interrupts).  Phase 3 replaces it with real Vulkan
 signals behind the same seam.
 
-Revision (2026-12-06, L145): the NOP stamp PRESERVES the packet's
+Revision (2026-12-06; see PROGRESS.md, G1 command-stream record): the NOP stamp PRESERVES the packet's
 count field (0xC0054902 -> 0xC0051000, i.e. opcode/tail reset only).
 A bare 0xC0001000 stamp desyncs any later PM4 stream walk (the
 consumed packet's payload then decodes as packet headers - measured
@@ -341,43 +341,46 @@ unchanged (tests updated, same guarantees).
 ## ADR-020: splash display bridge through the ADR-017 seam (2026-12-02, session 32)
 
 **Status:** Accepted, implemented (Milestone 2); **ASTERISK RETIRED
-(2026-12-06, PROGRESS.md L141-L142)**: the engine drives its own
-libSceVideodec chain end-to-end with REAL data - the movie request ->
-the content chain (node+0x38 = the raw .bsf bytes, L139) -> the read
-pump -> the NAL scanner -> the sub-queue -> the decode kicks ->
-sceVideodecDecode decoding the real splash_america.bsf H.264 (367
-AU feeds, 0 crashes, loader=4/splash=3, g199). The chain required the
-port-layout trilogy (L141): direct maps below 4 GiB (the engine's
-32-bit buffer fields), the tp_shim TEB swap (the HLE-TLS contract),
-and the measured AuInfo layout {u32 size@+0, u64 ptr@+8}. The
-host-side boot trigger (--no-splash bypass) stays as the fallback
-until the decoded frames are verified VISIBLE through the engine's
-GNM texture draws (the Phase-3 draw pipeline).
+(2026-12-06; see PROGRESS.md, Investigation 6):** the engine drives its
+own libSceVideodec chain end-to-end with real data - the movie request ->
+the content chain (node+0x38 = raw .bsf bytes) -> read pump -> NAL
+scanner -> sub-queue -> decode kicks -> sceVideodecDecode decoding real
+splash_america.bsf H.264 (367 AU feeds, 0 crashes, loader=4/splash=3,
+g199). The chain required direct maps below 4 GiB, the tp_shim TEB swap,
+and the measured AuInfo layout: tag@+0, pointer@+8, size@+0x10,
+pts/dts@+0x18/+0x20, counter@+0x28. The initial tag/size interpretation
+was corrected after it truncated slices. The host-side
+boot trigger still runs by default; `--no-splash` disables it. G5 later
+verified engine-driven movie frames through Vulkan with that bridge
+disabled, so the bridge is not required for graphics verification.
+Title/menu acceptance remains open under Investigation 12.
 
-**Context:** the game's own movie player (`ne/movie.cpp`) drives its
-videos through libSceVideodec and displays the decoded frames through
-its GNM texture draws - which our placeholder draw pipeline cannot show
-until Phase 3.  The engine's playback state has not yet been reached in
-our boots (the splash-name builder at guest 0x5c9670 is gated on an
-engine-state field), and the milestone the ladder agreed with the user
-is a VISIBLE splash through the ADR-017 seam.
+**Context (historical baseline, 2026-12-02):** the game's own movie
+player (`ne/movie.cpp`) drives videos through libSceVideodec and displays
+decoded frames through GNM texture draws. At the time, the engine playback
+state had not been reached and the placeholder draw path could not show
+those frames. By 2026-12-10, G5 verified engine-driven movie rendering
+through Vulkan with `--no-splash`; the host bridge remains available but
+is no longer required for that verification.
 
 **Decision:** fl::media (Annex-B seam + vendored LGPL ffmpeg backend,
 docs/third-party.md) decodes the game's own `splash_america.bsf` and
 presents it through `fl::host::PresentFrame` at boot, before the guest
-entry owns the loop.  This is an ADR-015-class honest bridge: the
+entry owns the loop. This is an ADR-015-class honest bridge: the
 window shows the game's own asset through the real decode pipeline;
-nothing is faked about the content.  The same pipeline is the intended
-backend for the libSceVideodec HLE (6 imported NIDs), so Track 2
-(engine-driven playback) retires this bridge without new decode code.
+nothing is faked about the content. The libSceVideodec HLE uses the
+same decode backend, so engine playback needs no new decode code. It
+makes the bridge unnecessary for rendering, but does not automatically
+remove the host trigger from the boot sequence.
 
-**Consequences:** the splash plays 1:1 (368/368 frames at the stream's
-30 fps, HALFTONE scaling, DPI-aware).  `--no-splash` skips it.  The
-bridge is explicitly temporary host-side sequencing; when the engine's
-movie player reaches its state, it drives the same fl::media seam and
-the host-side boot trigger is removed.
+**Consequences:** the host bridge plays 1:1 (368/368 frames at the
+stream's 30 fps, HALFTONE scaling, DPI-aware). `--no-splash` disables it.
+The engine-driven path is separately verified by G5 and does not require
+the bridge. The current launcher still invokes the host bridge by default;
+its removal or retention as an optional fallback remains a separate
+sequencing decision, not a rendering prerequisite.
 
-## ADR-021: Vulkan presentation backend behind the ADR-017 seam (2026-12-06, L146)
+## ADR-021: Vulkan presentation backend behind the ADR-017 seam (2026-12-06, G2)
 
 **Status:** Accepted, implemented (goal ladder G2).
 
@@ -417,7 +420,7 @@ objects and presents push-driven per arrived frame. G3/G4/G5 build on
 this stack (decoded surfaces as sampled images, SPIR-V shaders, the
 engine's own draws).
 
-## ADR-022: the movie display path is the video-out FLIP of tiled BGRA buffers (2026-12-06, L147)
+## ADR-022: the movie display path is the video-out FLIP of tiled BGRA buffers (2026-12-06, G3 tiling)
 
 **Status:** Accepted, measured (G3's tiling chapter).
 
@@ -435,9 +438,10 @@ sceVideoOutRegisterBuffers with attribute {u64 pixelFormat =
 A8R8G8B8_SRGB-family marker), s32 tilingMode = 0 = TilingMode::Tile
 (shadPS4's videoout types: Tile=0, Linear=1), width=1920, height=1080}.
 The FLIP of these buffers is what reaches the screen; our port's flip
-path already presents them through the ADR-017 seam - they stay frozen
-zeros only because the GPU composite (the YUV->BGRA quad work) is
-still counter-bumps. The display buffer base reaches the GPU through
+path already presents them through the ADR-017 seam - at the 2026-12-06 measurement they stayed frozen
+zeros because the GPU composite (the YUV->BGRA quad work) was still
+counter-bumps. G5 later rendered engine-driven movie video; G12's opaque-
+black samples and unsupported atlas path are a separate, newer finding. The display buffer base reaches the GPU through
 the SH register block at 0x2F18+ in 256-BYTE-PAGE form
 (SET_SH_REG reg=792, value 0x00EC5680 = base>>8).
 
@@ -456,13 +460,14 @@ controller untiles at scanout).
    unhandled. The L110/L73 snapshots are disabled; the watchdog's
    out-of-VEH dump covers future needs.
 
-**Consequences:** G3's remaining acceptance (the four surfaces as
-sampled Vulkan images + a host-driven test draw) builds on the Vulkan
-stack directly - our compositor samples the linear I420 and presents;
-the engine's own YUV-input bind mechanism is settled by G4's shader
-ISA decode (the fetch instructions name their user-data slots).
+**Consequences (current status, 2026-12-10):** G5 renders engine-driven
+movie video through Vulkan. The G12 atlas path is a different workload:
+its same-frame producer plans are skipped as unknown routes, the reader's
+format 12/7 and mode-14 source span are not validated, and the captured
+span was all zero. The G3 measurement is historical context, not evidence
+that every current guest draw writes initialized pixels.
 
-## ADR-023: the first in-process pipeline compile is gated behind a disposable canary child (2026-12-08, L158-L162)
+## ADR-023: the first in-process pipeline compile is gated behind a disposable canary child (2026-12-08, G5 canary verification)
 
 **Status:** Accepted, standing (containment law).
 
