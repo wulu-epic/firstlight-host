@@ -123,10 +123,9 @@ contract satisfied) is open (G12-136/138/143).
 
 ## Next actions (ordered)
 
-1. Symbolize the park-time thread dump (G12-148): log the exe base at
-   startup, resolve every parked thread's host rip against flboot.map,
-   and correlate parked tids with the sync-trace's COND-WAIT records to
-   find the main thread's never-signaled cond. Park verdicts cost 90s.
+1. Resolve the parked threads' host rips against flboot.map with the
+   logged exe base (G12-149), name the main thread's blocking HLE
+   call, and signal/serve that cond. Park verdicts cost 90s runs.
 2. #11 branch control flow in the translator (TDD, synthetic streams) -
    it needs NO input target, so it can produce the first real producer
    pixels without the 3D scene.
