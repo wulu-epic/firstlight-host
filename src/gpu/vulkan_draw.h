@@ -317,4 +317,13 @@ class VulkanDrawRenderer {
   bool canaryOk_ = false;
 };
 
+// The canary child's EXECUTION cycle for the flow-capable producer
+// pair (vulkan_draw_canary_menu11.cpp): the real modules against the
+// live binding shape with dummy resources. True = 8 recorded frames
+// all submitted and waited clean. A false verdict extends ADR-023's
+// containment from compile-time to execute-time.
+bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
+                        const std::vector<uint32_t>& vsWords,
+                        const std::vector<uint32_t>& psWords);
+
 }  // namespace fl::gpu

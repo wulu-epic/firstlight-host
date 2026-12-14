@@ -71,6 +71,7 @@ add_library(fl_host STATIC
   src/shaders/spirv_writer.cpp
   src/shaders/gcn_spirv_ctx.cpp
   src/shaders/gcn_spirv_values.cpp
+  src/shaders/gcn_spirv_cvt.cpp
   src/shaders/gcn_spirv_flow.cpp
   src/shaders/shader_cache.cpp
   src/shaders/gcn_spirv_ps.cpp
@@ -146,6 +147,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_draw.cpp
   src/gpu/vulkan_draw_init.cpp
   src/gpu/vulkan_draw_canary.cpp
+  src/gpu/vulkan_draw_canary_menu11.cpp
   src/gpu/vulkan_draw_res.cpp
   src/gpu/vulkan_draw_chain_res.cpp
   src/gpu/vulkan_draw_pipe.cpp
@@ -282,6 +284,7 @@ add_executable(fl_tests
   tests/gcn_names_test.cpp
   tests/spirv_writer_test.cpp
   tests/gcn_spirv_test.cpp
+  tests/gcn_spirv_cvt_test.cpp
   tests/shader_cache_test.cpp
   tests/vulkan_loader_test.cpp
   tests/present_scale_test.cpp

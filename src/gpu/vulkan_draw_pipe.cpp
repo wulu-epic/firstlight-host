@@ -127,6 +127,28 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
            static_cast<unsigned long long>(psAddr));
     return false;
   }
+  // G12-190: env-gated SPIR-V dump at build time - the canary
+  // child's FL_G5_REC_VS/FL_G5_REC_PS files (ADR-023's execution
+  // containment for the flow-capable producer shaders).
+  if (kind == InputKind::Chain) {
+    const char* dumpDir = std::getenv("FL_DUMP_SPIRV");
+    if (dumpDir != nullptr && dumpDir[0] != '\0') {
+      auto dumpWords = [dumpDir](const char* stage, uint64_t addr,
+                                 const std::vector<uint32_t>& words) {
+        if (words.empty()) return;
+        char pth[256];
+        std::snprintf(pth, sizeof(pth), "%s/fl_%s_%llx.spv", dumpDir,
+                      stage, static_cast<unsigned long long>(addr));
+        FILE* f = std::fopen(pth, "wb");
+        if (f == nullptr) return;
+        std::fwrite(words.data(), 4, words.size(), f);
+        std::fclose(f);
+        FL_LOG("[g5-draw] dumped %s", pth);
+      };
+      dumpWords("vs", vsAddr, vsWords);
+      dumpWords("ps", psAddr, psWords);
+    }
+  }
   VkShaderModuleCreateInfo mi{
       VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
   mi.pCode = vsWords.data();

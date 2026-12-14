@@ -63,6 +63,10 @@ namespace fl::gpu {
   X(vkBeginCommandBuffer)         \
   X(vkEndCommandBuffer)           \
   X(vkQueueSubmit)                \
+  X(vkCreateFence)                \
+  X(vkDestroyFence)               \
+  X(vkResetFences)                \
+  X(vkWaitForFences)              \
   X(vkQueuePresentKHR)            \
   X(vkAcquireNextImageKHR)        \
   X(vkCreateSemaphore)            \

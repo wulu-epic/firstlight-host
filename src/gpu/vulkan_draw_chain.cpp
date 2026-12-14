@@ -406,7 +406,23 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                          0, kPushBytes, push);
   rt_.vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               playout_, 0, 1, &dset_, 0, nullptr);
-  rt_.vkCmdDraw(cmd_, job_.plan.vertexCount, 1, 0, 0);
+  // G12-191 probe B (env-gated, revert with the arc): record the
+  // whole pass WITHOUT the draw - a live device loss here names the
+  // recording/barrier state as the killer; a green run names the
+  // draw execution in the live process's driver state.
+  {
+    char skip[8] = {0};
+    const bool skipDraw =
+        GetEnvironmentVariableA("FL_G12_MENU11_SKIPDRAW", skip,
+                                sizeof skip) != 0 &&
+        skip[0] == '1' &&
+        route.cls == ChainPassClass::kMenuProducer;
+    if (skipDraw) {
+      FL_LOG("[g12-menu11] probe B: draw SKIPPED");
+    } else {
+      rt_.vkCmdDraw(cmd_, job_.plan.vertexCount, 1, 0, 0);
+    }
+  }
   rt_.vkCmdEndRenderPass(cmd_);
   // The render pass's finalLayout (the transfer source the readback
   // copies from).

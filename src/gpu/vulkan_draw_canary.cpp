@@ -348,6 +348,23 @@ int VulkanDrawRenderer::CanaryMain() {
         }
         FL_LOG("[g5-canary] real pair vs=%u w ps=%u w", vsWords.size(),
                psWords.size());
+        // G12-190: FL_G12_CANARY_EXEC=1 runs the EXECUTION cycle
+        // (the live binding shape with dummy resources) instead of
+        // the movie-pair compile check. A false verdict = the
+        // shader/descriptor shape kills the device; contained here.
+        {
+            char exec[8] = {0};
+            if (GetEnvironmentVariableA("FL_G12_CANARY_EXEC", exec,
+                                        sizeof exec) != 0 &&
+                exec[0] == '1') {
+                const bool execOk = G12Menu11ExecCycle(
+                    rt, device, devs[0], vsWords, psWords);
+                FL_LOG("[g12-canary] exec verdict=%d", execOk ? 1 : 0);
+                rt.vkDestroyDevice(device, nullptr);
+                rt.vkDestroyInstance(instance, nullptr);
+                return execOk ? 0 : 2;
+            }
+        }
     }
     const uint32_t vn =
         useRealPair ? 0u : DecodeInto(kCanaryVs, 7, isa);
