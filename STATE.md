@@ -13,10 +13,10 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-198: THE MENU RENDER LOOP RUNS -
-  the #11 loop structure was the live device-loss trigger; the
-  body-once peel workaround keeps the menu alive with a known-wrong
-  all-zero #11 target)
+- **Last synced:** 2026-12-14 (G12-200: rsrc1 pins the VGPR file end
+  to end, 626 tests; G12-199 screenshot proof - the menu process
+  presents, pixels black, the producer-pixel arc is the whole
+  remaining distance)
 - **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (620), the
   canary child GREEN under every A/B (2026-12-14)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'` (clang)
@@ -107,16 +107,18 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. SOUND #11 loop lowering: replace the body-once peel with a bounded
-   unroll (2-4 iterations, real breaks) and live-run it; if it also
-   survives, bisect the surviving iteration count - the peel proved
-   the LOOP EXECUTION is the loss trigger (G12-196/198).
-2. Visual verification of the menu (screenshot-level), then the
-   producer-pixel arc (G12-140 zero-content class).
-3. #14 scalar binding {12->2}: validate descriptor bounds (96 B,
-   dword offset 18 x2) and prove a compatible 17e9b00 host target.
-4. The #12 HDR route from G12-180 needs a supervised live run; retain
-   format 12/7 tile14 checks and fail-closed behavior.
+1. PRODUCER-PIXEL ARC (the whole distance to visible pixels): the
+   flip checksum is INVARIANT across runs/shapes (792bed5a3f02a383,
+   opaque black, 13344 flips) - the composite reads a zero page.
+   Prove the video decode -> entry-page upload (17a1f0000, all-zero
+   today, the G12-140 class), then re-shoot.
+2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
+   first pin run that routes #11 decides (translate=0 names the PS
+   rsrc1 law wrong).
+3. SOUND #11 loop lowering: bounded unroll (2-4 iterations, real
+   breaks) to replace the body-once peel's zero output.
+4. #14 scalar binding {12->2}; the #12 HDR route's supervised live
+   run (retain format 12/7 tile14 fail-closed checks).
 
 ## Retrieval map (read PROGRESS.md selectively)
 
