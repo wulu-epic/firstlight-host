@@ -193,13 +193,12 @@ MRT writers and address-filtered producer shader dumps. For writer #11,
 it also reads a single bounded 256-byte block at the captured `s12:s13`
 user-data pointer, after a readable-range check. The option does not change
 route, shader, detile, or ring behavior. Current findings and logs are in
-PROGRESS.md G12-49..180. The #14 PS translation test still uses synthetic
+PROGRESS.md G12-49..207. The #14 PS translation test still uses synthetic
 scalar binding `{12 -> 2}`; its captured V# fits the dword-offset-18 x2
 read, but the live scalar contents and compatible input-target availability
-remain unverified. G12-178 submitted #11 and read back zero pixels using a
-binary predating the later EXEC/VGPR fixes. G12-180 adds a guarded #12 HDR
-route and linear-XY clamp sampler check; live #12 execution remains
-unverified.
+remain unverified. #11 executes live (G12-190..198, the peel workaround) and
+#12's HDR atlas route needs a supervised live run (G12-180; the format
+tile14 checks stay fail-closed).
 
 ### Investigation 12 fios2 diagnostics (always-on, bounded)
 
