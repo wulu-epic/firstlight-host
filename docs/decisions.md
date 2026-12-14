@@ -615,5 +615,7 @@ real breaks, or a per-iteration study of the loop's runtime shape) is
 the follow-up that replaces this ADR.
 
 **Consequences:** the menu process survives and presents; the #11
-target's content is wrong until the sound lowering lands. The gate
-adds one env var to every live run that must reach the menu phase.
+target's content is wrong until the sound lowering lands, so the
+screen stays opaque black and the main menu is NOT visible (the
+menu-pixel gate remains open). The gate adds one env var to every
+live run that must reach the menu phase.

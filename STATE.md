@@ -40,10 +40,12 @@ packed-half edges remain open.
 
 Claimable NOW: the menu process runs its render loop and presents
 frames without device loss (G12-198, FL_G11_PEEL=1). NOT claimable:
-correct menu pixels - the #11 target is all zeros under the peel
-(diagnostic workaround), the producer chain still outputs zeros, and
-no screenshot-level visual verification has been done. #14/#13/#22
-payloads remain unverified.
+ANY visible menu content - screenshot verification is DONE and shows
+OPAQUE BLACK frames (G12-199, menu_shot1/2/3.png; the flip checksum
+never moves). The #11 target is all zeros under the peel (diagnostic
+workaround), the boot/title videos stall at the movie player's AU
+submission (G12-207), and the producer chain still outputs zeros.
+#14/#13/#22 payloads remain unverified.
 
 ## Current producer-path progress (G12-97..180)
 

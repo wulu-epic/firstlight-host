@@ -3,22 +3,24 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
-**Current status (2026-12-14, G12-207):** Phase 3 remains in progress. The
-interactive menu's RENDER LOOP runs: the #11 shader's loop structure was the
-live device-loss trigger (G12-196 sampling exonerated; G12-198 the body-once
+**Current status (2026-12-14, G12-207):** Phase 3 remains in progress.
+**THE MAIN MENU IS NOT VISIBLE ON SCREEN: every presented frame is opaque
+black** (screenshot-verified, G12-199; the flip checksum never moves across
+13k+ flips). What runs: the #11 shader's loop structure was the live
+device-loss trigger (G12-196 sampling exonerated; G12-198 the body-once
 peel executes the draw without loss) and the menu process sustains its draw
-loop, flips rc=0 continuously and presents (screenshot proof, G12-199). The
-fill -> composite -> flip display route is measured working end to end (G12-202:
-the composite draws into the presented buffer; the chain readback lands in the
-flip buffer), and the movie quad joins the chain as a routed pass (G12-206:
-ChainUploadTarget). The pixels are black because the boot/title videos stall:
-the game's movie player stops submitting access units after ~9 AUs while its
-pump keeps prefetching (G12-207 - the sole named blocker; the movie route is
-built and waiting on it). The canary child now mirrors the live validation
-shape 100% VUID-clean and the rsrc1 VGPR pin is plumbed end to end (G12-194,
-G12-200). Remaining gaps: the AU-ring pacing gate (next door), #14's synthetic
-`{12 -> 2}` scalar binding, #22 packed-half edges. See `STATE.md` and
-PROGRESS.md's G12-190..207 rows.
+loop and flips rc=0 continuously. The fill -> composite -> flip display
+route is measured working end to end (G12-202: the composite draws into the
+presented buffer; the chain readback lands in the flip buffer), and the
+movie quad joins the chain as a routed pass (G12-206: ChainUploadTarget) -
+but the CONTENT feeding it is black because the boot/title videos stall:
+the game's movie player stops submitting access units after ~9 AUs while
+its pump keeps prefetching (G12-207 - the sole named blocker; the movie
+route is built and waiting on it). The canary child now mirrors the live
+validation shape 100% VUID-clean and the rsrc1 VGPR pin is plumbed end to
+end (G12-194, G12-200). Remaining gaps: the AU-ring pacing gate (next
+door), #14's synthetic `{12 -> 2}` scalar binding, #22 packed-half edges.
+See `STATE.md` and PROGRESS.md's G12-190..207 rows.
 
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 
