@@ -239,6 +239,48 @@ TEST(gnm_dingdong_bumps_completion_counter_when_frame_writer_silent) {
     CHECK_EQ(table[2], 0x402u);
 }
 
+// G12-152 park contract: the queue-depth wait (runtime 0x19de50 decode,
+// the G12-151 park at 392 presents) polls a SECOND field pair on the
+// same queue object: target = u32 at obj+0x1b88 (the engine's submitted-
+// submission counter, 393 at the park), slot = i32 at obj+0x1b8c. The
+// spin is `while (tbl32[slot] < target) spin(50)` - a 32-bit compare on
+// the same completion table the L133 pair uses. The GPU CP advances the
+// per-slot completion counter as it finishes submissions; our instant
+// GPU must do the same after the kick's packet pass, or the first deep-
+// queue wait (frame ~393, stochastic with pacing) parks forever.
+TEST(gnm_dingdong_advances_queue_depth_completion_counter) {
+    static uint8_t obj[0x1dd00];
+    std::memset(obj, 0, sizeof obj);
+    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
+    fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
+
+    // Ring writer at obj+0x10 (empty: no packets) - the CP contract is
+    // independent of the packet stream's fences.
+    static uint32_t ring[8];
+    std::memset(ring, 0, sizeof ring);
+    uint64_t writer[3] = {reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring),
+                          reinterpret_cast<uint64_t>(ring)};
+    std::memcpy(obj + 0x10, writer, sizeof writer);
+
+    // The park's field pair: slot 7, target 0x189 (393, the live value).
+    const int slot = 7;
+    const uint32_t target = 0x189;
+    std::memcpy(obj + 0x1b8c, &slot, sizeof slot);
+    std::memcpy(obj + 0x1b88, &target, sizeof target);
+
+    fl::hle::SetGnmQueueWriterRuntime(reinterpret_cast<uint64_t>(obj) + 0x10);
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(static_cast<uint32_t>(table[7]), target);
+
+    // Monotonic: a later kick with a smaller target must not regress.
+    const uint32_t lower = 5;
+    std::memcpy(obj + 0x1b88, &lower, sizeof lower);
+    fl::hle::GnmDingDong(0, 0, 0, 1, 1, 0x50);
+    CHECK_EQ(static_cast<uint32_t>(table[7]), target);
+}
+
 // The trap-hook path (GnmQueueProcessPending) satisfies the same
 // contract - other threads' GNM traps must unblock a waiter.
 TEST(gnm_process_pending_satisfies_fence_wait_contract) {

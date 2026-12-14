@@ -92,6 +92,8 @@ int ExecuteFencePackets(uint32_t* begin, uint32_t* end) {
 int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     if (begin == nullptr || end == nullptr || end <= begin) return 0;
     static const bool wantDump = std::getenv("FL_G12_CBDUMP") != nullptr;
+    static const bool wantWalkTrace =
+        std::getenv("FL_G12_WALKTRACE") != nullptr;
     static unsigned indirectProbeCalls = 0;
     static unsigned indirectWriteSamples = 0;
     const bool compareIndirect = wantDump &&
@@ -337,6 +339,26 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                     FL_LOG("fl: gnm unknown family words: %x %x %x %x %x %x %x",
                            p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
                 }
+                // G12-152 walk trace: WHICH buffer, WHERE in it, and what
+                // precedes the unhandled header. The park's walk hit the
+                // frame-completion table address 0xed558000 as a "family"
+                // (g12_thdump2_run1); this names the enclosing packet.
+                if (wantWalkTrace) {
+                    const size_t off = static_cast<size_t>(p - begin);
+                    FL_LOG("[g12-walk] cb=%p dwords=%zu offset=%zu "
+                           "header=%08x",
+                           static_cast<void*>(begin), cbDwords, off, p[0]);
+                    const size_t ctx0 = off >= 16 ? off - 16 : 0;
+                    for (size_t i = ctx0; i + 8 <= off + 8 && i + 8 <= cbDwords;
+                         i += 8) {
+                        FL_LOG("[g12-walk]   %s%04zx %08x %08x %08x %08x "
+                               "%08x %08x %08x %08x",
+                               i == off ? ">" : " ", i, begin[i],
+                               begin[i + 1], begin[i + 2], begin[i + 3],
+                               begin[i + 4], begin[i + 5], begin[i + 6],
+                               begin[i + 7]);
+                    }
+                }
             }
             // Advance by the packet's TRUE span when the dword is a
             // plausible type-3 header (the decoder's own acceptance
@@ -501,6 +523,15 @@ constexpr uint64_t kQoSlot = 0x124;
 constexpr uint64_t kQoTarget = 0x130;
 constexpr uint64_t kQoFrameWriterPtr = 0x1dca0;
 
+// G12-152: the queue-depth wait's field pair (runtime 0x19de50 decode,
+// the 392-presents park): target = u32 at obj+0x1b88 (the engine's
+// submitted-submission counter), slot = i32 at obj+0x1b8c, spin =
+// `while (tbl32[slot] < target) spin(50)` - a 32-bit compare on the
+// completion table. Distinct from the L133 pair: at the park these
+// read 0x189 / <slot> while +0x124/+0x130 read 0/0.
+constexpr uint64_t kQoDepthTarget = 0x1b88;
+constexpr uint64_t kQoDepthSlot = 0x1b8c;
+
 // Executes the frame writer's counter packets - the fence the wait fn
 // emits lands there, targeting the completion table.  Returns true if
 // a writer with a non-empty stream was found and scanned.
@@ -605,6 +636,31 @@ void SatisfyFenceWaitContract() {
                "completion, L133)",
                slot, static_cast<long long>(cur),
                static_cast<long long>(target));
+    }
+
+    // G12-152: the queue-depth contract. The GPU CP advances the per-
+    // slot completion counter as it finishes submissions; our instant
+    // GPU finished this kick's stream above, so the counter reaches the
+    // submitted count. 32-bit compare/write (the spin reads the dword;
+    // the table stride is 8 bytes, rax*8).
+    if (!ReadableRange(objAddr + kQoDepthTarget, 8)) return;
+    uint32_t depthTarget = 0;
+    std::memcpy(&depthTarget, obj + kQoDepthTarget, sizeof depthTarget);
+    int depthSlot = 0;
+    std::memcpy(&depthSlot, obj + kQoDepthSlot, sizeof depthSlot);
+    if (depthSlot < 0) return;
+    const uint64_t dcell =
+        table + static_cast<uint64_t>(depthSlot) * 8;
+    if (!WritableCounterAddr(dcell, sizeof depthTarget)) return;
+    uint32_t dcur = 0;
+    std::memcpy(&dcur, reinterpret_cast<const void*>(dcell),
+                sizeof dcur);
+    if (dcur < depthTarget) {
+        std::memcpy(reinterpret_cast<void*>(dcell), &depthTarget,
+                    sizeof depthTarget);
+        FL_LOG("fl: gnm queue-depth table[%d] %u -> %u (instant GPU "
+               "completion, G12-152)",
+               depthSlot, dcur, depthTarget);
     }
 }
 

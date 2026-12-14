@@ -216,6 +216,75 @@ void DumpThread(HANDLE th, DWORD tid) {
                              "watchdog:   QRING rpHolder=0x%llx gpuRead=%u\n",
                              static_cast<unsigned long long>(rpHolder),
                              static_cast<unsigned>(rp));
+                // G12-152: the PENDING region [fetch, written) of ring B
+                // (obj+0x1bb0 base, +0x1bc0 cursor, +0x1be8 cap) - frame
+                // N+1's unconsumed submission sits there at the park.
+                uint64_t ringBBase = 0, ringBCur = 0, capTmp = 0;
+                uint32_t capDwords = 0x2000;
+                if (SafeReadU64(obj + 0x1bb0, &ringBBase) &&
+                    SafeReadU64(obj + 0x1bc0, &ringBCur) &&
+                    SafeReadU64(obj + 0x1be8, &capTmp) &&
+                    ringBBase != 0 && ringBCur > ringBBase &&
+                    ringBCur - ringBBase < 0x100000) {
+                    capDwords = static_cast<uint32_t>(capTmp);
+                    if (capDwords < 16) capDwords = 0x2000;
+                    const uint32_t written =
+                        static_cast<uint32_t>((ringBCur - ringBBase) >> 2);
+                    // The L138 contract keeps fetch = (written + cap - 8)
+                    // mod cap; the REAL guest fetch pointer is *rpHolder.
+                    const uint32_t fetch = static_cast<uint32_t>(rp);
+                    std::fprintf(stderr,
+                                 "watchdog:   QRING pending fetch=%u written=%u cap=%u\n",
+                                 fetch, written,
+                                 static_cast<unsigned>(capTmp));
+                    int pshown = 0;
+                    for (uint32_t k = fetch;
+                         k != written && pshown < 256;
+                         k = (k + 1) % capDwords, ++pshown) {
+                        uint64_t w = 0;
+                        if (!SafeReadU64(ringBBase + k * 4ull, &w)) break;
+                        if ((pshown % 8) == 0) {
+                            std::fprintf(stderr, "watchdog:     pend[%03u]:", k);
+                        }
+                        std::fprintf(stderr, " %08llx",
+                                     static_cast<unsigned long long>(
+                                         static_cast<uint32_t>(w)));
+                        if ((pshown % 8) == 7) std::fprintf(stderr, "\n");
+                    }
+                    if ((pshown % 8) != 0) std::fprintf(stderr, "\n");
+                }
+            }
+        }
+        // G12-152: the frame-loop wait polls tbl[*r13] at slot r14 (the
+        // park observation: tblptr=0xed558000, r14=446, all-zero table).
+        // Dump the r14 slot and every nonzero slot (bounded) - the
+        // discriminating view of WHICH completions ever landed.
+        {
+            uint64_t tblPtr = 0;
+            if (SafeReadU64(ctx.R13, &tblPtr) && tblPtr != 0 &&
+                tblPtr > 0x10000) {
+                const uint32_t slotIdx = static_cast<uint32_t>(ctx.R14);
+                uint64_t slotVal = 0;
+                const bool ok =
+                    SafeReadU64(tblPtr + static_cast<uint64_t>(slotIdx) * 8,
+                                &slotVal);
+                std::fprintf(stderr,
+                             "watchdog:   WAITTBL tbl=0x%llx slot(r14)=%u "
+                             "val=%lld (readable=%d)\n",
+                             static_cast<unsigned long long>(tblPtr), slotIdx,
+                             static_cast<long long>(ok ? slotVal : -1),
+                             ok ? 1 : 0);
+                int nz = 0;
+                for (int i = 0; i < 1024 && nz < 16; ++i) {
+                    uint64_t v = 0;
+                    if (!SafeReadU64(tblPtr + i * 8, &v)) break;
+                    if (v != 0) {
+                        std::fprintf(stderr,
+                                     "watchdog:     tbl[%d]=%lld\n", i,
+                                     static_cast<long long>(v));
+                        ++nz;
+                    }
+                }
             }
         }
         // Frame command-buffer dump: the counter-writing event packets
@@ -254,7 +323,7 @@ void DumpThread(HANDLE th, DWORD tid) {
                          static_cast<unsigned long long>(fcursor),
                          static_cast<unsigned long long>(fcursor - fbegin));
             int fshown = 0;
-            for (uint64_t a = fbegin; a + 4 <= fcursor && fshown < 560; a += 4) {
+            for (uint64_t a = fbegin; a + 4 <= fcursor && fshown < 4096; a += 4) {
                 uint64_t w = 0;
                 if (!SafeReadU64(a, &w)) break;
                 if ((fshown % 8) == 0) {
@@ -284,7 +353,7 @@ void DumpThread(HANDLE th, DWORD tid) {
             int shown = 0;
             // Raw dword dump (E67: decode packet layouts by hand from
             // bytes, never from a guessed size field).
-            for (uint64_t a = begin; a + 4 <= cursor && shown < 88; a += 4) {
+            for (uint64_t a = begin; a + 4 <= cursor && shown < 4096; a += 4) {
                 uint64_t w = 0;
                 if (!SafeReadU64(a, &w)) break;
                 if ((shown % 8) == 0) {

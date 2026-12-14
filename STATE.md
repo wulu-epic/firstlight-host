@@ -13,20 +13,20 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-150..151: park thread dump LANDED -
-  main spins in guest code on an unwritten GPU counter table)
-- **HEAD:** `7d0b9c7` (clean) - **Tests:** clang-cl and MSVC CTest 5/5, 599 unit tests (2026-12-14)
+- **Last synced:** 2026-12-14 (G12-152: THE PARK IS FIXED - the
+  queue-depth completion contract decoded from guest code and modeled)
+- **HEAD:** (this commit) - **Tests:** clang-cl and MSVC CTest 5/5, 600 unit tests (2026-12-14)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'`
 
 ## Milestone
 
 Phase 3 in progress. G7's 600s zero-crash gate passed; interactive-menu
 acceptance is open. Investigation 12: the producer chain #9->#10 runs
-deterministically end to end (G12-140); the post-video park is largely
-mitigated (worker-side op pump, 2/4 non-parked vs ~1/10 baseline) but
-the main thread's host-side wait remains; translator gaps (#11 branch
-flow, #14 scalar binding) remain the route to real producer pixels.
-G7's arc-close record (4d5f64e) documents recognized routes.
+deterministically end to end (G12-140); the post-video park is FIXED
+(G12-152 - the queue-depth completion contract, 6/6 verification runs);
+translator gaps (#11 branch flow, #14 scalar binding) remain the route
+to real producer pixels. G7's arc-close record (4d5f64e) documents
+recognized routes.
 
 ## Boundary (next arc's door - the honest state of "menu renders")
 
@@ -51,21 +51,29 @@ display readback. CTest 5/5; tiled nonzero inputs fail closed.
 
 ## Active investigation: INVESTIGATION 12 (post-video transition)
 
-G12-151 DUMPED THE TERMINAL PARK (g12_thdump2_run1): the main thread
-SPINS IN GUEST CODE (rip 0x61bbd2, the decoded rdtsc-backoff wait,
-rbx=0x32) polling the GPU-visible counter table at 0xed558000 (r14=446
-= the next frame; 445 presents completed). The table stays zero: the
-GPU completion counter for frame 446 is never written. The ring tail
-holds frame 446's work unconsumed - the last kick executed 0 fences -
-and the counter-write packet families in that tail (0xc0055800,
-0xc01e1000, 0xc0053c00, 0xc0027602, 0xd8a8xxxx) are exactly the ones
-ADR-019 does not execute (layout unverified). This DISPROVES the prior
-lead (main blocked on a host primitive in an HLE call) and replaces it
-with a concrete packet-decode task. The producer chain #9->#10 again
-executed bit-identically; the run also passed the fh=13 wall (fh=14
-reads, 445 presents). The park's once-per-episode dump flag spent
-itself on spurious gaps; the dump now fires on a schedule (0.5s, then
-every 10s of present silence) from the worker-driven hook.
+G12-152 FIXED THE PARK. The decode chain that did it: (1) the SELF's
+embedded ELF at file 0x4000 is NOT the executed code - the loader maps
+the SELF SEGMENT PIECES (code piece at file 0x76d0); disassembling the
+wrong copy sent the rip decode into a neighboring function. (2) The
+park rip 0x61bbd2 (runtime) = guest 0x60bbd2 = `spin(ms)` - a PURE
+rdtsc busy-wait (deadline = tsc + ms*rate; the loop's rdtsc is at
+0x60bbd0). (3) The caller (guest 0x18de50, entered from 0x4809ca) is
+the QUEUE-DEPTH WAIT: `while (*tblPtrCell[slot] < *(u32*)(obj+0x1b88))
+spin(50)` with slot = *(i32*)(obj+0x1b8c) - the same queue object the
+DingDong kick anchors (g_writerRuntime-0x10) and the same completion
+table cell the L133 contract wires. r14 at the park = the TARGET
+(393), not the slot - G12-151's "slot=446" reading was wrong.
+(4) The trigger is queue-DEPTH backpressure: the engine's submitted
+minus completed depth crosses a threshold (~393 frames) and the first
+depth-wait call parks forever because nothing advanced the table.
+The fix (ADR-019-class, TDD gnm_dingdong_advances_queue_depth_...
+in libgnm_queue_test.cpp): SatisfyFenceWaitContract also advances the
+per-slot 32-bit completion counter to the object's submitted count
+after the kick's packet pass - the honest CPU equivalent of the GPU CP
+finishing the queue. VERIFIED: 6/6 90s runs alive past the ~393 park
+point (390-907 presents; the depth contract fires and unblocks; runs
+continue to timeout), producer chain still bit-identical (184b100
+fnv=602b8ac4fedc6383, 17ec300 fnv=a4d49ec0d94b7103), 600 unit tests.
 
 ## Verified laws that outlive investigation 11
 
@@ -94,22 +102,18 @@ binding `{12 -> 2}` (its runtime mapping and input page `17e9b00`
 availability are unproven), the #12 reader fails before the loop reaches
 #14, #11 needs branch control flow, #22 needs packed-half edges. The
 atlas rejects format 12/7 tile14; keep detiling blocked until producer
-pixels exist. Scalar-block rotation is open. The park's residual
-frequency (2/4 parked) is the main thread's host-side wait (G12-148).
+pixels exist. Scalar-block rotation is open. THE PARK IS FIXED (G12-152).
 
 ## Next actions (ordered)
 
-1. Decode the park ring-tail packet families (0xc0055800/0xc01e1000/
-   0xc0053c00/0xc0027602/0xd8a8xxxx) from the captured RING dump
-   (g12_thdump2_run1 lines 38374-38380), TDD the counter-write family
-   per ADR-019 (or prove none writes 0xed558000 and find the writer),
-   then verify the frame-446 spin exits in a 90s run.
-2. #11 branch control flow in the translator (TDD, synthetic streams) -
+1. #11 branch control flow in the translator (TDD, synthetic streams) -
    it needs NO input target, so it can produce the first real producer
    pixels without the 3D scene.
-3. GPU-verify #10 with real content once any upstream writer exists;
+2. GPU-verify #10 with real content once any upstream writer exists;
    keep mode14 detiling blocked until producer pixels exist.
-4. #14's {12->2} scalar binding + #22 packed-half edges after #11.
+3. #14's {12->2} scalar binding + #22 packed-half edges after #11.
+4. If a new stall appears: the depth-wait decode (G12-152) also pins
+   the PARK COUNTERS to dump next time - obj+0x1b88/0x1b8c via r12.
 
 ## Retrieval map (read PROGRESS.md selectively)
 

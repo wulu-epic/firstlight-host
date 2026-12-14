@@ -977,11 +977,14 @@ void PlantSceneProbes(uint64_t loadBias) {
             // showed the once-per-episode flag spent itself on a spurious
             // mid-run present gap, so the terminal park was never dumped.
             // The hook runs on the fios2 worker (survives the park): dump
-            // at ~0.5s into the silence, then every ~10s while it lasts.
+            // at ~0.5s into the silence, then every ~10s while it lasts
+            // (the worker loop's measured cadence is ~15ms/iteration -
+            // the 2ms wait_for wakes early on the cond churn - so 10s
+            // is ~667 ticks, not 5000; g12_walktrace runs 1-6).
             ++tick;
             const bool firstAt = tick == 250;
             const bool due =
-                firstAt || (tick > 250 && ((tick - 250) % 5000) == 0);
+                firstAt || (tick > 250 && ((tick - 250) % 667) == 0);
             if (!due) return;
             using fl::opdeliver::ReadU32;
             using fl::opdeliver::ReadU64;
