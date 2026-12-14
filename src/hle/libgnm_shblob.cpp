@@ -42,10 +42,66 @@ void PadRegisterSpan(uint32_t* dst, uint32_t* end) {
     while (dst != end) *dst++ = 0;
 }
 
+bool AtlasProgramTraceEnabled(uint64_t addr) {
+    constexpr uint64_t kPrograms[] = {
+        0x16dab7100ull, 0x16da8ab00ull, 0x16da8de00ull,
+        0x16da99300ull, 0x16da9a000ull, 0x16da92800ull,
+    };
+    bool target = false;
+    for (const uint64_t program : kPrograms) target |= program == addr;
+    if (!target) return false;
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    (void)_dupenv_s(&value, &size, "FL_G12_ATLAS_ROUTE");
+    const bool enabled = value != nullptr && value[0] != '\0';
+    std::free(value);
+    return enabled;
+#else
+    const char* value = std::getenv("FL_G12_ATLAS_ROUTE");
+    return value != nullptr && value[0] != '\0';
+#endif
+}
+
+// The stage-register program pointer addresses the code, not necessarily the
+// outer GnmShaderFileHeader. In atlas-trace mode only, search the readable
+// prefix for the documented "Shdr" header and report its target mode byte.
+void LogShaderContainerPrefix(const char* stage, uint64_t addr) {
+    constexpr uint64_t kPrefixBytes = 64 * 1024;
+    constexpr uint32_t kHeaderMagic = 0x72646853u; // "Shdr"
+    if (addr < kPrefixBytes ||
+        !ReadableRange(addr - kPrefixBytes, static_cast<size_t>(kPrefixBytes))) {
+        FL_LOG("[g12-shdr-meta] scan %s @%llx prefix=unreadable", stage,
+               static_cast<unsigned long long>(addr));
+        return;
+    }
+
+    const auto* words = reinterpret_cast<const uint32_t*>(addr - kPrefixBytes);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(words);
+    constexpr uint32_t kWordCount = static_cast<uint32_t>(kPrefixBytes / 4);
+    uint32_t candidates = 0;
+    for (uint32_t i = 0; i + 3 < kWordCount; ++i) {
+        if (words[i] != kHeaderMagic) continue;
+        const uint8_t* header = bytes + i * 4;
+        const uint8_t headerDwords = header[9];
+        if (headerDwords < 4 || headerDwords > 64) continue;
+        const uint64_t headerAddr = addr - kPrefixBytes +
+                                    static_cast<uint64_t>(i) * 4;
+        FL_LOG("[g12-shdr-meta] candidate %s @%llx header=%llx type=%u "
+               "header-dwords=%u aux=%02x targetgpumodes=%02x",
+               stage, static_cast<unsigned long long>(addr),
+               static_cast<unsigned long long>(headerAddr), header[8],
+               headerDwords, header[10], header[11]);
+        ++candidates;
+    }
+    FL_LOG("[g12-shdr-meta] scan %s @%llx prefix=65536 candidates=%u",
+           stage, static_cast<unsigned long long>(addr), candidates);
+}
+
 } // namespace
 
 void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
-                       uint32_t rsrc2) {
+                       uint32_t rsrc2, bool bypassCap) {
     // Bounded + deduped per stage: the emitters re-fire every frame
     // with the same programs (plain arrays; the render thread is the
     // only emitter in practice, races are a duplicate dump at worst).
@@ -53,22 +109,37 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     static unsigned dumpedPs = 0;
     static uint64_t seenVs[4] = {};
     static uint64_t seenPs[4] = {};
+    static uint64_t tracedVs[8] = {};
+    static uint64_t tracedPs[8] = {};
     const bool isPs = stage[0] == 'P';
-    unsigned& cap = isPs ? dumpedPs : dumpedVs;
-    uint64_t* seen = isPs ? seenPs : seenVs;
-    for (int k = 0; k < 4; ++k) {
-        if (seen[k] == addr) return;  // already dumped this address
-        if (seen[k] == 0) {
-            seen[k] = addr;
-            break;
+    if (bypassCap) {
+        if (!AtlasProgramTraceEnabled(addr)) return;
+        uint64_t* traced = isPs ? tracedPs : tracedVs;
+        for (int k = 0; k < 8; ++k) {
+            if (traced[k] == addr) return;
+            if (traced[k] == 0) {
+                traced[k] = addr;
+                break;
+            }
         }
+    } else {
+        unsigned& cap = isPs ? dumpedPs : dumpedVs;
+        uint64_t* seen = isPs ? seenPs : seenVs;
+        for (int k = 0; k < 4; ++k) {
+            if (seen[k] == addr) return;  // already dumped this address
+            if (seen[k] == 0) {
+                seen[k] = addr;
+                break;
+            }
+        }
+        if (++cap > 3) return;
     }
-    if (++cap > 3) return;
     if (!fl::hle::ReadableRange(addr, 8192)) {
         FL_LOG("[g4-prog] %s @%llx unreadable", stage,
                static_cast<unsigned long long>(addr));
         return;
     }
+    if (bypassCap) LogShaderContainerPrefix(stage, addr);
     FL_LOG("[g4-prog] %s @%llx rsrc1=%08x rsrc2=%08x:", stage,
            static_cast<unsigned long long>(addr), rsrc1, rsrc2);
     const uint32_t* w = reinterpret_cast<const uint32_t*>(addr);
@@ -229,7 +300,12 @@ void EmitVsShaderRegisters(uint32_t* buffer, uint32_t capacity,
     RegisterPacket(dst, 0x69, 0x1c3, {vs.pos_format});
     PadRegisterSpan(dst, buffer + capacity);
     RegStateOnSetVs(vs);
-    DumpShaderProgram("VS", VsProgramAddr(vs), vs.rsrc1, vs.rsrc2);
+    const uint64_t addr = VsProgramAddr(vs);
+    if (AtlasProgramTraceEnabled(addr)) {
+        DumpShaderProgram("VS", addr, vs.rsrc1, vs.rsrc2, true);
+    } else {
+        DumpShaderProgram("VS", addr, vs.rsrc1, vs.rsrc2);
+    }
 }
 
 void EmitPsShaderRegisters(uint32_t* buffer, uint32_t capacity, uint64_t payload) {
@@ -248,6 +324,10 @@ void EmitPsShaderRegisters(uint32_t* buffer, uint32_t capacity, uint64_t payload
     RegisterPacket(dst, 0x69, 0x08f, {ps.reserved1});  // CB_SHADER_MASK
     PadRegisterSpan(dst, buffer + capacity);
     RegStateOnSetPs(ps);
+    const uint64_t addr = PsProgramAddr(ps);
+    if (AtlasProgramTraceEnabled(addr)) {
+        DumpShaderProgram("PS", addr, ps.rsrc1, ps.rsrc2, true);
+    }
 }
 
 uint64_t VsProgramAddr(const VsStageRegs& regs) {

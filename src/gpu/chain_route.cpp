@@ -15,8 +15,13 @@ namespace {
 // need no routing - the vertex path is common.
 constexpr uint64_t kVideoPresentPs = 0x16da94400ull;
 constexpr uint64_t kBufferFillPs = 0x16da9f100ull;
+constexpr uint64_t kHdrCompositePs = 0x16da8d500ull;
 constexpr uint64_t kCompositePs = 0x16da92000ull;
 constexpr uint64_t kAtlasPs = 0x16da98f00ull;
+// The upstream HDR producer (G12-104/112/129): reads the R32F
+// eb200000 image and two reloaded descriptors, writes the 960x540
+// float16 page #10 consumes.
+constexpr uint64_t kProducePs = 0x16da8c900ull;
 // The video-present pass's scalar (descriptor/constant) block: the
 // SMRD loads reach dword 0x3a of the 256-byte block at ud12.
 constexpr size_t kVideoScalarBytes = 256;
@@ -24,6 +29,7 @@ constexpr size_t kVideoScalarBytes = 256;
 
 ChainRoute RouteChainPass(const DrawPlan& plan) {
     ChainRoute route{};
+    route.targetPage = plan.mrtBasePage;
     const auto ud = std::span(plan.userDataPs).first<16>();
     if (plan.psProgramAddress == kVideoPresentPs) {
         // The inline T# ud0..7 names the Y plane (256B-page form).
@@ -45,6 +51,30 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
             std::min<uint64_t>(color->ByteSize(), kVideoScalarBytes));
         return route;
     }
+    if (plan.psProgramAddress == kHdrCompositePs) {
+        const auto src = DecodeGnmImageDescriptor(ud.first<8>());
+        const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<8, 4>());
+        if (!src || (src->baseAddress >> 8) == plan.mrtBasePage ||
+            src->dataFormat != 12 || src->numberFormat != 7 ||
+            !scalar || scalar->ByteSize() < 24 || scalar->ByteSize() > kVideoScalarBytes ||
+            ((plan.color0.info >> 2) & 31u) != 12 ||
+            ((plan.color0.info >> 8) & 7u) != 7) return route;
+        const auto& swizzle = src->destinationSelect;
+        const bool identity = swizzle[0] == 4 && swizzle[1] == 5 &&
+                              swizzle[2] == 6 && swizzle[3] == 7;
+        const bool swap = swizzle[0] == 6 && swizzle[1] == 5 &&
+                          swizzle[2] == 4 && swizzle[3] == 7;
+        if ((!identity && !swap) || src->type != 9 || src->depth != 1 ||
+            src->baseLevel != 0 || src->lastLevel != 0) return route;
+        route.texWidth = src->width;
+        route.texHeight = src->height;
+        route.texSwapRedBlue = swap;
+        route.cls = ChainPassClass::kHdrComposite;
+        route.inputPage = src->baseAddress >> 8;
+        route.scalarAddr = scalar->baseAddress;
+        route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
+        return route;
+    }
     if (plan.psProgramAddress == kCompositePs) {
         // The inline T# ud0..7 names the pass-to-pass input (a chain
         // target written earlier this frame).
@@ -52,6 +82,35 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         if (!src) return route;
         route.cls = ChainPassClass::kComposite;
         route.inputPage = src->baseAddress >> 8;
+        return route;
+    }
+    if (plan.psProgramAddress == kProducePs) {
+        // The entry T# (ud0..7): the measured R32F eb200000 image
+        // (format 4 = 32, number 7 = float; G12-112 + the opengnm
+        // second source for the SQ data-format numbering).
+        const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+        // The s8:s11 V#: the 32-byte scalar buffer the s_buffer_load
+        // at d28 reads (G12-129).
+        const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<8, 4>());
+        // The s12:s13 pointer: guest memory with the reloaded
+        // descriptor blocks (group0 epoch1 at +32, group3 epoch0 at
+        // +0; G12-124/129).
+        const uint64_t descPtr = ud[12] | (uint64_t{ud[13]} << 32);
+        const bool hdrTarget = ((plan.color0.info >> 2) & 31u) == 12 &&
+                               ((plan.color0.info >> 8) & 7u) == 7;
+        if (!entry || !scalar || descPtr < 0x1000000ull || !hdrTarget ||
+            entry->dataFormat != 4 || entry->numberFormat != 7 ||
+            entry->type != 9 || entry->depth != 1 ||
+            entry->baseLevel != 0 || entry->lastLevel != 0 ||
+            scalar->ByteSize() == 0 ||
+            scalar->ByteSize() > kVideoScalarBytes) {
+            return route;
+        }
+        route.cls = ChainPassClass::kProduce;
+        route.inputPage = entry->baseAddress >> 8;
+        route.scalarAddr = scalar->baseAddress;
+        route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
+        route.descPtrAddr = descPtr;
         return route;
     }
     if (plan.psProgramAddress == kAtlasPs) {
@@ -63,6 +122,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.texWidth = tex->width;
         route.texHeight = tex->height;
         route.texDataFormat = tex->dataFormat;
+        route.texNumberFormat = tex->numberFormat;
+        route.texTileMode = tex->tileMode;
         return route;
     }
     return route;

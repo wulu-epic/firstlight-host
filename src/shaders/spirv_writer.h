@@ -129,6 +129,10 @@ private:
     void PushString(const char* s);
 
     std::vector<uint32_t> words_;
+    // Decorations can target instruction results emitted after the
+    // type section. Keep them separate and splice them into the
+    // annotation section during Take(), before the first OpType*.
+    std::vector<uint32_t> annotations_;
     // The SPIR-V constant-deferral law: OpConstant is legal only in
     // the types/constants section; every constant the translator asks
     // for at ANY point lands there (Take splices them at the first

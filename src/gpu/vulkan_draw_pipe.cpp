@@ -75,15 +75,32 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   static constexpr fl::shaders::PsResourceBinding kChainScalars[] = {
       {12, 3}};
   static constexpr fl::shaders::PsResourceBinding kFillScalars[] = {{0, 3}};
+  static constexpr fl::shaders::PsResourceBinding kHdrScalars[] = {{8, 3}};
   static constexpr fl::shaders::PsResourceBinding kCompositeImages[] = {
       {0, 0}};
+  // The upstream producer PS (16da8c900, G12-124/126/128): image
+  // group0 has TWO descriptor epochs - the entry T# (ud0..7, epoch 0)
+  // and the SMRD-reloaded R8_UINT T# (epoch 1); group3's reloaded T#
+  // is epoch 0 (its write precedes the group's first use). All MIMGs
+  // are IMAGE_LOAD_MIP fetches - no sampler. Scalar bases: the s8 V#
+  // (binding 3) and the s12 descriptor pointer (binding 8).
+  static constexpr fl::shaders::PsResourceBinding kProduceImages[] = {
+      {0, 0}, {0, 6, 1, true}, {12, 7}};
+  static constexpr fl::shaders::PsResourceBinding kProduceScalars[] = {
+      {8, 3}, {12, 8}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
   } else if (kind == InputKind::Chain) {
-    if (psAddr == 0x16da9f100ull) {
+    if (psAddr == 0x16da8d500ull) {
+      psIface.images = kCompositeImages;
+      psIface.scalarBuffers = kHdrScalars;
+    } else if (psAddr == 0x16da8c900ull) {
+      psIface.images = kProduceImages;
+      psIface.scalarBuffers = kProduceScalars;
+    } else if (psAddr == 0x16da9f100ull) {
       psIface.scalarBuffers = kFillScalars;
     } else if (psAddr == 0x16da92000ull || psAddr == 0x16da98f00ull) {
       psIface.images = kCompositeImages;

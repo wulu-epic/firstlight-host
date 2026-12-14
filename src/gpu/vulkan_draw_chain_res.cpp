@@ -12,7 +12,6 @@
 
 namespace fl::gpu {
 namespace {
-constexpr VkFormat kChainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 constexpr uint32_t kYWidth = 1920;
 constexpr uint32_t kYHeight = 1080;
 constexpr uint32_t kUvWidth = 960;
@@ -38,14 +37,22 @@ VulkanDrawRenderer::FindChainTarget(uint64_t page) const {
   return nullptr;
 }
 
+bool VulkanDrawRenderer::HasChainTarget(uint64_t page) const {
+  const auto* target = FindChainTarget(page);
+  return target != nullptr && target->valid;
+}
+
 void VulkanDrawRenderer::DestroyChainTargets() {
   if (device_ == VK_NULL_HANDLE) return;
   rt_.vkDeviceWaitIdle(device_);
   DestroyChainTex();
+  DestroyProduceInputs();
   for (int i = 0; i < chainCount_; ++i) {
     auto& t = chain_[i];
     // The framebuffer references the view; destroy it first (E112).
     if (t.fb != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, t.fb, nullptr);
+    if (t.swapView != VK_NULL_HANDLE)
+      rt_.vkDestroyImageView(device_, t.swapView, nullptr);
     if (t.view != VK_NULL_HANDLE)
       rt_.vkDestroyImageView(device_, t.view, nullptr);
     if (t.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, t.img, nullptr);
@@ -67,16 +74,16 @@ void VulkanDrawRenderer::DestroyChainTargets() {
     rt_.vkDestroyBufferView(device_, chainSView_, nullptr);
     chainSView_ = VK_NULL_HANDLE;
   }
-  chainScalarAddr_ = 0;
 }
 
 VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
-    uint64_t page, int w, int h) {
-  if (auto* found = FindChainTarget(page)) return found;
+    uint64_t page, int w, int h, VkFormat format) {
+  if (auto* found = FindChainTarget(page))
+    return found->w == w && found->h == h && found->format == format ? found : nullptr;
   if (chainCount_ >= kChainTargets) return nullptr;
   auto& t = chain_[chainCount_];
   if (!AllocImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h),
-                  kChainFormat,
+                  format,
                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                       VK_IMAGE_USAGE_SAMPLED_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -88,12 +95,12 @@ VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
       VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vi.image = t.img;
   vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  vi.format = kChainFormat;
+  vi.format = format;
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   if (rt_.vkCreateImageView(device_, &vi, nullptr, &t.view) != VK_SUCCESS) {
     return nullptr;
   }
-  if (!EnsureRenderPass(kChainFormat)) return nullptr;
+  if (!EnsureRenderPass(format)) return nullptr;
   VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
   fi.renderPass = pass_;
   fi.attachmentCount = 1;
@@ -111,6 +118,7 @@ VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
   t.page = page;
   t.w = w;
   t.h = h;
+  t.format = format;
   ++chainCount_;
   return &t;
 }
@@ -172,7 +180,7 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   }
   const uint64_t scalarAddr = route.scalarAddr;
   const size_t scalarBytes = route.scalarBytes;
-  if (chainScalarAddr_ != scalarAddr) {
+  {
     if (scalarAddr != 0 && scalarBytes != 0 &&
         !fl::hle::ReadableRange(scalarAddr, scalarBytes)) {
       return false;
@@ -187,15 +195,16 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
       // s[12:15], 0x3a resolves base = dword0 (bytes) of the block at
       // ptr+32, so the texel-buffer model patches that dword in (the
       // constant lives at descBase+0xE8).
-      const uint32_t descBase =
-          *reinterpret_cast<const uint32_t*>(scalarAddr + 32);
-      if (descBase >= 0x1000000ull &&
-          fl::hle::ReadableRange(descBase + 0xE8, 4)) {
-        static_cast<uint32_t*>(scalarMap_)[0x3a] =
-            *reinterpret_cast<const uint32_t*>(descBase + 0xE8);
+      if (route.cls == ChainPassClass::kVideoPresent && scalarBytes >= 36) {
+        const uint32_t descBase =
+            *reinterpret_cast<const uint32_t*>(scalarAddr + 32);
+        if (descBase >= 0x1000000ull &&
+            fl::hle::ReadableRange(descBase + 0xE8, 4)) {
+          static_cast<uint32_t*>(scalarMap_)[0x3a] =
+              *reinterpret_cast<const uint32_t*>(descBase + 0xE8);
+        }
       }
     }
-    chainScalarAddr_ = scalarAddr;
   }
   // The descriptor writes: 0 = the PS image (the Y plane, the
   // pass-to-pass input target's view, or the BC texture), 1 = the

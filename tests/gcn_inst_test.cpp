@@ -11,6 +11,37 @@ using fl::shaders::GcnInst;
 using fl::shaders::OperandField;
 using fl::shaders::WalkInstructionsToEndpgm;
 
+TEST(gcn_inst_g12_vop2_add_reads_sgpr_and_vgpr) {
+    // Captured #22 VS d024: V_ADD_F32 v22, s24, v5. In this VOP2
+    // form src0 is a 9-bit SGPR-capable selector; src1 is a VGPR selector.
+    static const uint32_t code[] = {0x062C0A18u};
+    const GcnInst inst = DecodeInstruction(code, 1);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::VOP2);
+    CHECK_EQ(inst.opcode, 3u);
+    CHECK_EQ(inst.dst[0].code, 22u);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
+             static_cast<uint32_t>(OperandField::ScalarGpr));
+    CHECK_EQ(inst.src[0].code, 24u);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[1].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.src[1].code, 5u);
+}
+
+TEST(gcn_inst_vop2_madmk_additional_literal) {
+    // PS4/GFX7 v_madmk_f32 (VOP2 op 32) carries an additional literal
+    // dword for K; the walker must consume it before reaching s_endpgm.
+    static const uint32_t code[3] = {0x4002012Cu, 0x3F800000u, 0xBF810000u};
+    const GcnInst inst = DecodeInstruction(code, 3);
+    CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::VOP2);
+    CHECK_EQ(inst.opcode, 32);  // V_MADMK_F32
+    CHECK_EQ(inst.lengthDwords, 2);
+    CHECK_EQ(inst.srcCount, 3);
+    CHECK_EQ(static_cast<uint32_t>(inst.src[2].field),
+             static_cast<uint32_t>(OperandField::LiteralConst));
+    CHECK_EQ(inst.src[2].code, 0x3F800000u);
+    CHECK_EQ(WalkInstructionsToEndpgm(code, 3), 2);
+}
+
 TEST(gcn_inst_vop2_madak_additional_literal) {
     // v_madak_f32 (VOP2 op 33) carries an ADDITIONAL literal dword (the
     // KIMM constant, shadPS4 HasAdditionalLiteral) beyond its 32-bit
@@ -80,21 +111,29 @@ TEST(gcn_inst_vintrp_dst_and_src_are_vgprs) {
 }
 
 TEST(gcn_inst_mimg_vdata_is_dst_and_vgprs_forced) {
-    // MIMG: vaddr/vdata forced VGPRs, srsrc/ssamp forced SGPRs, and
-    // the result register (vdata) lands in dst[0] (shadPS4).
-    static const uint32_t code[3] = {0xF0800701u, 0x00000104u,
+    // Captured PS #11 d10 (log G12-61): IMAGE_SAMPLE_LZ with vaddr=v7,
+    // vdata=v11, srsrc slot4, and sampler slot2. Selector fields occupy
+    // bits [52:48]/[57:53]; vdata also lands in dst[0] (shadPS4).
+    static const uint32_t code[3] = {0xF09C0800u, 0x00440B07u,
                                      0xBF810000u};
     const GcnInst inst = DecodeInstruction(code, 3);
     CHECK_EQ(inst.encoding, fl::shaders::InstEncoding::MIMG);
+    CHECK_EQ(inst.opcode, 39u);  // IMAGE_SAMPLE_LZ
     CHECK_EQ(static_cast<uint32_t>(inst.src[0].field),
              static_cast<uint32_t>(OperandField::VectorGpr));
-    CHECK_EQ(inst.src[0].code, 4u);   // vaddr = v4
+    CHECK_EQ(inst.src[0].code, 7u);   // vaddr = v7
+    CHECK_EQ(static_cast<uint32_t>(inst.src[1].field),
+             static_cast<uint32_t>(OperandField::VectorGpr));
+    CHECK_EQ(inst.src[1].code, 11u);  // vdata = v11
     CHECK_EQ(static_cast<uint32_t>(inst.src[2].field),
              static_cast<uint32_t>(OperandField::ScalarGpr));
-    CHECK_EQ(inst.src[2].code, 0u);   // srsrc = s0
+    CHECK_EQ(inst.src[2].code, 4u);   // srsrc slot4 -> s16
+    CHECK_EQ(static_cast<uint32_t>(inst.src[3].field),
+             static_cast<uint32_t>(OperandField::ScalarGpr));
+    CHECK_EQ(inst.src[3].code, 2u);   // ssamp slot2 -> s8
     CHECK_EQ(static_cast<uint32_t>(inst.dst[0].field),
              static_cast<uint32_t>(OperandField::VectorGpr));
-    CHECK_EQ(inst.dst[0].code, 1u);   // vdata = v1
+    CHECK_EQ(inst.dst[0].code, 11u);  // vdata = v11
 }
 
 TEST(gcn_inst_vop1_dst_is_vgpr) {
@@ -265,4 +304,24 @@ TEST(gcn_inst_smrd_separates_offset_mode_and_register_pair) {
     CHECK(literal.hasLiteral);
     CHECK_EQ(literal.literalDword, 0x100u);
     CHECK_EQ(literal.lengthDwords, 2u);
+
+    // G12-61 PS #11 d006/d308: two immediate SMRD loads from user-data
+    // pointer s12:s13 populate the image descriptor groups s16-s23 and
+    // s20-s27 used by MIMG slots 4 and 5.
+    static const uint32_t atlasLoads[] = {0xC0C80D00u, 0xC0CA0D08u};
+    const auto slot4 = DecodeInstruction(atlasLoads, 1);
+    CHECK_EQ(slot4.encoding, fl::shaders::InstEncoding::SMRD);
+    CHECK_EQ(slot4.opcode, 3u);
+    CHECK_EQ(slot4.dst[0].code, 16u);
+    CHECK_EQ(slot4.src[0].code, 12u);
+    CHECK(slot4.smrdImm);
+    CHECK_EQ(slot4.smrdOffset, 0u);
+    CHECK_EQ(slot4.smrdCount, 8u);
+    const auto slot5 = DecodeInstruction(atlasLoads + 1, 1);
+    CHECK_EQ(slot5.encoding, fl::shaders::InstEncoding::SMRD);
+    CHECK_EQ(slot5.dst[0].code, 20u);
+    CHECK_EQ(slot5.src[0].code, 12u);
+    CHECK(slot5.smrdImm);
+    CHECK_EQ(slot5.smrdOffset, 8u);
+    CHECK_EQ(slot5.smrdCount, 8u);
 }

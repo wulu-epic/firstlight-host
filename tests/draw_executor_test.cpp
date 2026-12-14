@@ -16,6 +16,7 @@ using fl::gpu::DrawKind;
 using fl::gpu::DrawPlan;
 using fl::gpu::FrameExecutor;
 using fl::gpu::IsTitleChainPass;
+using fl::gpu::IsTitleProducerPass;
 using fl::gpu::Pm4DecodeBuffer;
 using fl::gpu::Pm4OpcodeName;
 using fl::gpu::Pm4Recorder;
@@ -262,6 +263,47 @@ TEST(title_chain_pass_predicate_accepts_fullscreen_fan_passes) {
     CHECK(IsTitleChainPass(ok));
     ok.vertexCount = 4;
     CHECK(IsTitleChainPass(ok));
+}
+
+TEST(title_producer_pass_predicate_accepts_triangle_list_passes) {
+    // The upstream producer passes (G12-104): triangle-list draws at
+    // sub-display extents (960x540 / 480x270) with both programs set.
+    DrawPlan ok{};
+    ok.kind = DrawKind::Auto;
+    ok.vertexCount = 3;
+    ok.primitiveType = 4;
+    ok.color0.width = 960;
+    ok.color0.height = 540;
+    ok.vsProgramAddress = 0x16da9a500;
+    ok.psProgramAddress = 0x16da8c900;
+    CHECK(IsTitleProducerPass(ok));
+    ok.color0.width = 480;
+    ok.color0.height = 270;
+    CHECK(IsTitleProducerPass(ok));
+    CHECK(!IsTitleChainPass(ok));  // not display-sized
+}
+
+TEST(title_producer_pass_predicate_rejects_other_shapes) {
+    DrawPlan bad{};
+    bad.kind = DrawKind::Auto;
+    bad.vertexCount = 3;
+    bad.primitiveType = 4;
+    bad.color0.width = 960;
+    bad.color0.height = 540;
+    bad.vsProgramAddress = 0x16da9a500;
+    bad.psProgramAddress = 0x16da8c900;
+    DrawPlan strip = bad;
+    strip.primitiveType = 6;
+    CHECK(!IsTitleProducerPass(strip));
+    DrawPlan oversized = bad;
+    oversized.color0.width = 4096;
+    CHECK(!IsTitleProducerPass(oversized));
+    DrawPlan noprog = bad;
+    noprog.psProgramAddress = 0;
+    CHECK(!IsTitleProducerPass(noprog));
+    DrawPlan quad = bad;
+    quad.vertexCount = 4;
+    CHECK(!IsTitleProducerPass(quad));
 }
 
 TEST(title_atlas_pass_predicate_accepts_strip_quads) {

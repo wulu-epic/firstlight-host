@@ -97,12 +97,17 @@ TEST(chain_route_atlas_decodes_bc_texture) {
     ud[8] = 0x00000892;  // the S# the ssamp code 8 names
     ud[9] = 0x00fff000;
     ud[10] = 0x05500000;
-    const auto route = RouteChainPass(PlanWithPs(0x16da98f00ull, ud));
+    auto plan = PlanWithPs(0x16da98f00ull, ud);
+    plan.mrtBasePage = 0x187ec00;
+    const auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kAtlas);
+    CHECK_EQ(route.targetPage, 0x187ec00ull);
     CHECK_EQ(route.texAddr, 0x16007f100ull);
     CHECK_EQ(route.texWidth, 1u);
     CHECK_EQ(route.texHeight, 1u);
     CHECK_EQ(route.texDataFormat, 35u);
+    CHECK_EQ(route.texNumberFormat, 0u);
+    CHECK_EQ(route.texTileMode, 13u);
     CHECK_EQ(route.yAddr, 0ull);
     CHECK_EQ(route.inputPage, 0ull);
 }
@@ -115,6 +120,62 @@ TEST(chain_route_atlas_invalid_texture_fails_closed) {
     ud[3] = 0x14d00fac;  // type nibble 1 < 8: not a T#
     CHECK(RouteChainPass(PlanWithPs(0x16da98f00ull, ud)).cls ==
           ChainPassClass::kUnknown);
+}
+
+TEST(chain_route_produce9_names_entry_image_scalars_and_descriptor_pointer) {
+    // The upstream producer PS (16da8c900, G12-104/112/129): the entry
+    // inline T# ud0..7 names page eb2000 (1920x1080, pitch 2048, data
+    // format 4 = 32, number 7 = float, tile mode 0); ud8..11 is the
+    // s8:s11 V# (stride 16, 2 records = 32 bytes); ud12/13 is the
+    // s12:s13 pointer whose descriptor blocks the SMRD reloads read.
+    uint32_t ud[16] = {};
+    ud[0] = 0x00eb2000;
+    ud[1] = (4u << 20) | (7u << 26);
+    ud[2] = 0x010dc77f;   // 1920x1080 minus one
+    ud[3] = 0x90000f2e;   // type 9, tile mode 0
+    ud[4] = 2047u << 13;  // pitch 2048, depth 1
+    ud[8] = 0xc8ed39c0;
+    ud[9] = 0x00100000;
+    ud[10] = 2;           // stride 16, records 2 = 32 bytes
+    ud[11] = 0x20077fac;
+    ud[12] = 0xe9e082b0;
+    ud[13] = 0;
+    auto plan = PlanWithPs(0x16da8c900ull, ud);
+    plan.color0.width = 960;
+    plan.color0.height = 540;
+    plan.color0.info = (12u << 2) | (7u << 8);
+    plan.mrtBasePage = 0x184b100;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kProduce);
+    CHECK_EQ(route.inputPage, 0xeb2000ull);
+    CHECK_EQ(route.scalarAddr, 0xc8ed39c0ull);
+    CHECK_EQ(route.scalarBytes, size_t{32});
+    CHECK_EQ(route.descPtrAddr, 0xe9e082b0ull);
+    CHECK_EQ(route.targetPage, 0x184b100ull);
+}
+
+TEST(chain_route_produce9_rejects_wrong_target_format) {
+    // The producer's target feeds #10's float16 route: a non-12/7
+    // target is not the measured shape - fail closed.
+    uint32_t ud[16] = {};
+    ud[0] = 0x00eb2000;
+    ud[1] = (4u << 20) | (7u << 26);
+    ud[2] = 0x010dc77f;
+    ud[3] = 0x90000f2e;
+    ud[4] = 2047u << 13;
+    ud[8] = 0xc8ed39c0;
+    ud[9] = 0x00100000;
+    ud[10] = 2;
+    ud[11] = 0x20077fac;
+    ud[12] = 0xe9e082b0;
+    auto plan = PlanWithPs(0x16da8c900ull, ud);
+    plan.color0.width = 960;
+    plan.color0.height = 540;
+    plan.color0.info = (10u << 2) | (0u << 8);
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.color0.info = (12u << 2) | (7u << 8);
+    plan.userDataPs[10] = 0;  // the s8 V# loses its record count
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
 TEST(chain_route_unknown_program_fails_closed) {
@@ -147,4 +208,39 @@ TEST(chain_route_buffer_fill_invalid_descriptor_fails_closed) {
     ud[3] = 0x40077fac;  // dword3 top bits set: not a V#
     CHECK(RouteChainPass(PlanWithPs(0x16da9f100ull, ud)).cls ==
           ChainPassClass::kUnknown);
+}
+TEST(chain_route_hdr_producer_requires_float_image_and_scalar_buffer) {
+    uint32_t ud[16] = {};
+    ud[0] = 0x00123400;
+    ud[1] = (12u << 20) | (7u << 26);
+    ud[2] = (63u << 14) | 127u;
+    ud[3] = 0x90000fac;
+    ud[4] = 127u << 13;
+    ud[8] = 0x12340000;
+    ud[9] = 16u << 16;
+    ud[10] = 2;
+    ud[11] = 0;
+    auto plan = PlanWithPs(0x16da8d500ull, ud);
+    plan.color0.info = (12u << 2) | (7u << 8);
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kHdrComposite);
+    CHECK_EQ(route.inputPage, 0x00123400ull);
+    plan.mrtBasePage = 0x00123400u;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.mrtBasePage = 0;
+    CHECK_EQ(route.scalarAddr, 0x12340000ull);
+    CHECK_EQ(route.scalarBytes, size_t{32});
+    CHECK_EQ(route.texWidth, 128u);
+    CHECK_EQ(route.texHeight, 64u);
+    CHECK(!route.texSwapRedBlue);
+    plan.userDataPs[3] = (plan.userDataPs[3] & ~0xfffu) | 0xf2eu;
+    CHECK(RouteChainPass(plan).texSwapRedBlue);
+    plan.userDataPs[3] = (plan.userDataPs[3] & ~0xfffu) | 0xf24u;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[3] = ud[3];
+    plan.userDataPs[1] = 10u << 20;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[1] = ud[1];
+    plan.userDataPs[10] = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }

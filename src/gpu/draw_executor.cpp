@@ -187,4 +187,17 @@ bool IsTitleAtlasPass(const DrawPlan& plan) {
     return plan.vsProgramAddress != 0 && plan.psProgramAddress != 0;
 }
 
+// The upstream producer shape (G12-104: triangle-list draws at
+// sub-display extents in the HDR chain). Routing still fails closed
+// per program - this predicate only admits the shape to the router.
+bool IsTitleProducerPass(const DrawPlan& plan) {
+    if (plan.kind != DrawKind::Auto) return false;
+    if (plan.vertexCount != 3 || plan.primitiveType != 4) return false;
+    if (plan.color0.width == 0 || plan.color0.width > 1920 ||
+        plan.color0.height == 0 || plan.color0.height > 1080) {
+        return false;
+    }
+    return plan.vsProgramAddress != 0 && plan.psProgramAddress != 0;
+}
+
 }  // namespace fl::gpu

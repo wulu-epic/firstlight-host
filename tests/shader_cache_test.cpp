@@ -371,6 +371,40 @@ TEST(translate_cached_resolves_image_and_sampler_sgpr_groups) {
                                         nullptr, &iface));
 }
 
+TEST(translate_cached_distinguishes_image_descriptor_epochs) {
+    using namespace fl::shaders;
+    GcnInst isa[3]{};
+    isa[0].encoding = InstEncoding::MIMG;
+    isa[0].opcode = 1;
+    isa[0].hex = 0x100;
+    isa[0].src[0] = {OperandField::VectorGpr, 0};
+    isa[0].src[2] = {OperandField::ScalarGpr, 0};
+    isa[0].dst[0] = {OperandField::VectorGpr, 4};
+    isa[1].encoding = InstEncoding::SMRD;
+    isa[1].opcode = 0;
+    isa[1].smrdImm = true;
+    isa[1].smrdCount = 1;
+    isa[1].src[0] = {OperandField::ScalarGpr, 12};
+    isa[1].dst[0] = {OperandField::ScalarGpr, 0};
+    isa[2] = isa[0];
+    const PsResourceBinding images[] = {{0, 0, 0}, {0, 4, 1}};
+    const PsResourceBinding missingEpoch[] = {{0, 0, 0}, {0, 4, 2}};
+    const PsResourceBinding buffer[] = {{12, 3}};
+    GcnSpirvIntr iface{};
+    iface.images = images;
+    iface.scalarBuffers = buffer;
+    ShaderCache cache;
+    std::vector<uint32_t> module;
+    CHECK(TranslateCached(isa, 3, true, &module, &cache, nullptr, &iface));
+    iface.images = missingEpoch;
+    CHECK(!TranslateCached(isa, 3, true, &module, &cache, nullptr, &iface));
+    CHECK_EQ(cache.Hits(), 0u);
+    const PsResourceBinding uintImages[] = {{0, 0, 0}, {0, 4, 1, true}};
+    iface.images = uintImages;
+    CHECK(TranslateCached(isa, 3, true, &module, &cache, nullptr, &iface));
+    CHECK_EQ(cache.Hits(), 0u);
+}
+
 
 TEST(translate_cached_accepts_long_straight_line_programs) {
     std::vector<uint32_t> words(96, 0xbf800000);  // s_nop

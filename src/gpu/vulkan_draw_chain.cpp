@@ -8,11 +8,13 @@
 #include "gpu/vulkan_draw.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
+#include "gpu/gnm_image_descriptor.h"
 
 namespace fl::gpu {
 namespace {
@@ -29,12 +31,59 @@ constexpr size_t kYBytes = size_t{1920} * 1080;
 constexpr size_t kUvBytes = size_t{960} * 540 * 2;
 // The SMRD loads reach dword 0x3a: bind 256 bytes of descriptor and
 // constant memory.
-constexpr size_t kChainScalarBytes = 256;
+void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
+                         const char* stage, int targetCount, int targetLimit,
+                         size_t stagingCapacity) {
+  static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+  static std::atomic_flag produceReported = ATOMIC_FLAG_INIT;
+  if (route.cls == ChainPassClass::kProduce) {
+    if (produceReported.test_and_set(std::memory_order_relaxed)) return;
+    FL_LOG("[g12-produce] pass FAILED stage=%s mrt=%llx entry=%llx "
+           "scalar=%llx descptr=%llx targets=%d/%d stage-cap=%zu",
+           stage, static_cast<unsigned long long>(route.targetPage),
+           static_cast<unsigned long long>(route.inputPage << 8),
+           static_cast<unsigned long long>(route.scalarAddr),
+           static_cast<unsigned long long>(route.descPtrAddr),
+           targetCount, targetLimit, stagingCapacity);
+    return;
+  }
+  if (route.cls != ChainPassClass::kAtlas ||
+      reported.test_and_set(std::memory_order_relaxed)) {
+    return;
+  }
+  const auto words = std::span(plan.userDataPs).first<8>();
+  const auto image = DecodeGnmImageDescriptor(words);
+  FL_LOG("[g7-chain] atlas failed stage=%s mrt=%llx tex=%llx "
+         "dim=%ux%u pitch=%u depth=%u fmt=%u num=%u tile=%u type=%u "
+         "levels=%u-%u raw=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+         "targets=%d/%d stage-cap=%zu",
+         stage, static_cast<unsigned long long>(route.targetPage),
+         static_cast<unsigned long long>(route.texAddr),
+         image ? image->width : route.texWidth,
+         image ? image->height : route.texHeight,
+         image ? image->pitch : 0u, image ? image->depth : 0u,
+         image ? image->dataFormat : route.texDataFormat,
+         image ? image->numberFormat : 0u, image ? image->tileMode : 0u,
+         image ? image->type : 0u,
+         image ? image->baseLevel : 0u, image ? image->lastLevel : 0u,
+         words[0], words[1], words[2], words[3],
+         words[4], words[5], words[6], words[7],
+         targetCount, targetLimit, stagingCapacity);
+}
 }  // namespace
 
 bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
                                          const ChainRoute& route) {
-  if (!alive() || dormant()) return false;
+  if (!alive()) {
+    LogAtlasFailureOnce(plan, route, "renderer not alive", chainCount_,
+                        kChainTargets, stageBytes());
+    return false;
+  }
+  if (dormant()) {
+    LogAtlasFailureOnce(plan, route, "renderer dormant", chainCount_,
+                        kChainTargets, stageBytes());
+    return false;
+  }
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
@@ -51,15 +100,16 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
 }
 
 bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
-                                       size_t bytes) {
+                                       size_t bytes, uint32_t w,
+                                       uint32_t h) {
   if (!alive() || dormant() || outBgra == nullptr) return false;
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
     job_.kind = InputKind::ChainRead;
     job_.chainTargetPage = targetPage;
-    job_.width = 1920;
-    job_.height = 1080;
+    job_.width = w;
+    job_.height = h;
     job_.outBgra = outBgra;
     job_.outBytes = bytes;
   }
@@ -85,28 +135,73 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   const int w = job_.width;
   const int h = job_.height;
   const auto& route = job_.route;
+  job_.failureStage = nullptr;
+  const auto fail = [&](const char* stage) {
+    if (job_.failureStage == nullptr) job_.failureStage = stage;
+    LogAtlasFailureOnce(job_.plan, route, job_.failureStage, chainCount_,
+                        kChainTargets, stageBytes());
+    return false;
+  };
   // EnsureObjects provides stageBuf_/readBuf_ (and the movie objects
   // at the same geometry - the shared upload buffer is the point).
-  if (!EnsureObjects(w, h, kChainFormat)) return false;
+  const VkFormat targetFormat =
+      route.cls == ChainPassClass::kHdrComposite ||
+              route.cls == ChainPassClass::kProduce
+          ? VK_FORMAT_R16G16B16A16_SFLOAT : kChainFormat;
+  if (!EnsureObjects(w, h, targetFormat)) return fail("ensure render objects");
   // ADR-023: the first pipeline compile runs in the canary child; a
   // failed verdict keeps the chain dormant (the flip stays the
   // counter executor's).
-  if (!PipelineCanaryOk()) return false;
+  if (!PipelineCanaryOk()) return fail("pipeline canary");
   if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain)) {
-    return false;
+    return fail("build pipeline");
   }
-  if (!EnsureVbuf(job_.plan, false)) return false;
-  auto* target = EnsureChainTarget(job_.chainTargetPage, w, h);
-  if (target == nullptr) return false;
+  if (!EnsureVbuf(job_.plan, false)) return fail("vertex buffer");
+  auto* target = EnsureChainTarget(job_.chainTargetPage, w, h, targetFormat);
+  if (target == nullptr) {
+    return fail(chainCount_ >= kChainTargets ? "chain target pool full"
+                                             : "chain target creation");
+  }
   // The PS image input (binding 0): the pass-to-pass input target's
   // view, the atlas BC texture's view, or the Y plane (default).
   VkImageView inputView = VK_NULL_HANDLE;
   bool sampleBarrier = false;
   VkImage sampleImage = VK_NULL_HANDLE;
-  if (route.cls == ChainPassClass::kComposite) {
+  if (route.cls == ChainPassClass::kProduce) {
+    // The producer's three epoch images + two scalar buffers (its
+    // entry view rides EnsureChainInputs's inputView slot; the s8
+    // V# is route.scalarAddr).
+    VkImageView entryView = VK_NULL_HANDLE;
+    if (!EnsureProduceInputs(job_.plan, route, &entryView)) {
+      return fail(job_.failureStage != nullptr ? job_.failureStage
+                                               : "producer inputs");
+    }
+    inputView = entryView;
+  } else if (route.cls == ChainPassClass::kComposite ||
+      route.cls == ChainPassClass::kHdrComposite) {
     auto* in = FindChainTarget(route.inputPage);
-    if (in == nullptr) return false;
+    if (in == nullptr || !in->valid || (route.cls == ChainPassClass::kHdrComposite &&
+                          in->format != VK_FORMAT_R16G16B16A16_SFLOAT))
+      return fail("composite input target missing or incompatible");
+    if (route.cls == ChainPassClass::kHdrComposite &&
+        (in->w != static_cast<int>(route.texWidth) ||
+         in->h != static_cast<int>(route.texHeight)))
+      return fail("composite input extent mismatch");
     inputView = in->view;
+    if (route.cls == ChainPassClass::kHdrComposite && route.texSwapRedBlue) {
+      if (in->swapView == VK_NULL_HANDLE) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = in->img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = in->format;
+        vi.components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                         VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &in->swapView) != VK_SUCCESS)
+          return fail("composite input swizzle view");
+      }
+      inputView = in->swapView;
+    }
     sampleBarrier = in->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     sampleImage = in->img;
   } else if (route.cls == ChainPassClass::kAtlas) {
@@ -116,10 +211,12 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     size_t texBytes = 0;
     if (!EnsureChainTex(route, &upload, &texAddr, &texW, &texH,
                         &texBytes)) {
-      return false;
+      return fail("atlas texture setup");
     }
     inputView = chainTexView_;
-    if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) return false;
+    if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) {
+      return fail("atlas texture guest range");
+    }
     if (upload) {
       std::memcpy(stageMap_, reinterpret_cast<const void*>(texAddr),
                   texBytes);
@@ -128,12 +225,16 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     sampleImage = chainTexImage_;
   }
   if (!EnsureChainInputs(route, inputView)) {
-    return false;
+    return fail("chain input binding");
   }
 
-  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
+  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) {
+    return fail("reset command buffer");
+  }
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
+  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) {
+    return fail("begin command buffer");
+  }
   // The video-present plane uploads: the Y plane into its R8 image,
   // the UV plane into its R8G8 image. The stage buffer holds Y at 0
   // and UV right after (the stage is w*h*4 = 8.3MB; both fit).
@@ -159,7 +260,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (!fl::hle::ReadableRange(p.guestAddr, p.bytes)) {
       FL_LOG("[g7-chain] plane unreadable addr=%llx bytes=%zu",
              static_cast<unsigned long long>(p.guestAddr), p.bytes);
-      return false;
+      return fail("video plane guest range");
     }
     std::memcpy(static_cast<uint8_t*>(stageMap_) + p.stageOffset,
                 reinterpret_cast<const void*>(p.guestAddr), p.bytes);
@@ -207,7 +308,12 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
   }
-  if (route.cls == ChainPassClass::kComposite && sampleBarrier) {
+  if (route.cls == ChainPassClass::kProduce &&
+      !RecordProduceUploads(route)) {
+    return fail("producer upload record");
+  }
+  if ((route.cls == ChainPassClass::kComposite ||
+       route.cls == ChainPassClass::kHdrComposite) && sampleBarrier) {
     Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -225,6 +331,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                           static_cast<uint32_t>(h)};
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
+  target->valid = false;
   rt_.vkCmdBeginRenderPass(cmd_, &rp, VK_SUBPASS_CONTENTS_INLINE);
   rt_.vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_);
   VkViewport viewport{0.f, 0.f, static_cast<float>(w),
@@ -252,20 +359,55 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The render pass's finalLayout (the transfer source the readback
   // copies from).
   target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
+  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
+    return fail("end command buffer");
+  }
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd_;
   if (rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
-    return false;
+    return fail("submit command buffer");
   }
-  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
+  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) {
+    return fail("wait for render queue");
+  }
+  target->valid = true;
+  if (route.cls == ChainPassClass::kProduce) {
+    static bool producedLogged = false;
+    if (!producedLogged) {
+      producedLogged = true;
+      for (const ProduceImage* s :
+           {&produceEntry_, &produceEpoch1_, &produceGroup3_}) {
+        if (s->ok()) {
+          FL_LOG("[g12-produce] input addr=%llx %ux%u pitch=%u vkfmt=%d",
+                 static_cast<unsigned long long>(s->addr), s->w, s->h,
+                 s->pitch, static_cast<int>(s->format));
+        }
+      }
+      FL_LOG("[g12-produce] pass EXECUTED mrt=%llx %ux%u entry=%llx "
+             "scalar=%llx descptr=%llx",
+             static_cast<unsigned long long>(route.targetPage), w, h,
+             static_cast<unsigned long long>(route.inputPage << 8),
+             static_cast<unsigned long long>(route.scalarAddr),
+             static_cast<unsigned long long>(route.descPtrAddr));
+    }
+  }
   return true;
 }
 
 bool VulkanDrawRenderer::ReadChainOnGpu() {
   auto* target = FindChainTarget(job_.chainTargetPage);
-  if (target == nullptr || job_.outBgra == nullptr) return false;
+  if (target == nullptr || !target->valid || job_.outBgra == nullptr ||
+      target->w != job_.width || target->h != job_.height) return false;
+  // BGRA readback for display-sized targets; the producer chain's
+  // float16 intermediates read back raw (the diagnostic's nonzero
+  // census needs their actual values, not a conversion).
+  const size_t pixelBytes =
+      target->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+  if (target->format != VK_FORMAT_B8G8R8A8_UNORM &&
+      target->format != VK_FORMAT_R16G16B16A16_SFLOAT) return false;
+  if (job_.outBytes !=
+      static_cast<size_t>(target->w) * target->h * pixelBytes) return false;
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;

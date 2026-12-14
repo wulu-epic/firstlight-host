@@ -19,6 +19,8 @@ namespace fl::shaders {
 struct PsResourceBinding {
     uint32_t sgpr;  // first SGPR of the four-register group
     uint32_t binding;
+    uint32_t epoch = 0;  // image descriptor version after a write to its SGPRs
+    bool unsignedImage = false;  // integer IMAGE_LOAD results retain raw bits
 };
 
 struct GcnSpirvIntr {

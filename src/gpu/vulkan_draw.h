@@ -86,7 +86,7 @@ class VulkanDrawRenderer {
   bool PipelineCanaryOk();
   // Whether a chain target exists for the page (the pass-to-pass
   // input decision at submit time; no GPU work).
-  bool HasChainTarget(uint64_t page) const { return FindChainTarget(page) != nullptr; }
+  bool HasChainTarget(uint64_t page) const;
   // Title-chain rendering (G7, probe-gated by the caller): one
   // fullscreen pass into an offscreen image keyed by the plan's MRT
   // page. The route (chain_route.h) names the pass's own resource
@@ -94,7 +94,8 @@ class VulkanDrawRenderer {
   // guest's ud12 block).
   bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route);
   // The BGRA readback of a chain target (the flip-copy source).
-  bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes);
+  bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
+                     uint32_t w = 1920, uint32_t h = 1080);
   // The canary child's entry (flboot --g5canary). Returns 0 only
   // when the whole chain through vkCreateGraphicsPipelines worked.
   static int CanaryMain();
@@ -194,6 +195,7 @@ class VulkanDrawRenderer {
     ChainRoute route{};
     uint64_t chainTargetPage = 0;
     size_t outBytes = 0;
+    const char* failureStage = nullptr;  // diagnostic-only chain failure tag
     bool ok = false;
   };
   void WorkerLoop();
@@ -214,10 +216,13 @@ class VulkanDrawRenderer {
     VkImage img = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
+    VkImageView swapView = VK_NULL_HANDLE;
     VkFramebuffer fb = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    bool valid = false;
   };
-  ChainTarget* EnsureChainTarget(uint64_t page, int w, int h);
+  ChainTarget* EnsureChainTarget(uint64_t page, int w, int h, VkFormat format);
   ChainTarget* FindChainTarget(uint64_t page);
   const ChainTarget* FindChainTarget(uint64_t page) const;
   void DestroyChainTargets();
@@ -235,7 +240,6 @@ class VulkanDrawRenderer {
   VkDeviceMemory chainUvMem_ = VK_NULL_HANDLE;
   VkImageView chainUvView_ = VK_NULL_HANDLE;
   VkBufferView chainSView_ = VK_NULL_HANDLE;
-  uint64_t chainScalarAddr_ = 0;
   // The atlas draw's sampled BC texture (vulkan_draw_chain_atlas.cpp;
   // one cached host image, recreated when the draw's T# changes).
   bool EnsureChainTex(const ChainRoute& route, bool* outUpload,
@@ -251,6 +255,36 @@ class VulkanDrawRenderer {
   uint32_t chainTexH_ = 0;
   uint32_t chainTexFmt_ = 0;
   size_t chainTexBytes_ = 0;
+  // The upstream producer's three input images + its second scalar
+  // buffer and dedicated staging (vulkan_draw_chain_produce.cpp;
+  // G12-124/129: two group0 descriptor epochs, one group3 epoch, s8
+  // + s12 scalar bases).
+  struct ProduceImage {
+    uint64_t addr = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint32_t pitch = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    bool ok() const { return img != VK_NULL_HANDLE; }
+  };
+  bool EnsureProduceInputs(const DrawPlan& plan, const ChainRoute& route,
+                           VkImageView* outEntryView);
+  bool RecordProduceUploads(const ChainRoute& route);
+  void DestroyProduceInputs();
+  ProduceImage produceEntry_;
+  ProduceImage produceEpoch1_;
+  ProduceImage produceGroup3_;
+  VkBuffer produceStage_ = VK_NULL_HANDLE;
+  VkDeviceMemory produceStageMem_ = VK_NULL_HANDLE;
+  void* produceStageMap_ = nullptr;
+  size_t produceStageBytes_ = 0;
+  VkBuffer produceS2Buf_ = VK_NULL_HANDLE;
+  VkDeviceMemory produceS2Mem_ = VK_NULL_HANDLE;
+  VkBufferView produceS2View_ = VK_NULL_HANDLE;
+  void* produceS2Map_ = nullptr;
   bool RenderChainOnGpu();
   bool ReadChainOnGpu();
   std::thread worker_;

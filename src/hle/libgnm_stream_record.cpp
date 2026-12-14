@@ -8,7 +8,9 @@
 // Hard-capped total logged calls keeps the run log bounded.
 #include "libgnm_stream_record.h"
 
+#include <algorithm>
 #include <atomic>
+#include <utility>
 
 #include "../base/log.h"
 #include "../gpu/pm4_decode.h"
@@ -220,7 +222,9 @@ void DumpRtAndWrites(const fl::gpu::Pm4Recorder::Record& r) {
 
 }  // namespace
 
-void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
+void RecordGnmStream(
+    const uint32_t* begin, const uint32_t* end,
+    std::vector<GnmIndirectBufferSnapshot>* indirectSnapshots) {
     if (begin == nullptr || end == nullptr || end <= begin) return;
     constexpr unsigned kLogCallCap = 64;
     static std::atomic<unsigned> g1LoggedCalls{0};
@@ -274,6 +278,22 @@ void RecordGnmStream(const uint32_t* begin, const uint32_t* end) {
         if (ibDwords == 0 || ibDwords >= 0x40000 ||
             !ReadableRange(ib, ibDwords * 4)) {
             continue;
+        }
+        if (indirectSnapshots != nullptr && ibDwords == 68 &&
+            indirectSnapshots->size() < 8) {
+            const bool alreadyCaptured = std::any_of(
+                indirectSnapshots->begin(), indirectSnapshots->end(),
+                [ib](const GnmIndirectBufferSnapshot& snapshot) {
+                    return snapshot.address == ib;
+                });
+            if (!alreadyCaptured) {
+                GnmIndirectBufferSnapshot snapshot;
+                snapshot.address = ib;
+                snapshot.dwords = ibDwords;
+                const auto* words = reinterpret_cast<const uint32_t*>(ib);
+                snapshot.words.assign(words, words + ibDwords);
+                indirectSnapshots->push_back(std::move(snapshot));
+            }
         }
         // A target's content changes every kick (the writer refills the
         // ring slot), so a known target is RE-followed after 256 calls

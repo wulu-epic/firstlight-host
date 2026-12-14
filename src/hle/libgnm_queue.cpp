@@ -91,23 +91,60 @@ int ExecuteFencePackets(uint32_t* begin, uint32_t* end) {
 
 int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     if (begin == nullptr || end == nullptr || end <= begin) return 0;
-    fl::hle::RecordGnmStream(begin, end);
-    // (revert with investigation 12) the park probe: retain the last 4
-    // command buffers and hex-dump them at the FIRST unknown-family hit
-    // - the raw bytes for the offline replay of the world-load desync.
+    static const bool wantDump = std::getenv("FL_G12_CBDUMP") != nullptr;
+    static unsigned indirectProbeCalls = 0;
+    static unsigned indirectWriteSamples = 0;
+    const bool compareIndirect = wantDump &&
+                                 fl::hle::VideodecDecoderDeleted() &&
+                                 indirectProbeCalls < 64;
+    const unsigned indirectSample = compareIndirect
+                                        ? ++indirectProbeCalls
+                                        : 0;
+    static bool historyDumped = false;
+    static bool firstAnomalyDumped = false;
+    const size_t cbDwords = static_cast<size_t>(end - begin);
+    static unsigned directProbeSamples = 0;
+    // Bound both probes. The direct buffer is captured at the function
+    // entry, before the stream recorder or counter walk touches it.
+    const bool captureThisCb = wantDump && fl::hle::VideodecDecoderDeleted() &&
+                               cbDwords == 68 && begin[0] == 0xC0055000u &&
+                               directProbeSamples < 8;
+    const unsigned directSample = captureThisCb ? ++directProbeSamples : 0;
+    std::vector<uint32_t> entryWords;
+    if (captureThisCb) {
+        entryWords.assign(begin, end);
+        FL_LOG("[g12-cb-entry] sample=%u cb=%p dwords=%zu first=%08x",
+               directSample, static_cast<void*>(begin), cbDwords, begin[0]);
+    }
+    std::vector<fl::hle::GnmIndirectBufferSnapshot> indirectEntry;
+    fl::hle::RecordGnmStream(begin, end,
+                             compareIndirect ? &indirectEntry : nullptr);
+    if (compareIndirect) {
+        FL_LOG("[g12-ibscan] sample=%u parent=%p dwords=%zu nested68=%zu",
+               indirectSample, static_cast<void*>(begin), cbDwords,
+               indirectEntry.size());
+        for (const auto& snapshot : indirectEntry) {
+            FL_LOG("[g12-ibentry] sample=%u parent=%p ib=%llx dwords=%u "
+                   "first=%08x second=%08x",
+                   indirectSample, static_cast<void*>(begin),
+                   static_cast<unsigned long long>(snapshot.address),
+                   snapshot.dwords,
+                   snapshot.words.empty() ? 0 : snapshot.words[0],
+                   snapshot.words.size() < 2 ? 0 : snapshot.words[1]);
+        }
+    }
+    // Keep the last four post-video buffers as a breadcrumb if the first
+    // unknown is not local to the cb that the earlier probe selected.
     {
         static std::vector<std::vector<uint32_t>> lastCbs(4);
         static size_t cbCursor = 0;
-        static bool dumped = false;
-        static const bool wantDump = std::getenv("FL_G12_CBDUMP") != nullptr;
         if (wantDump && !fl::hle::VideodecDecoderDeleted()) {
-            // pre-park window: keep refreshing the ring, dump nothing.
             cbCursor %= 4;
         } else if (wantDump) {
             lastCbs[cbCursor % 4].assign(begin, end);
             ++cbCursor;
-            if (!dumped) {
-                dumped = true;
+            if (!historyDumped) {
+                historyDumped = true;
                 for (size_t cb = 0; cb < lastCbs.size(); ++cb) {
                     const auto& c = lastCbs[cb];
                     if (c.empty()) continue;
@@ -123,6 +160,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
         }
     }
     int executed = 0;
+    bool wroteIntoIndirect = false;
     for (uint32_t* p = begin; p < end; ++p) {
         uint64_t addr = 0;
         uint64_t value = 0;
@@ -222,6 +260,69 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  p += 6;  // 7-dword packet: advance by its span, never by one
  continue;
  } else {
+            const bool malformedType3 = (p[0] >> 30) == 3 &&
+                !fl::gpu::Pm4PlausibleHeader(
+                    p[0], static_cast<size_t>(end - p));
+            const uint64_t cbBegin = reinterpret_cast<uint64_t>(begin);
+            const uint64_t cbEnd = cbBegin + entryWords.size() * sizeof(uint32_t);
+            // Ignore the initial EOP and its payload. The earlier live
+            // desync signature was a fence address being consumed as a
+            // type-3 header, so wait for a malformed dword that points back
+            // into this command buffer.
+            const bool cbPointerHeader =
+                static_cast<uint64_t>(p[0]) >= cbBegin &&
+                static_cast<uint64_t>(p[0]) < cbEnd;
+            if (captureThisCb && !firstAnomalyDumped && p != begin &&
+                malformedType3 && cbPointerHeader) {
+                firstAnomalyDumped = true;
+                const size_t unknownOffset = static_cast<size_t>(p - begin);
+                std::vector<uint32_t> liveWords(begin, end);
+                FL_LOG("[g12-double] cb=%p dwords=%zu first-unknown=%zu "
+                       "word=%08x", static_cast<void*>(begin),
+                       entryWords.size(), unknownOffset, p[0]);
+                for (size_t i = 0; i < entryWords.size(); i += 8) {
+                    FL_LOG("[g12-entry] %04zx %08x %08x %08x %08x "
+                           "%08x %08x %08x %08x", i,
+                           i < entryWords.size() ? entryWords[i] : 0,
+                           i + 1 < entryWords.size() ? entryWords[i + 1] : 0,
+                           i + 2 < entryWords.size() ? entryWords[i + 2] : 0,
+                           i + 3 < entryWords.size() ? entryWords[i + 3] : 0,
+                           i + 4 < entryWords.size() ? entryWords[i + 4] : 0,
+                           i + 5 < entryWords.size() ? entryWords[i + 5] : 0,
+                           i + 6 < entryWords.size() ? entryWords[i + 6] : 0,
+                           i + 7 < entryWords.size() ? entryWords[i + 7] : 0);
+                }
+                for (size_t i = 0; i < liveWords.size(); i += 8) {
+                    FL_LOG("[g12-live]  %04zx %08x %08x %08x %08x "
+                           "%08x %08x %08x %08x", i,
+                           i < liveWords.size() ? liveWords[i] : 0,
+                           i + 1 < liveWords.size() ? liveWords[i + 1] : 0,
+                           i + 2 < liveWords.size() ? liveWords[i + 2] : 0,
+                           i + 3 < liveWords.size() ? liveWords[i + 3] : 0,
+                           i + 4 < liveWords.size() ? liveWords[i + 4] : 0,
+                           i + 5 < liveWords.size() ? liveWords[i + 5] : 0,
+                           i + 6 < liveWords.size() ? liveWords[i + 6] : 0,
+                           i + 7 < liveWords.size() ? liveWords[i + 7] : 0);
+                }
+                const size_t common = entryWords.size() < liveWords.size()
+                                          ? entryWords.size()
+                                          : liveWords.size();
+                size_t differences = 0;
+                // Earlier packet headers are rewritten to count-preserving
+                // NOPs by this executor. Only compare at and after the
+                // anomaly cursor, where differences can represent a producer
+                // mutation the walker has not itself caused yet.
+                for (size_t i = unknownOffset; i < common; ++i) {
+                    if (entryWords[i] != liveWords[i]) {
+                        if (differences < 64)
+                            FL_LOG("[g12-diff] +%04zx %08x -> %08x", i,
+                                   entryWords[i], liveWords[i]);
+                        ++differences;
+                    }
+                }
+                FL_LOG("[g12-diff] changed=%zu entry=%zu live=%zu", differences,
+                       entryWords.size(), liveWords.size());
+            }
             // ADR-006: an unhandled PM4 type-3 family is a hole in the
             // instant-GPU, never silence. Census it (log on first
             // sight) so tools and boot logs can surface it.
@@ -267,6 +368,25 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             p += size - 1;
             continue;
         }
+        if (compareIndirect) {
+            const uint64_t writeEnd = addr + writeBytes;
+            for (const auto& snapshot : indirectEntry) {
+                const uint64_t ibEnd = snapshot.address +
+                    snapshot.words.size() * sizeof(uint32_t);
+                if (addr >= ibEnd || writeEnd <= snapshot.address) continue;
+                uint64_t oldValue = 0;
+                std::memcpy(&oldValue, reinterpret_cast<const void*>(addr),
+                            writeBytes);
+                FL_LOG("[g12-ibwrite] parent=%p ib=%llx offset=%llx "
+                       "width=%zu old=%llx new=%llx",
+                       static_cast<void*>(begin),
+                       static_cast<unsigned long long>(snapshot.address),
+                       static_cast<unsigned long long>(addr - snapshot.address),
+                       writeBytes, static_cast<unsigned long long>(oldValue),
+                       static_cast<unsigned long long>(value));
+                wroteIntoIndirect = true;
+            }
+        }
         std::memcpy(reinterpret_cast<void*>(addr), &value, writeBytes);
         // Consumed: idempotent rescans. The NOP PRESERVES the count
         // field (G1, g207): a bare 0xC0001000 desyncs any later stream
@@ -280,6 +400,50 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                static_cast<unsigned long long>(value));
         ++executed;
         p += size - 1;  // the loop's ++p steps the last dword
+    }
+    if (wroteIntoIndirect) ++indirectWriteSamples;
+    for (const auto& snapshot : indirectEntry) {
+        const uint64_t snapshotBytes =
+            static_cast<uint64_t>(snapshot.words.size()) * sizeof(uint32_t);
+        if (!ReadableRange(snapshot.address, snapshotBytes)) {
+            FL_LOG("[g12-ibwalk] parent=%p ib=%llx dwords=%u unreadable-after-walk",
+                   static_cast<void*>(begin),
+                   static_cast<unsigned long long>(snapshot.address),
+                   snapshot.dwords);
+            continue;
+        }
+        const auto* live = reinterpret_cast<const uint32_t*>(snapshot.address);
+        size_t changed = 0;
+        for (size_t i = 0; i < snapshot.words.size(); ++i) {
+            if (snapshot.words[i] == live[i]) continue;
+            if (changed < 64) {
+                FL_LOG("[g12-ibdiff] ib=%llx +%04zx %08x -> %08x",
+                       static_cast<unsigned long long>(snapshot.address),
+                       i * sizeof(uint32_t), snapshot.words[i], live[i]);
+            }
+            ++changed;
+        }
+        FL_LOG("[g12-ibwalk] sample=%u parent=%p ib=%llx dwords=%u "
+               "changed=%zu stores=%u write-samples=%u",
+               indirectSample, static_cast<void*>(begin),
+               static_cast<unsigned long long>(snapshot.address),
+               snapshot.dwords, changed, wroteIntoIndirect ? 1u : 0u,
+               indirectWriteSamples);
+    }
+    if (captureThisCb) {
+        size_t changed = 0;
+        for (size_t i = 0; i < entryWords.size(); ++i) {
+            if (entryWords[i] == begin[i]) continue;
+            if (changed < 64) {
+                FL_LOG("[g12-cb-diff] sample=%u cb=%p +%04zx %08x -> %08x",
+                       directSample, static_cast<void*>(begin),
+                       i * sizeof(uint32_t), entryWords[i], begin[i]);
+            }
+            ++changed;
+        }
+        FL_LOG("[g12-cb-walk] sample=%u cb=%p dwords=%zu changed=%zu",
+               directSample, static_cast<void*>(begin), entryWords.size(),
+               changed);
     }
     return executed;
 }

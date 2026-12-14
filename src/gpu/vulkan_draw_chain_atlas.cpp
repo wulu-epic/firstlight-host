@@ -25,6 +25,7 @@ VkFormat ChainVulkanFormat(uint32_t dataFormat) {
 }
 
 constexpr uint32_t kTexBlock = 4;
+
 }  // namespace
 
 bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
@@ -33,9 +34,11 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
                                         size_t* outBytes) {
     *outUpload = false;
     if (ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
+        job_.failureStage = "unsupported atlas data format";
         return false;
     }
     if (route.texAddr == 0 || route.texWidth == 0 || route.texHeight == 0) {
+        job_.failureStage = "invalid atlas address or dimensions";
         return false;
     }
     if (chainTexImage_ != VK_NULL_HANDLE && chainTexAddr_ == route.texAddr &&
@@ -60,10 +63,16 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     }
     const VkFormat format = ChainVulkanFormat(route.texDataFormat);
     const auto blocks = DescribeGnmImageFormat(route.texDataFormat, 0);
-    if (!blocks) return false;
+    if (!blocks) {
+        job_.failureStage = "atlas format description";
+        return false;
+    }
     const auto linear = ComputeGnmImageLinearLayout(
         route.texWidth, route.texHeight, 1, *blocks);
-    if (!linear) return false;
+    if (!linear) {
+        job_.failureStage = "atlas linear layout";
+        return false;
+    }
     // Compressed images need block-aligned extents (round up; the
     // copy covers the whole image).
     const uint32_t w = (route.texWidth + kTexBlock - 1) / kTexBlock *
@@ -74,6 +83,7 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
                     VK_IMAGE_USAGE_SAMPLED_BIT |
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     &chainTexImage_, &chainTexMem_)) {
+        job_.failureStage = "atlas Vulkan image allocation";
         return false;
     }
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -83,9 +93,13 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainTexView_) !=
         VK_SUCCESS) {
+        job_.failureStage = "atlas image-view creation";
         return false;
     }
-    if (linear->byteSize > stageBytes()) return false;
+    if (linear->byteSize > stageBytes()) {
+        job_.failureStage = "atlas payload exceeds staging buffer";
+        return false;
+    }
     chainTexAddr_ = route.texAddr;
     chainTexW_ = w;
     chainTexH_ = h;

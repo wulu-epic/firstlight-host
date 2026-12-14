@@ -44,6 +44,13 @@ uint32_t GcnSpirvCtx::RegImage(uint32_t set, uint32_t binding) {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegUintImage(uint32_t set, uint32_t binding) {
+    const uint32_t id = w.Id();
+    globals.push_back({id, kUintImage, set, binding});
+    hasUintImage = true;
+    return id;
+}
+
 uint32_t GcnSpirvCtx::RegSampler(uint32_t set, uint32_t binding) {
     const uint32_t id = w.Id();
     globals.push_back({id, kSampler, set, binding});
@@ -136,6 +143,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kPosV4: w.OpName(g.id, "gl_Position"); break;
         case kInV4: w.OpName(g.id, "in_v4"); break;
         case kImage: w.OpName(g.id, "in_image"); break;
+        case kUintImage: w.OpName(g.id, "in_uint_image"); break;
         case kSampler: w.OpName(g.id, "in_sampler"); break;
         case kTexBuf: w.OpName(g.id, "in_texbuf"); break;
         case kScalarBuf: w.OpName(g.id, "in_scalar_buf"); break;
@@ -157,6 +165,7 @@ void GcnSpirvCtx::BeginPrelude() {
             // Location would collide with the param output's.
             break;
         case kImage:
+        case kUintImage:
         case kSampler:
         case kTexBuf:
         case kScalarBuf:
@@ -187,19 +196,22 @@ void GcnSpirvCtx::BeginPrelude() {
     // The type section comes after the entry point/execution mode.
     tF32 = w.TypeFloat(32);
     tU32 = w.TypeInt(32, 0);
+    tI32 = w.TypeInt(32, 1);
     tBool = w.TypeBool();
     tV2 = w.TypeVector(tF32, 2);
     tV4 = w.TypeVector(tF32, 4);
+    tUVec2 = w.TypeVector(tU32, 2);
     // OpTypeImage: 2D (dim 1) and buffer (dim 5), not depth, not
     // arrayed, not MS, sampled (1), format unknown (0). The buffer
     // type only when the module actually registers a texel buffer -
     // a buffer image without the SampledBuffer capability is invalid
     // and crashed the NVIDIA pipeline compiler.
     tImage2D = w.TypeImage(tF32, 1, 0, 0, 0, 1, 0);
+    tImage2DUint = hasUintImage ? w.TypeImage(tU32, 1, 0, 0, 0, 1, 0) : 0;
+    if (hasUintImage || hasScalarBuf) tUVec4 = w.TypeVector(tU32, 4);
     tBufImage = hasTexBuf ? w.TypeImage(tF32, 5, 0, 0, 0, 1, 0) : 0;
     if (hasScalarBuf) {
         tScalarBuf = w.TypeImage(tU32, 5, 0, 0, 0, 1, 0);
-        tUVec4 = w.TypeVector(tU32, 4);
     }
     tSamplerT = w.TypeSampler();
     tSampImg = w.TypeSampledImage(tImage2D);
@@ -244,9 +256,10 @@ void GcnSpirvCtx::EmitGlobals() {
         case kInV4:
             w.OpVariableAt(g.id, ptrV4In, kStorageInput);
             break;
-        case kImage: {
+        case kImage:
+        case kUintImage: {
             const uint32_t ptrT =
-                w.TypePointer(kStorageUniformConstant, tImage2D);
+                w.TypePointer(kStorageUniformConstant, g.kind == kUintImage ? tImage2DUint : tImage2D);
             w.OpVariableAt(g.id, ptrT, kStorageUniformConstant);
             break;
         }

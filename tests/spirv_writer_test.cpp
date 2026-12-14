@@ -11,6 +11,56 @@
 
 using fl::shaders::SpirvWriter;
 
+TEST(spirv_writer_late_arithmetic_decorations_stay_in_annotation_section) {
+    SpirvWriter w;
+    const uint32_t entry = w.Id();
+    w.OpCapability(1);
+    w.OpMemoryModel(0, 1);
+    w.OpEntryPoint(4, entry, "main");
+    w.OpExecutionMode(entry, 7);
+    const uint32_t f32 = w.TypeFloat(32);
+    const uint32_t voidT = w.TypeVoid();
+    const uint32_t fnT = w.TypeFunction(voidT, nullptr, 0);
+    const uint32_t a = w.ConstF32(f32, 1.0f);
+    const uint32_t b = w.ConstF32(f32, 2.0f);
+    const uint32_t fnOps[2] = {0u, fnT};
+    w.EmitOpAt(voidT, entry, 54, fnOps, 2);
+    w.EmitLabel();
+    const uint32_t mulOps[2] = {a, b};
+    const uint32_t mul = w.EmitOp(f32, 133, mulOps, 2);
+    const uint32_t addOps[2] = {mul, a};
+    const uint32_t add = w.EmitOp(f32, 129, addOps, 2);
+    w.OpDecorate(mul, 42);  // NoContraction
+    w.OpDecorate(add, 42);
+    w.EmitVoidOp(253, nullptr, 0);
+    w.EmitVoidOp(56, nullptr, 0);
+
+    const std::vector<uint32_t> m = w.Take();
+    size_t firstType = m.size(), firstFunction = m.size();
+    size_t mulOp = m.size(), addOp = m.size();
+    size_t mulDecoration = m.size(), addDecoration = m.size();
+    for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+        const uint16_t op = static_cast<uint16_t>(m[i] & 0xFFFFu);
+        if (op >= 19 && op <= 33 && firstType == m.size()) firstType = i;
+        if (op == 54 && firstFunction == m.size()) firstFunction = i;
+        if (op == 133 && m[i + 2] == mul) mulOp = i;
+        if (op == 129 && m[i + 2] == add) addOp = i;
+        if (op == 71 && m[i + 1] == mul && m[i + 2] == 42)
+            mulDecoration = i;
+        if (op == 71 && m[i + 1] == add && m[i + 2] == 42)
+            addDecoration = i;
+    }
+    CHECK(mulDecoration < firstType);
+    CHECK(addDecoration < firstType);
+    CHECK(firstType < firstFunction);
+    CHECK(firstType < mulOp);
+    CHECK(firstType < addOp);
+    CHECK(firstFunction < mulOp);
+    CHECK(firstFunction < addOp);
+    CHECK(mulDecoration != m.size());
+    CHECK(addDecoration != m.size());
+}
+
 TEST(spirv_writer_header_and_packing) {
     SpirvWriter w;
     w.OpCapability(1);  // Shader

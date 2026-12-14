@@ -30,9 +30,9 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **575 tests (clang-cl) / 574
+are documented in the header). Current suite: **590 tests (clang-cl) / 589
 tests (MSVC)** (MSVC is second-class per ADR-003). Latest MSVC and clang-cl
-builds plus CTest verification: 5/5 passed on both toolchains on 2026-12-11.
+builds plus CTest verification: 5/5 passed on both toolchains on 2026-12-12.
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
@@ -83,8 +83,9 @@ header, the (wordcount<<16)|opcode packing, the id bound, string
 words, memoized types/constants, and late arithmetic annotations) -
 the SPIR-V numbers are pinned against the SPIRV-Headers grammars, not
 memory (G4 evidence in PROGRESS.md);
-gcn_spirv (20) pins the movie-PS/VS translation (straight-line op mapping,
+gcn_spirv (32) pins the movie-PS/VS translation (straight-line op mapping,
 interface declarations, VOP3 canonicalization, unsupported-opcode rejection,
+sparse MIMG component packing, 2D IMAGE_LOAD_MIP and unsupported branch/flag rejection,
 separate MAC/MAD operations with NoContraction, rejection of unhandled MAD
 modifiers, and the movie-VS fetch/export shape) - live-validated on the real
 movie pair where noted in G4 evidence in PROGRESS.md.

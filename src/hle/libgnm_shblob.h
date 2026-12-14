@@ -12,7 +12,7 @@ namespace fl::hle {
 // rsrc1/rsrc2 are the SPI_SHADER_PGM_RSRC1/2 values beside the program
 // (they encode the resource allocation the ISA decode needs).
 void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
-                       uint32_t rsrc2);
+                       uint32_t rsrc2, bool bypassCap = false);
 
 // G5: translate the program at a live guest address (the same decode
 // the dump performs, without the logging). Returns false outside the

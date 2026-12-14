@@ -1,7 +1,7 @@
-// G4: the shadPS4 opcode-name tables (gcn_names). The (encoding,
-// opcode) pairs are the movie shader pair's ISA surface (L150) and
-// each name is shadPS4's frontend/opcodes.h spelling; synthetic only
-// - the codes exercise the table, not the game data.
+// G4/G12: the shadPS4 opcode-name tables (gcn_names). The pairs cover the
+// movie shader surface plus the newly named atlas-producer opcodes; each name
+// is shadPS4's frontend/opcodes.h spelling. Synthetic only - the codes
+// exercise the table, not game data.
 
 #include "shaders/gcn_names.h"
 
@@ -12,9 +12,9 @@
 using fl::shaders::InstEncoding;
 using fl::shaders::OpcodeName;
 
-TEST(gcn_names_movie_pair_surface) {
-    // The corrected live surface: one entry per distinct (encoding,
-    // opcode) pair the movie VS/PS walk produces.
+TEST(gcn_names_movie_and_atlas_surface) {
+    // One entry per movie-pair surface opcode plus the newly named G12
+    // atlas-producer opcodes.
     struct Pair {
         InstEncoding encoding;
         uint32_t opcode;
@@ -22,9 +22,14 @@ TEST(gcn_names_movie_pair_surface) {
     };
     static const Pair pairs[] = {
         {InstEncoding::EXP, 0, "EXP"},
+        {InstEncoding::MIMG, 1, "IMAGE_LOAD_MIP"},
         {InstEncoding::MIMG, 32, "IMAGE_SAMPLE"},
+        {InstEncoding::MIMG, 39, "IMAGE_SAMPLE_LZ"},
         {InstEncoding::MTBUF, 1, "TBUFFER_LOAD_FORMAT_XY"},
         {InstEncoding::MTBUF, 3, "TBUFFER_LOAD_FORMAT_XYZW"},
+        {InstEncoding::SMRD, 10, "S_BUFFER_LOAD_DWORDX4"},
+        {InstEncoding::SMRD, 11, "S_BUFFER_LOAD_DWORDX8"},
+        {InstEncoding::SMRD, 12, "S_BUFFER_LOAD_DWORDX16"},
         {InstEncoding::SOP1, 3, "S_MOV_B32"},
         {InstEncoding::SOP1, 4, "S_MOV_B64"},
         {InstEncoding::SOP1, 10, "S_WQM_B64"},
@@ -37,14 +42,18 @@ TEST(gcn_names_movie_pair_surface) {
         {InstEncoding::VOP1, 37, "V_EXP_F32"},
         {InstEncoding::VOP1, 39, "V_LOG_F32"},
         {InstEncoding::VOP2, 0, "V_CNDMASK_B32"},
+        {InstEncoding::VOP2, 3, "V_ADD_F32"},
         {InstEncoding::VOP2, 8, "V_MUL_F32"},
         {InstEncoding::VOP2, 27, "V_AND_B32"},
+        {InstEncoding::VOP2, 31, "V_MAC_F32"},
+        {InstEncoding::VOP2, 32, "V_MADMK_F32"},
         {InstEncoding::VOP2, 33, "V_MADAK_F32"},
         {InstEncoding::VOP2, 47, "V_CVT_PKRTZ_F16_F32"},
         {InstEncoding::VOPC, 6, "V_CMP_GE_F32"},
         // The VOP3 encoding uses shadPS4's unified opcode space: the
         // VOP2 window sits at 256..319, the VOP1 window at 384..447.
         {InstEncoding::VOP3, 303, "V_CVT_PKRTZ_F16_F32"},
+        {InstEncoding::VOP3, 321, "V_MAD_F32"},
         {InstEncoding::VOP3, 349, "V_SAD_U32"},
         {InstEncoding::VOP3, 423, "V_LOG_F32"},
     };

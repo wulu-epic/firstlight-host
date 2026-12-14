@@ -73,6 +73,12 @@ bool IsTitleChainPass(const DrawPlan& plan);
 // with the atlas VS). Pairs with RouteChainPass's kAtlas class.
 bool IsTitleAtlasPass(const DrawPlan& plan);
 
+// An upstream producer pass (investigation 12, G12-104): a triangle-
+// list draw at a sub-display extent (the 960x540 / 480x270 HDR chain)
+// with both programs set. Routes fail closed; only measured program
+// identities execute.
+bool IsTitleProducerPass(const DrawPlan& plan);
+
 class FrameExecutor : public ICommandSink {
   public:
     void Packet(const Pm4Packet& packet) override;

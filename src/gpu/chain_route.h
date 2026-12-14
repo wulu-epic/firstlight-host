@@ -18,6 +18,9 @@ enum class ChainPassClass {
     kVideoPresent,  // the YUV->RGB video pass (Y plane + scalar block)
     kBufferFill,    // the constant-color pass (a V# of four dwords)
     kComposite,     // samples a prior chain target (pass-to-pass)
+    kHdrComposite,  // float intermediate with an additional scalar buffer
+    kProduce,       // the upstream HDR producer (three epoch image
+                    // bindings + two scalar buffers; feeds kHdrComposite)
     kAtlas,         // the UI-atlas quad (samples a BC1/BC3 texture)
 };
 
@@ -28,11 +31,19 @@ struct ChainRoute {
     uint64_t scalarAddr = 0; // guest byte address of the constant block
     size_t scalarBytes = 0;
     uint64_t inputPage = 0;  // pass-to-pass input target (mrt page)
+    uint64_t targetPage = 0; // original target, not the atlas scratch page
+    // The producer pass's s12:s13 pointer: guest memory holding the
+    // reloaded image descriptors (SMRD s_load blocks) the epoch
+    // bindings must mirror (G12-124/129).
+    uint64_t descPtrAddr = 0;
     // The atlas draw's sampled texture (the inline T# decoded).
     uint64_t texAddr = 0;
     uint32_t texWidth = 0;
     uint32_t texHeight = 0;
     uint32_t texDataFormat = 0;
+    uint32_t texNumberFormat = 0;
+    uint32_t texTileMode = 0;
+    bool texSwapRedBlue = false;
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);

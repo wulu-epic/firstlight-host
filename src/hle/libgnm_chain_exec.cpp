@@ -92,6 +92,20 @@ uint64_t AtlasScratchPage(uint32_t w, uint32_t h) {
     return 0xFF000000ull | (uint64_t{w} << 12) | h;
 }
 
+bool AtlasRouteTraceEnabled() {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    (void)_dupenv_s(&value, &size, "FL_G12_ATLAS_ROUTE");
+    const bool enabled = value != nullptr && value[0] != '\0';
+    std::free(value);
+    return enabled;
+#else
+    const char* value = std::getenv("FL_G12_ATLAS_ROUTE");
+    return value != nullptr && value[0] != '\0';
+#endif
+}
+
 // G7 investigation 11: the title composite is a sequence of
 // fullscreen passes ping-ponging between the game's own targets. This
 // executes them offscreen in plan order (sampling the image ud_PS_0
@@ -108,8 +122,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         if (rendered >= kMaxPasses) break;
         // The fullscreen composite passes and the UI-atlas quads are
         // the two executed title shapes (the route decides which).
+        // The upstream producer passes (triangle lists at sub-display
+        // extents) are admitted by their own predicate; routing still
+        // fails closed per program.
         if (!fl::gpu::IsTitleChainPass(plan) &&
-            !fl::gpu::IsTitleAtlasPass(plan)) {
+            !fl::gpu::IsTitleAtlasPass(plan) &&
+            !fl::gpu::IsTitleProducerPass(plan)) {
             continue;
         }
         // The per-program routing (chain_route.cpp): each composite
@@ -120,7 +138,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // surface - the movie path above owns that case (the special
         // case folded into the chain keeps the movie's own input
         // model until the movie route carries the planes).
-        if (route.cls == fl::gpu::ChainPassClass::kComposite) {
+        if (route.cls == fl::gpu::ChainPassClass::kComposite ||
+            route.cls == fl::gpu::ChainPassClass::kHdrComposite) {
             const auto img = fl::gpu::DecodeGnmImageDescriptor(
                 std::span(plan.userDataPs).first<8>());
             if (img && IsDecodedMovieSurface(img->baseAddress, 1920, 1080)) {
@@ -141,6 +160,165 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         }
         if (route.cls == fl::gpu::ChainPassClass::kAtlas) {
             if (!fl::gpu::IsTitleAtlasPass(plan)) continue;
+            static bool atlasTraceDone = false;
+            static const bool atlasTraceEnabled = AtlasRouteTraceEnabled();
+            if (atlasTraceEnabled && !atlasTraceDone &&
+                route.texAddr == 0x17eaf0000ull) {
+                atlasTraceDone = true;
+                FL_LOG("[g12-atlas-route] plans=%zu reader-mrt=%x reader-ps=%llx "
+                       "writer-vs=%llx writer-vertices=%u writer-format=%u/%u "
+                       "reader-target=%x reader-ps=%llx reader-source=%llx "
+                       "reader-format=%u/%u tile=%u target-exists=%u route=%u",
+                       plans.size(), plan.mrtBasePage,
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(plan.vsProgramAddress),
+                       plan.vertexCount, (plan.color0.info >> 2) & 31u,
+                       (plan.color0.info >> 8) & 7u,
+                       static_cast<uint32_t>(route.targetPage),
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(route.texAddr),
+                       route.texDataFormat, route.texNumberFormat,
+                       route.texTileMode,
+                       renderer.HasChainTarget(route.texAddr >> 8) ? 1u : 0u,
+                       static_cast<unsigned>(route.cls));
+                for (size_t writer = 0; writer < plans.size(); ++writer) {
+                    const auto& candidate = plans[writer];
+                    if (candidate.mrtBasePage != (route.texAddr >> 8)) continue;
+                    const auto writerRoute = fl::gpu::RouteChainPass(candidate);
+                    FL_LOG("[g12-atlas-route] matching-writer index=%zu ps=%llx "
+                           "vs=%llx vertices=%u extent=%ux%u cb=%x/%x/%x/%x "
+                           "route=%u input=%llx target=%llx prim=%u blend=%x "
+                           "psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+                           "psud-hi=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+                           "vsud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+                           "vsud-hi=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                           writer,
+                           static_cast<unsigned long long>(candidate.psProgramAddress),
+                           static_cast<unsigned long long>(candidate.vsProgramAddress),
+                           candidate.vertexCount, candidate.color0.width,
+                           candidate.color0.height, candidate.color0.pitch,
+                           candidate.color0.slice, candidate.color0.info,
+                           candidate.color0.attrib,
+                           static_cast<unsigned>(writerRoute.cls),
+                           static_cast<unsigned long long>(writerRoute.inputPage),
+                           static_cast<unsigned long long>(writerRoute.targetPage),
+                           candidate.primitiveType, candidate.blendControl,
+                           candidate.userDataPs[0], candidate.userDataPs[1],
+                           candidate.userDataPs[2], candidate.userDataPs[3],
+                           candidate.userDataPs[4], candidate.userDataPs[5],
+                           candidate.userDataPs[6], candidate.userDataPs[7],
+                           candidate.userDataPs[8], candidate.userDataPs[9],
+                           candidate.userDataPs[10], candidate.userDataPs[11],
+                           candidate.userDataPs[12], candidate.userDataPs[13],
+                           candidate.userDataPs[14], candidate.userDataPs[15],
+                           candidate.userDataVs[0], candidate.userDataVs[1],
+                           candidate.userDataVs[2], candidate.userDataVs[3],
+                           candidate.userDataVs[4], candidate.userDataVs[5],
+                           candidate.userDataVs[6], candidate.userDataVs[7],
+                           candidate.userDataVs[8], candidate.userDataVs[9],
+                           candidate.userDataVs[10], candidate.userDataVs[11],
+                           candidate.userDataVs[12], candidate.userDataVs[13],
+                           candidate.userDataVs[14], candidate.userDataVs[15]);
+                    static bool atlasScalarDumped = false;
+                    if (!atlasScalarDumped &&
+                        candidate.psProgramAddress == 0x16dab7100ull) {
+                        atlasScalarDumped = true;
+                        const uint64_t scalarAddr =
+                            candidate.userDataPs[12] |
+                            (uint64_t{candidate.userDataPs[13]} << 32);
+                        constexpr size_t kWords = 64;
+                        uint32_t scalarWords[kWords] = {};
+                        if (scalarAddr >= 0x1000000ull &&
+                            ReadableRange(scalarAddr, sizeof(scalarWords))) {
+                            std::memcpy(scalarWords,
+                                        reinterpret_cast<const void*>(scalarAddr),
+                                        sizeof(scalarWords));
+                            FL_LOG("[g12-atlas-ud] writer=11 addr=%llx bytes=%zu",
+                                   static_cast<unsigned long long>(scalarAddr),
+                                   sizeof(scalarWords));
+                            for (size_t base = 0; base < kWords; base += 8) {
+                                FL_LOG("[g12-atlas-ud] +%02zx %08x %08x %08x %08x %08x %08x %08x %08x",
+                                       base * sizeof(uint32_t),
+                                       scalarWords[base], scalarWords[base + 1],
+                                       scalarWords[base + 2], scalarWords[base + 3],
+                                       scalarWords[base + 4], scalarWords[base + 5],
+                                       scalarWords[base + 6], scalarWords[base + 7]);
+                            }
+                        } else {
+                            FL_LOG("[g12-atlas-ud] writer=11 addr=%llx bytes=%zu unreadable",
+                                   static_cast<unsigned long long>(scalarAddr),
+                                   sizeof(scalarWords));
+                        }
+                    }
+                    static bool atlasVsInputsDumped = false;
+                    if (!atlasVsInputsDumped &&
+                        candidate.vsProgramAddress == 0x16da92800ull) {
+                        atlasVsInputsDumped = true;
+                        const std::span<const uint32_t, 4> scalarBufferDescriptor(
+                            candidate.userDataVs + 4, 4);
+                        const auto scalarBuffer =
+                            fl::gpu::DecodeGnmBufferDescriptor(scalarBufferDescriptor);
+                        if (scalarBuffer) {
+                            FL_LOG("[g12-atlas-vsdata] vs=%llx smrd-resource=s4:s7 base=%llx stride=%u records=%u bytes=%llu",
+                                   static_cast<unsigned long long>(candidate.vsProgramAddress),
+                                   static_cast<unsigned long long>(scalarBuffer->baseAddress),
+                                   scalarBuffer->stride, scalarBuffer->records,
+                                   static_cast<unsigned long long>(scalarBuffer->ByteSize()));
+                        } else {
+                            FL_LOG("[g12-atlas-vsdata] vs=%llx smrd-resource=s4:s7 invalid-descriptor",
+                                   static_cast<unsigned long long>(candidate.vsProgramAddress));
+                        }
+                        auto dumpRange = [](const char* source, uint64_t address,
+                                            size_t bytes) {
+                            constexpr size_t kMaxWords = 64;
+                            if (bytes == 0 || bytes > kMaxWords * sizeof(uint32_t) ||
+                                (bytes % sizeof(uint32_t)) != 0 ||
+                                !ReadableRange(address, bytes)) {
+                                FL_LOG("[g12-atlas-vsdata] source=%s addr=%llx bytes=%zu unreadable-or-out-of-bound",
+                                       source,
+                                       static_cast<unsigned long long>(address),
+                                       bytes);
+                                return;
+                            }
+                            uint32_t words[kMaxWords] = {};
+                            std::memcpy(words, reinterpret_cast<const void*>(address),
+                                        bytes);
+                            const size_t wordCount = bytes / sizeof(uint32_t);
+                            FL_LOG("[g12-atlas-vsdata] source=%s addr=%llx bytes=%zu",
+                                   source,
+                                   static_cast<unsigned long long>(address), bytes);
+                            for (size_t base = 0; base < wordCount; base += 8) {
+                                FL_LOG("[g12-atlas-vsdata] %s +%02zx %08x %08x %08x %08x %08x %08x %08x %08x",
+                                       source, base * sizeof(uint32_t),
+                                       words[base],
+                                       base + 1 < wordCount ? words[base + 1] : 0,
+                                       base + 2 < wordCount ? words[base + 2] : 0,
+                                       base + 3 < wordCount ? words[base + 3] : 0,
+                                       base + 4 < wordCount ? words[base + 4] : 0,
+                                       base + 5 < wordCount ? words[base + 5] : 0,
+                                       base + 6 < wordCount ? words[base + 6] : 0,
+                                       base + 7 < wordCount ? words[base + 7] : 0);
+                            }
+                        };
+                        constexpr size_t kDescriptorSlots[] = {0, 4};
+                        for (const size_t slot : kDescriptorSlots) {
+                            const std::span<const uint32_t, 4> descriptor(
+                                candidate.userDataVs + slot, 4);
+                            const auto buffer =
+                                fl::gpu::DecodeGnmBufferDescriptor(descriptor);
+                            if (!buffer || buffer->ByteSize() == 0 ||
+                                buffer->ByteSize() > 256) {
+                                FL_LOG("[g12-atlas-vsdata] descriptor-slot=%zu invalid-or-out-of-bound",
+                                       slot);
+                                continue;
+                            }
+                            dumpRange(slot == 0 ? "vbuf0" : "vbuf1",
+                                      buffer->baseAddress,
+                                      static_cast<size_t>(buffer->ByteSize()));
+                        }
+                    }
+                }
+            }
             // The atlas draws build mip chains into a huge rotating
             // page range (1033 distinct pages in the verdict run) and
             // NO observed pass samples an atlas page - the scratch
@@ -202,7 +380,50 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
             break;
         }
-        lastTarget = plan.mrtBasePage;
+        if (route.cls == fl::gpu::ChainPassClass::kProduce ||
+            route.cls == fl::gpu::ChainPassClass::kHdrComposite) {
+            // Bounded once-per-class HDR readback: the producer chain's
+            // intermediates have no display path - the nonzero census
+            // and checksum are the execution verdict (the flip
+            // evidence rules: content, not PrintWindow guesses).
+            static bool produceRead = false;
+            static bool hdrRead = false;
+            bool& done =
+                route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead
+                                                               : hdrRead;
+            if (!done) {
+                done = true;
+                const uint32_t rw = plan.color0.width;
+                const uint32_t rh = plan.color0.height;
+                std::vector<uint16_t> pixels(size_t{rw} * rh * 4);
+                if (renderer.ChainReadback(plan.mrtBasePage, pixels.data(),
+                                           pixels.size() * 2, rw, rh)) {
+                    size_t nonzero = 0;
+                    for (uint16_t v : pixels) nonzero += v != 0;
+                    uint64_t hash = 1469598103934665603ull;
+                    const auto* bytes =
+                        reinterpret_cast<const uint8_t*>(pixels.data());
+                    for (size_t i = 0; i < pixels.size() * 2; ++i) {
+                        hash = (hash ^ bytes[i]) * 1099511628211ull;
+                    }
+                    FL_LOG("[g12-produce] readback cls=%u mrt=%llx %ux%u "
+                           "nonzero16=%zu/%zu fnv=%016llx head=%04x %04x "
+                           "%04x %04x",
+                           static_cast<unsigned>(route.cls),
+                           static_cast<unsigned long long>(plan.mrtBasePage),
+                           rw, rh, nonzero, pixels.size(),
+                           static_cast<unsigned long long>(hash), pixels[0],
+                           pixels[1], pixels[2], pixels[3]);
+                } else {
+                    FL_LOG("[g12-produce] readback FAILED cls=%u mrt=%llx",
+                           static_cast<unsigned>(route.cls),
+                           static_cast<unsigned long long>(plan.mrtBasePage));
+                }
+            }
+        }
+        if (route.cls != fl::gpu::ChainPassClass::kHdrComposite &&
+            route.cls != fl::gpu::ChainPassClass::kProduce)
+            lastTarget = plan.mrtBasePage;
         if (++rendered >= kMaxPasses) break;
     }
     if (rendered == 0 || lastTarget == 0 || flipBuf == nullptr) return;

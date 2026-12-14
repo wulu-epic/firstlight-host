@@ -18,6 +18,10 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
                uint32_t outPos, uint32_t outParam0) {
     uint32_t enc = static_cast<uint32_t>(inst.encoding);
     uint32_t op = inst.opcode;
+    if (inst.encoding == InstEncoding::SOPP &&
+        ((op >= 2 && op <= 9) || (op >= 23 && op <= 26))) {
+        return false;
+    }
     bool ok = true;
     switch (enc) {
     case static_cast<uint32_t>(InstEncoding::SOP1):
@@ -52,21 +56,10 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::VOP3): {
-        // The unified space: v_sad_u32 = op 349 (VOP3-only).
-        if (op == 349) {
-            // dst = src2 + abs(src0 - src1); the movie shape has
-            // src1 = const zero, so abs(src0) = src0.
-            const Operand& s1 = inst.src[1];
-            if (s1.field != OperandField::ConstZero) return false;
-            const uint32_t a = c.SrcU32(inst, 0, &ok);
-            const uint32_t d = c.SrcU32(inst, 2, &ok);
-            if (!ok) return false;
-            const uint32_t ops[2] = {d, a};
-            const uint32_t sum = c.w.EmitOp(c.tU32, kOpIAdd, ops, 2);
-            c.VStore(inst.dst[0].code,
-                     c.w.EmitOp(c.tF32, kOpBitcast, &sum, 1));
-            return true;
-        }
+        // The unified space: v_mad_f32 = 321 and v_sad_u32 = 349.
+        if (op == 321 || op == 349) return c.EmitValueOp(inst, enc, op);
+        if ((op == 260 || op == 416 || op == 420 || op == 426) &&
+            Vop3HasModifiers(inst)) return false;
         if (op >= 256 && op < 320) {
             return c.EmitValueOp(inst,
                                  static_cast<uint32_t>(InstEncoding::VOP2),

@@ -135,21 +135,27 @@ void SpirvWriter::OpName(uint32_t target, const char* name) {
 }
 
 void SpirvWriter::OpDecorate(uint32_t target, uint32_t deco) {
-    const uint32_t ops[2] = {target, deco};
-    Op(71, ops, 2);
+    annotations_.push_back((3u << 16) | 71u);
+    annotations_.push_back(target);
+    annotations_.push_back(deco);
 }
 
 void SpirvWriter::OpDecorateLit(uint32_t target, uint32_t deco,
                                 uint32_t lit) {
-    const uint32_t ops[3] = {target, deco, lit};
-    Op(71, ops, 3);
+    annotations_.push_back((4u << 16) | 71u);
+    annotations_.push_back(target);
+    annotations_.push_back(deco);
+    annotations_.push_back(lit);
 }
 
 void SpirvWriter::OpMemberDecorateLit(uint32_t target, uint32_t member,
                                       uint32_t deco, uint32_t lit) {
     // OpMemberDecorate (72): target, member, decoration, literal.
-    const uint32_t ops[4] = {target, member, deco, lit};
-    Op(72, ops, 4);
+    annotations_.push_back((5u << 16) | 72u);
+    annotations_.push_back(target);
+    annotations_.push_back(member);
+    annotations_.push_back(deco);
+    annotations_.push_back(lit);
 }
 
 uint32_t SpirvWriter::ExtInstImport(const char* set) {
@@ -412,6 +418,27 @@ std::vector<uint32_t> SpirvWriter::Take() {
     // than the bound (the spec's physical-layout rule), so the bound
     // = the highest issued id + 1.
     words_[3] = bound_ + 1;
+    // Decorations can target ids created in the function body. Keep
+    // them in the annotation section by splicing after preamble/debug
+    // instructions and before the first type/constant instruction.
+    if (!annotations_.empty()) {
+        size_t insertion = words_.size();
+        size_t i = 5;
+        while (i < words_.size()) {
+            const uint16_t op =
+                static_cast<uint16_t>(words_[i] & 0xFFFFu);
+            if (op == 71 || op == 72 || op == 43 ||
+                (op >= 19 && op <= 33) ||
+                (op >= 41 && op <= 44) || !SafeBeforeConstants(op)) {
+                insertion = i;
+                break;
+            }
+            i += words_[i] >> 16;
+        }
+        words_.insert(words_.begin() + static_cast<long>(insertion),
+                      annotations_.begin(), annotations_.end());
+        annotations_.clear();
+    }
     // Splice the deferred constants into the types/constants
     // section: BEFORE the module's first instruction that does not
     // belong to the preamble sections (the scan, not the emit-time

@@ -27,22 +27,35 @@ constexpr uint16_t kOpTypeArray = 28;
 constexpr uint16_t kOpTypeStruct = 30;
 constexpr uint16_t kOpCompositeExtract = 81;
 constexpr uint16_t kOpBitcast = 124;
+constexpr uint16_t kOpConvertFToS = 110;
+constexpr uint16_t kOpIsNan = 156;
 constexpr uint16_t kOpFNegate = 127;
 constexpr uint16_t kOpFMul = 133;
+constexpr uint16_t kOpFDiv = 136;
 constexpr uint16_t kOpFAdd = 129;  // OpFAdd (grammar-pinned)
 constexpr uint16_t kOpIAdd = 128;
+constexpr uint16_t kOpFSub = 131;
 constexpr uint16_t kOpSampledImage = 86;
 constexpr uint16_t kOpImageSampleImplicitLod = 87;
+constexpr uint16_t kOpImageSampleExplicitLod = 88;
 constexpr uint16_t kOpImageFetch = 95;
 constexpr uint16_t kOpSelect = 169;
+constexpr uint16_t kOpULessThan = 176;
+constexpr uint16_t kOpINotEqual = 171;
+constexpr uint16_t kOpFOrdLessThan = 184;
+constexpr uint16_t kOpFOrdLessThanEqual = 188;
 constexpr uint16_t kOpFOrdGreaterThanEqual = 190;
 constexpr uint16_t kOpBitwiseAnd = 199;
+constexpr uint16_t kOpBitwiseXor = 198;
 constexpr uint16_t kOpVariable = 59;
 constexpr uint16_t kOpFunction = 54;
 constexpr uint16_t kOpLabel = 248;
 constexpr uint16_t kOpReturn = 253;
 constexpr uint16_t kOpFunctionEnd = 56;
 // GLSL.std.450 extended instructions (GLSL.std.450.h).
+constexpr uint32_t kGlslFAbs = 4;
+constexpr uint32_t kGlslFloor = 8;
+constexpr uint32_t kGlslFract = 10;
 constexpr uint32_t kGlslExp2 = 29;
 constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
@@ -58,6 +71,14 @@ constexpr uint32_t kDecBuiltIn = 11;
 constexpr uint32_t kDecLocation = 30;
 constexpr uint32_t kDecDescriptorSet = 34;
 constexpr uint32_t kDecBinding = 33;
+constexpr uint32_t kDecNoContraction = 42;
+// GFX7 VOP3 source ABS, CLAMP, OMOD, and source NEG modifiers are not
+// represented by GcnInst; reject a V_MAD carrying any of them.
+constexpr uint64_t kVop3ModifierMask = (7ull << 8) | (1ull << 11) |
+                                       (3ull << 59) | (7ull << 61);
+inline bool Vop3HasModifiers(const GcnInst& inst) {
+    return (inst.hex & kVop3ModifierMask) != 0;
+}
 constexpr uint32_t kModelVertex = 0;
 constexpr uint32_t kModelFragment = 4;
 constexpr uint32_t kModeOriginUpperLeft = 7;
@@ -73,14 +94,15 @@ struct GcnSpirvCtx {
     uint32_t model = kModelFragment;
     bool hasTexBuf = false;
     bool hasScalarBuf = false;
+    bool hasUintImage = false;
     // Preallocated ids.
     uint32_t entry = 0;
     uint32_t fnType = 0;           // the void() function type
                                    // (declared IN the type section,
                                    // never after the globals)
     uint32_t glsl = 0;
-    uint32_t tF32 = 0, tU32 = 0, tBool = 0, tV2 = 0, tV4 = 0;
-    uint32_t tImage2D = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    uint32_t tF32 = 0, tU32 = 0, tI32 = 0, tBool = 0, tV2 = 0, tV4 = 0, tUVec2 = 0;
+    uint32_t tImage2D = 0, tImage2DUint = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
     uint32_t tScalarBuf = 0, tUVec4 = 0;
     uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;
@@ -97,6 +119,7 @@ struct GcnSpirvCtx {
         kPosV4,  // the vertex Position output: BuiltIn only, no Location
         kInV4,
         kImage,
+        kUintImage,
         kSampler,
         kTexBuf,
         kScalarBuf,
@@ -107,6 +130,7 @@ struct GcnSpirvCtx {
     std::vector<Global> globals;
     uint32_t vVars[32] = {};
     uint32_t sLoaded[104] = {};  // SPIR-V uint values from scalar loads
+    uint32_t sPredicates[104] = {};  // per-lane view of scalar compare masks
     uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
     uint32_t sConstSet[104] = {};  // 0 = unknown, 1 = sConst[code] valid
     uint32_t vccVar = 0;
@@ -122,6 +146,7 @@ struct GcnSpirvCtx {
     uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
     uint32_t RegInV4(uint32_t location);
     uint32_t RegImage(uint32_t set, uint32_t binding);
+    uint32_t RegUintImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);
     uint32_t RegTexBuf(uint32_t set, uint32_t binding);
     uint32_t RegScalarBuf(uint32_t set, uint32_t binding);
@@ -162,6 +187,10 @@ struct GcnSpirvCtx {
     uint32_t ExtInst1(uint32_t type, uint32_t instr, uint32_t a);
     uint32_t ExtInst3(uint32_t type, uint32_t instr, uint32_t a, uint32_t b,
                       uint32_t c);
+    // GFX7 V_MAC_F32 and V_MAD_F32 round the multiply before the add.
+    // NoContraction on both arithmetic results prevents SPIR-V contraction
+    // and reassociation from changing those two operations.
+    uint32_t EmitSeparateMulAddF32(uint32_t a, uint32_t b, uint32_t addend);
     // The shared value-op emission (VOP1/VOP2/VOPC after any VOP3
     // canonicalization the stage applies). Returns false when the
     // (encoding, opcode) is outside the supported subset.

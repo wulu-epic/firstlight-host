@@ -150,6 +150,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_draw_pipe.cpp
   src/gpu/vulkan_draw_chain.cpp
   src/gpu/vulkan_draw_chain_atlas.cpp
+  src/gpu/vulkan_draw_chain_produce.cpp
   src/gpu/vulkan_loader.cpp
   src/gpu/vulkan_swapchain.cpp
   src/gpu/vulkan_swapchain_teardown.cpp
