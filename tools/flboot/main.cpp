@@ -137,6 +137,12 @@ int main(int argc, char** argv) {
     // guest crash (redirected stderr is fully buffered by default and
     // the tail is lost on process death -- cost an instrumented round).
     setvbuf(stderr, nullptr, _IONBF, 0);
+    // G12-149: the thread-dump symbolization anchor - the main thread's
+    // tid + the ASLR'd exe base, so parked-tid correlation and rip ->
+    // flboot.map resolution work offline.
+    std::fprintf(stderr, "fl: [g12-boot] main tid=%lu exebase=0x%p\n",
+                 static_cast<unsigned long>(GetCurrentThreadId()),
+                 static_cast<void*>(GetModuleHandleW(nullptr)));
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: flboot <path-to-eboot.bin> [--game-root LAYERS] "

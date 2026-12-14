@@ -1040,6 +1040,14 @@ void PlantSceneProbes(uint64_t loadBias) {
             // (RIP/RSP + stack slots per thread, suspended-sample style
             // per thread_dump.cpp). The join-op slot capture was reused
             // memory; this samples the live wait state instead.
+            {
+                // G12-149: the symbolization anchor - the ASLR'd exe
+                // base + image size, so the dumped host rips resolve
+                // against flboot.map offline (rip - base = the map Rva).
+                HMODULE exe = GetModuleHandleW(nullptr);
+                std::fprintf(stderr, "fl: [g12-joinpark] EXEBASE base=0x%p\n",
+                             static_cast<void*>(exe));
+            }
             fl::bootdiag::DumpThreadsNow();
             std::fflush(stderr);
         }
