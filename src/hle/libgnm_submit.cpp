@@ -102,6 +102,52 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
 void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
     auto* renderer = DrawRenderer();
     if (renderer == nullptr) return;
+    // G12-201: the display-bound draw route's discriminator - what
+    // page does the game's own draw set target, and does it match
+    // the buffer this flip presents? Bounded to the first plans.
+    {
+        static unsigned logged = 0;
+        for (const auto& plan : exec.plans()) {
+            if (logged >= 40) break;
+            if (plan.mrtBasePage == 0) continue;
+            // G12-204: the fill/composite passes' input pages - the
+            // dependency chain to the display buffer.
+            const uint64_t ps = plan.psProgramAddress;
+            const bool interesting =
+                ps == 0x16da92000ull || ps == 0x16da9f100ull ||
+                ps == 0x16da9e300ull;
+            if (!interesting) continue;
+            const auto img = fl::gpu::DecodeGnmImageDescriptor(
+                std::span(plan.userDataPs).first<8>());
+            unsigned nz = 0;
+            uint32_t head[2] = {};
+            if (img && ReadableRange(img->baseAddress, 64)) {
+                std::memcpy(head, reinterpret_cast<const void*>(
+                                      img->baseAddress),
+                            sizeof head);
+                const uint32_t* w = reinterpret_cast<const uint32_t*>(
+                    img->baseAddress);
+                for (uint32_t q = 0; q < 8192; ++q) {
+                    if (w[q] != 0) ++nz;
+                }
+            }
+            FL_LOG("[g12-vout] fill mrt=%x ps=%llx in=%llx fmt=%u/%u "
+                   "%ux%u nz=%u head=%08x %08x",
+                   plan.mrtBasePage, static_cast<unsigned long long>(ps),
+                   img ? static_cast<unsigned long long>(img->baseAddress)
+                       : 0ull,
+                   img ? img->dataFormat : 0u,
+                   img ? img->numberFormat : 0u,
+                   img ? img->width : 0u, img ? img->height : 0u,
+                   nz, head[0], head[1]);
+            ++logged;
+        }
+        if (logged < 12 && flipBuf != nullptr) {
+            FL_LOG("[g12-vout] flip page=%llx",
+                   static_cast<unsigned long long>(
+                       reinterpret_cast<uintptr_t>(flipBuf) >> 8));
+        }
+    }
     ProbeTitlePasses(*renderer, exec);
     VsStageRegs vs{};
     PsStageRegs ps{};

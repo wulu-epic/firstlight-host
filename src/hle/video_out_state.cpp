@@ -30,6 +30,18 @@ int32_t VideoOutService::RegisterBuffers(int32_t handle, int32_t startIndex,
     }
     for (int32_t i = 0; i < count; ++i) {
         buffers[static_cast<size_t>(startIndex + i)] = addresses[i];
+        // G12-201: the display-bound draw route needs the registered
+        // buffers' pages - the plans' MRT pages are 256B-page form,
+        // so log the same form here (bounded to the first per slot).
+        static bool logged[16] = {};
+        const int slot = startIndex + i;
+        if (slot < 16 && !logged[slot]) {
+            logged[slot] = true;
+            FL_LOG("[g12-vout] register handle=%d idx=%d page=%llx",
+                   handle, slot,
+                   static_cast<unsigned long long>(
+                       reinterpret_cast<uintptr_t>(addresses[i]) >> 8));
+        }
     }
     return 0;
 }

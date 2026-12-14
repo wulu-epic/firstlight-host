@@ -376,3 +376,31 @@ TEST(draw_executor_captures_shader_rsrc1_registers) {
     CHECK_EQ(exec.plans()[0].psRsrc1, 0x002c0088u);
     CHECK_EQ(exec.plans()[0].vsRsrc1, 0x002c0090u);
 }
+
+// G12-201: WRITE_DATA (0x37) is the game's texture-upload path - the
+// UI atlas pages read all-zero before this executed. The packet's
+// data dwords land in guest memory at the packet address.
+TEST(draw_executor_write_data_lands_bytes_in_guest_memory) {
+    static uint32_t backing[16] = {};
+    std::memset(backing, 0, sizeof backing);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    std::vector<uint32_t> cb;
+    const uint64_t dst = reinterpret_cast<uint64_t>(backing);
+    const uint32_t control = 0x00020000u;  // dst select bits [17:16] = 2
+    cb.push_back(Type3Header(5, 0x37));  // 6 words follow - 1
+    cb.push_back(control);
+    cb.push_back(static_cast<uint32_t>(dst));
+    cb.push_back(static_cast<uint32_t>(dst >> 32));
+    cb.push_back(0x11111111u);
+    cb.push_back(0x22222222u);
+    cb.push_back(0x33333333u);
+    Run(cb, exec, rec);
+    CHECK_EQ(rec.records().size(), 1u);
+    CHECK_EQ(rec.records()[0].opcode, 0x37u);
+    CHECK_EQ(rec.records()[0].payload.size(), 6u);
+    CHECK_EQ(backing[0], 0x11111111u);
+    CHECK_EQ(backing[1], 0x22222222u);
+    CHECK_EQ(backing[2], 0x33333333u);
+    CHECK_EQ(backing[3], 0u);
+}

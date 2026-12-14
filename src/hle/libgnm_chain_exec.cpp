@@ -433,6 +433,34 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
             break;
         }
+        // G12-205: the fill pass's own output census - its result is
+        // the composite's whole input, so the display verdict starts
+        // here. psud + the rendered target, bounded to the first two
+        // passes.
+        if (plan.psProgramAddress == 0x16da9f100ull) {
+            static unsigned fillLogged = 0;
+            if (fillLogged++ < 2) {
+                std::vector<uint32_t> fillFrame(
+                    static_cast<size_t>(plan.color0.width) *
+                    plan.color0.height);
+                const bool rb = renderer.ChainReadback(
+                    plan.mrtBasePage, fillFrame.data(),
+                    fillFrame.size() * 4);
+                unsigned fnz = 0;
+                for (uint32_t px : fillFrame) {
+                    fnz += (px & 0xffffffu) != 0;
+                }
+                FL_LOG("[g12-fill] rb=%d mrt=%x %ux%u nonblack=%u "
+                       "head=%08x %08x psud=%08x,%08x,%08x,%08x "
+                       "%08x,%08x,%08x,%08x",
+                       rb ? 1 : 0, plan.mrtBasePage, plan.color0.width,
+                       plan.color0.height, fnz, fillFrame[0],
+                       fillFrame[1], plan.userDataPs[0], plan.userDataPs[1],
+                       plan.userDataPs[2], plan.userDataPs[3],
+                       plan.userDataPs[4], plan.userDataPs[5],
+                       plan.userDataPs[6], plan.userDataPs[7]);
+            }
+        }
         if (route.cls == fl::gpu::ChainPassClass::kProduce ||
             route.cls == fl::gpu::ChainPassClass::kHdrComposite ||
             route.cls == fl::gpu::ChainPassClass::kMenuProducer ||

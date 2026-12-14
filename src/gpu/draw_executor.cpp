@@ -18,6 +18,8 @@ constexpr uint32_t kVsUserBase = 0x4C;  // SH rel: ud_VS_0..7 (V# = 0..3)
 constexpr uint32_t kPsProgramBase = 0x08;
 constexpr uint32_t kVsProgramBase = 0x48;
 constexpr uint32_t kOpSetBase = 0x11;
+constexpr uint32_t kOpWriteData = 0x37;
+constexpr uint32_t kOpDmaData = 0x50;
 constexpr uint32_t kOpDrawIndirect = 0x24;
 constexpr uint32_t kOpDrawIndex = 0x27;
 constexpr uint32_t kOpIndexType = 0x2A;
@@ -49,6 +51,54 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     if (extentFollows && packet.header == 0xc0001000u && packet.count == 1) {
         state_.color0.width = packet.dwords[0] & 0xffffu;
         state_.color0.height = packet.dwords[0] >> 16;
+        return;
+    }
+    if (packet.opcode == kOpWriteData) {
+        // G12-201: the upload path - the game's texture/DMA writes
+        // (the UI atlas 17eaf00 and friends) were silently dropped,
+        // so every sampled page read all-zero. The packet: control
+        // (dst select at bits [17:16], write-confirm at bit 31),
+        // addr lo/hi, then the data dwords. All non-NOP selectors
+        // land in guest memory (the TC/L2 paths commit there too in
+        // this model).
+        if (packet.count >= 4) {
+            const uint32_t control = packet.dwords[0];
+            const uint32_t sel = (control >> 16) & 0x3u;
+            const uint32_t words = packet.count - 3;
+            if (sel != 0 && words <= 8192) {
+                const uint64_t dst = PacketAddress(packet.dwords[1],
+                                                   packet.dwords[2]);
+                if (dst != 0) {
+                    std::memcpy(reinterpret_cast<void*>(dst),
+                                packet.dwords + 3,
+                                static_cast<size_t>(words) * 4);
+                    static unsigned logged = 0;
+                    if (logged++ < 8) {
+                        FL_LOG("[g12-wdata] sel=%u dst=%llx words=%u "
+                               "head=%08x",
+                               sel, static_cast<unsigned long long>(dst),
+                               words, packet.dwords[3]);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (packet.opcode == kOpDmaData) {
+        // G12-201: DMA_DATA - the second upload path (the SDMA-class
+        // moves). Shape traced first; the copy executes once the
+        // layout is named.
+        static unsigned logged = 0;
+        if (logged++ < 8) {
+            FL_LOG("[g12-dma] cnt=%u d0=%08x d1=%08x d2=%08x d3=%08x "
+                   "d4=%08x d5=%08x",
+                   packet.count, packet.dwords[0],
+                   packet.count > 1 ? packet.dwords[1] : 0,
+                   packet.count > 2 ? packet.dwords[2] : 0,
+                   packet.count > 3 ? packet.dwords[3] : 0,
+                   packet.count > 4 ? packet.dwords[4] : 0,
+                   packet.count > 5 ? packet.dwords[5] : 0);
+        }
         return;
     }
     if (packet.opcode == kOpSetUconfig) {
