@@ -867,19 +867,23 @@ TEST(gcn_spirv_ps_pack_f16_and_exp) {
     CHECK_EQ(n, 2u);
     std::vector<uint32_t> m;
     CHECK(TranslatePsToSpirv(insts, 2, GcnSpirvIntr{}, &m));
-    // PackHalf2x16 = GLSL.std.450 instruction 58.
-    bool pack = false;
+    // The verified RTZ lowering (G12-86..88): pure integer bit math
+    // (OpShiftRightLogical et al), NO GLSL.std.450 PackHalf2x16 (it
+    // carries no rounding contract). See gcn_spirv_cvt_test.cpp for
+    // the full edge-vector and module-shape contract.
+    bool packHalf = false;
     uint32_t unpackedPairs = 0;
     size_t i = 5;
     while (i < m.size()) {
         const uint32_t wc = m[i] >> 16;
         if ((m[i] & 0xFFFFu) == 12) {
-            if (m[i + 4] == 58u) pack = true;
+            if (m[i + 4] == 58u) packHalf = true;
             if (m[i + 4] == 62u) ++unpackedPairs;
         }
         i += wc;
     }
-    CHECK(pack);
+    CHECK(!packHalf);
+    CHECK(HasOpWord(m, 194));  // OpShiftRightLogical (the RTZ shifts)
     CHECK_EQ(unpackedPairs, 2u);
     CHECK(HasOpWord(m, 80));  // OpCompositeConstruct (the vec2 + vec4)
     CHECK(HasOpWord(m, 62));  // OpStore (the output variable)
@@ -1889,4 +1893,68 @@ TEST(gcn_spirv_ps_supports_vector_registers_above_31) {
     CHECK(validMul);
     inst.src[0].code = 256;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+}
+
+TEST(gcn_spirv_ps_vgpr_file_sizes_to_stream_requirement_not_256) {
+    // G12-185: the file holds exactly what the stream references.
+    // A v34-maximum stream sizes 35 VGPR variables (+ vcc), not the
+    // blanket 256 the first-cut allocation produced.
+    using namespace fl::shaders;
+    GcnInst inst{};
+    inst.encoding = InstEncoding::VOP2;
+    inst.opcode = 8;
+    inst.src[0] = {OperandField::VectorGpr, 33};
+    inst.src[1] = {OperandField::VectorGpr, 1};
+    inst.dst[0] = {OperandField::VectorGpr, 34};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t variables = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 59 && module[i + 3] == 7) ++variables;
+    CHECK_EQ(variables, 36u);  // v0..v34 + vcc
+}
+
+TEST(gcn_spirv_ps_vgpr_file_counts_encoding_implied_spans) {
+    // IMAGE_LOAD_MIP at v33 reads v33..v35 implicitly (addr, y, lod)
+    // and writes dmask components consecutively from dst: the file
+    // must size past v35 even though no operand names v34/v35.
+    using namespace fl::shaders;
+    GcnInst inst{};
+    inst.encoding = InstEncoding::MIMG;
+    inst.opcode = 1;
+    inst.src[0] = {OperandField::VectorGpr, 33};
+    inst.src[2] = {OperandField::ScalarGpr, 0};
+    inst.src[3] = {OperandField::ScalarGpr, 8};
+    inst.srcCount = 4;
+    inst.dst[0] = {OperandField::VectorGpr, 0};
+    inst.dstCount = 1;
+    inst.hex = 0x0F00u;  // dmask RGBA -> writes v0..v3
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t variables = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 59 && module[i + 3] == 7) ++variables;
+    CHECK_EQ(variables, 37u);  // v0..v35 (addr span) + vcc
+}
+
+TEST(gcn_spirv_ps_rejects_stream_exceeding_pinned_vgpr_allocation) {
+    // rsrc1 pins the allocation (VGPRS bits [5:0] -> (N+1)*4 on
+    // GFX7): a stream that reaches past it is not representable and
+    // must fail closed, never clamp. #13's captured rsrc1 = 0x002c0088
+    // pins 36 registers, which holds its v35 reach.
+    using namespace fl::shaders;
+    GcnInst inst{};
+    inst.encoding = InstEncoding::VOP2;
+    inst.opcode = 8;
+    inst.src[0] = {OperandField::VectorGpr, 33};
+    inst.src[1] = {OperandField::VectorGpr, 1};
+    inst.dst[0] = {OperandField::VectorGpr, 34};
+    GcnSpirvIntr iface{};
+    iface.vgprCount = 8;  // rsrc1 VGPRS=1 -> 8 registers: too small
+    std::vector<uint32_t> module;
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
+    iface.vgprCount = 36;  // the captured #13 PS allocation (VGPRS=8)
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    iface.vgprCount = 300;  // beyond the architectural 256
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
 }

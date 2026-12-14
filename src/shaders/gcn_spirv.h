@@ -34,6 +34,13 @@ struct GcnSpirvIntr {
     std::span<const PsResourceBinding> samplers{};
     // R32_UINT uniform texel buffers keyed by the first SGPR of a V#.
     std::span<const PsResourceBinding> scalarBuffers{};
+    // The caller-pinned VGPR allocation (from the shader's rsrc1
+    // VGPRS field, (N+1)*4 registers on Sea Islands). 0 = unpinned:
+    // the translator sizes the file from the stream's own references.
+    // When pinned, a stream that reaches past the allocation fails
+    // closed (G12-185: the #13 PS allocates 36 VGPRs and legitimately
+    // reaches v35).
+    uint32_t vgprCount = 0;
 };
 
 // The movie-quad VS translation interface.
@@ -41,6 +48,9 @@ struct VsSpirvIntr {
     uint32_t texBufSet = 0;       // the tbuffer (uniform texel buffer)
     uint32_t texBufBinding = 0;
     uint32_t param0Location = 0;  // the EXP target-32 varying
+    // The caller-pinned VGPR allocation (rsrc1's VGPRS field, see
+    // GcnSpirvIntr::vgprCount). 0 = unpinned.
+    uint32_t vgprCount = 0;
 };
 
 // Translate a straight-line decoded stage walk into a SPIR-V module.

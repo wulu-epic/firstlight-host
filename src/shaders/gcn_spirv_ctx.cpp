@@ -295,13 +295,22 @@ void GcnSpirvCtx::EmitGlobals() {
 }
 
 bool GcnSpirvCtx::ConfigureVectorRegisters(const GcnInst* insts, uint32_t count) {
-    // Preserve the old 32-register module shape where possible. Inspect
-    // only operands actually used by the encoding; optional operand slots
-    // in synthetic instructions are not necessarily initialized.
+    // The VGPR file is not a constant 32: the hardware allocation comes
+    // from rsrc1's VGPRS field ((N+1)*4 on Sea Islands - the captured
+    // #13 PS's rsrc1 0x002c0088 -> 36 registers, and its stream
+    // legitimately reaches v35; G12-185). rsrc1 is not plumbed into the
+    // translator (a caller that knows it pins the file through
+    // GcnSpirvIntr::vgprCount + PinVectorRegisters), so size the file
+    // from the stream itself: every VGPR the instructions name,
+    // explicitly or through an encoding-implied span. Floor 32 keeps
+    // every existing module shape; the architectural ceiling is 256 and
+    // anything the file cannot hold fails closed - never a clamp, no
+    // fabricated registers.
+    uint32_t required = 0;
     const auto check = [&](const Operand& operand) {
         if (operand.field != OperandField::VectorGpr) return true;
         if (operand.code >= 256) return false;
-        if (operand.code >= 29) vRegCount = 256; // room for packed/multi-register accesses
+        if (operand.code + 1 > required) required = operand.code + 1;
         return true;
     };
     for (uint32_t i = 0; i < count; ++i) {
@@ -329,8 +338,31 @@ bool GcnSpirvCtx::ConfigureVectorRegisters(const GcnInst* insts, uint32_t count)
         for (uint32_t j = 0; j < sources; ++j)
             if (!check(inst.src[j])) return false;
         if (vectorDest && !check(inst.dst[0])) return false;
+        if (inst.encoding == InstEncoding::MIMG) {
+            // The encoding reads the address span (v[addr..addr+2] for
+            // the LOD fetch, v[addr..addr+1] for a sample) and writes
+            // the dmask components consecutively from dst - count both
+            // spans even though no operand names the middle registers.
+            const uint32_t addr = inst.src[0].code;
+            const uint32_t spanEnd = inst.opcode == 1 ? addr + 3u : addr + 2u;
+            if (spanEnd > required) required = spanEnd;
+            const uint32_t dmask = (inst.hex >> 8) & 0xFu;
+            uint32_t comps = 0;
+            for (uint32_t b = 0; b < 4; ++b) comps += (dmask >> b) & 1u;
+            if (inst.dst[0].code + comps > required)
+                required = inst.dst[0].code + comps;
+        }
     }
+    if (required > 256) return false;
+    vRegRequired = required;
+    vRegCount = required > 32 ? required : 32;
     return true;
+}
+
+bool GcnSpirvCtx::PinVectorRegisters(uint32_t vgprCount) {
+    if (vgprCount == 0) return true;  // unpinned
+    if (vgprCount > 256) return false;  // no such hardware allocation
+    return vRegRequired <= vgprCount;  // the stream must fit the file
 }
 
 void GcnSpirvCtx::BeginFunction() {

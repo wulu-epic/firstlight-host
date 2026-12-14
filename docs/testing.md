@@ -30,10 +30,14 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **604 tests (clang-cl) / 603
-tests (MSVC)** - the delta is the intentional clang-cl-only
-variadic-capture test (MSVC is second-class per ADR-003). Latest MSVC and clang-cl
-builds plus CTest verification: 5/5 passed on both toolchains on 2026-12-12.
+are documented in the header). Current suite: **625 tests (clang-cl)** - the count covers the uncommitted
+G12 arc now in the tree (604 was the last committed snapshot; the
+investigation-12 sessions left their rows uncommitted for lead review,
+G12-185's VGPR-file fix adds 3, and the verified v_cvt_pkrtz_f16_f32 RTZ
+lowering (G12-86..88) adds 5 in tests/gcn_spirv_cvt_test.cpp: edge
+vectors, module shape, the VOP3/VS shared paths, and an optional
+spirv-val check that skips when the tool is absent). Latest clang-cl
+build plus CTest verification: 5/5 passed on 2026-12-14.
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
@@ -84,7 +88,7 @@ header, the (wordcount<<16)|opcode packing, the id bound, string
 words, memoized types/constants, and late arithmetic annotations) -
 the SPIR-V numbers are pinned against the SPIRV-Headers grammars, not
 memory (G4 evidence in PROGRESS.md);
-gcn_spirv (41) pins the movie-PS/VS translation (straight-line op mapping,
+gcn_spirv (51) pins the movie-PS/VS translation (straight-line op mapping,
 interface declarations, VOP3 canonicalization, unsupported-opcode rejection,
 sparse MIMG component packing, 2D IMAGE_LOAD_MIP and unsupported branch/flag rejection,
 separate MAC/MAD operations with NoContraction, V_MAD's applied source
@@ -92,6 +96,22 @@ modifiers (ABS/NEG/CLAMP per G12-153) with the OMOD half still rejected,
 the structured flow shapes (the synthetic loop, the selection merge, the
 SOPP reject set), and the movie-VS fetch/export shape) - live-validated on the real
 movie pair and the #11 menu stream where noted in G4/G12-153 evidence in PROGRESS.md.
+The VGPR register file is sized from the stream's own references
+(G12-185: the captured #13 PS allocates 36 VGPRs per its rsrc1 0x002c0088
+and legitimately reaches v35; the old constant-32 file emitted id-0
+operands). Three tests pin the law: exact stream-requirement sizing (no
+blanket over-allocation), encoding-implied MIMG spans (addr+2 reads, dmask
+write runs) counted without named operands, and fail-closed rejection when
+a caller-pinned allocation (GcnSpirvIntr::vgprCount, from rsrc1) cannot
+hold the stream. The full captured #13 stream translated with the fixed
+translator passes spirv-val --target-env vulkan1.1 (G12-184's "Id is 0"
+gone).
+gcn_spirv_cvt (5) pins the verified v_cvt_pkrtz_f16_f32 RTZ lowering
+(G12-86..88): the hand-derived f16 edge vectors (zeroes, Inf, NaN
+payload rule, saturation at 65536, subnormal preservation, truncation),
+the integer-bit-math module shape (no GLSL.std.450 PackHalf2x16), the
+VOP3-303 and VS shared paths, and an optional spirv-val check (skips
+gracefully when the tool is absent).
 ## Fixtures
 
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates

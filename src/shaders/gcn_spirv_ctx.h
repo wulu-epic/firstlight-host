@@ -36,6 +36,9 @@ constexpr uint16_t kOpFMul = 133;
 constexpr uint16_t kOpFDiv = 136;
 constexpr uint16_t kOpFAdd = 129;  // OpFAdd (grammar-pinned)
 constexpr uint16_t kOpIAdd = 128;
+constexpr uint16_t kOpISub = 130;
+constexpr uint16_t kOpShiftRightLogical = 194;
+constexpr uint16_t kOpShiftLeftLogical = 196;
 constexpr uint16_t kOpFSub = 131;
 constexpr uint16_t kOpSampledImage = 86;
 constexpr uint16_t kOpImageSampleImplicitLod = 87;
@@ -168,7 +171,8 @@ struct GcnSpirvCtx {
     };
     std::vector<Global> globals;
     uint32_t vVars[256] = {};
-    uint32_t vRegCount = 32;
+    uint32_t vRegCount = 32;   // the allocated file (floor 32, cap 256)
+    uint32_t vRegRequired = 0;  // the raw stream requirement (no floor)
     uint32_t sLoaded[104] = {};  // SPIR-V uint values from scalar loads
     uint32_t sPredicates[104] = {};  // per-lane view of scalar compare masks
     uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
@@ -216,6 +220,10 @@ struct GcnSpirvCtx {
                           // entry point/execution mode
     void EmitGlobals();   // names + decorations + variables
     bool ConfigureVectorRegisters(const GcnInst* insts, uint32_t count);
+    // Fail closed when a caller-pinned VGPR allocation (rsrc1's VGPRS
+    // field, (N+1)*4 on Sea Islands; 0 = unpinned) cannot hold the
+    // stream's requirement, or itself exceeds the architectural 256.
+    bool PinVectorRegisters(uint32_t vgprCount);
     void BeginFunction();
     void Finish(std::vector<uint32_t>* out);
 
@@ -280,5 +288,15 @@ struct GcnSpirvCtx {
     // (encoding, opcode) is outside the supported subset.
     bool EmitValueOp(const GcnInst& inst, uint32_t enc, uint32_t op);
 };
+
+// The verified GFX7 v_cvt_pkrtz_f16_f32 lowering (G12-86..88, the
+// G12-83 packed-export path): a per-f32-lane integer bit program (no
+// Float16 capability, no float-controls). Lives in gcn_spirv_cvt.cpp;
+// shared by the PS and VS value machinery. Returns the packed dst as
+// raw bits (an f32 bitcast), src0 in the low 16 bits, src1 in the
+// high 16 (G12-83). RESIDUAL UNKNOWN: the NaN result encoding is the
+// RDNA2-measured best-available rule - GFX7's exact NaN payload
+// behavior was never measured on Sea Islands hardware.
+uint32_t EmitCvtPkrtzF16F32(GcnSpirvCtx& c, uint32_t src0, uint32_t src1);
 
 }  // namespace fl::shaders

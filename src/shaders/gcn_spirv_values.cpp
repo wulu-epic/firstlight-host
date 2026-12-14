@@ -474,17 +474,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
                    ExtInst3(tF32, kGlslFma, a, b, acc));
             return true;
         }
-        case 47: {  // v_cvt_pkrtz_f16_f32: pack(src0, src1)
+        case 47: {  // v_cvt_pkrtz_f16_f32: pack(src0, src1) - the
+                    // verified RTZ bit program (G12-86..88), src0 in
+                    // the low 16 bits, src1 high (G12-83).
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
             if (!ok) return false;
-            const uint32_t ops[2] = {a, b};
-            const uint32_t v2 =
-                w.EmitOp(tV2, kOpCompositeConstruct, ops, 2);
-            const uint32_t packed =
-                ExtInst1(tU32, kGlslPackHalf2x16, v2);
-            VStore(inst.dst[0].code,
-                   w.EmitOp(tF32, kOpBitcast, &packed, 1));
+            VStore(inst.dst[0].code, EmitCvtPkrtzF16F32(*this, a, b));
             return true;
         }
         default:
@@ -590,7 +586,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         case 8: {  // v_cvt_i32_f32: truncate, saturate, NaN to zero
             if (inst.encoding != InstEncoding::VOP1 ||
                 inst.src[0].field != OperandField::VectorGpr ||
-                inst.src[0].code >= 32 || inst.dst[0].code >= vRegCount) return false;
+                inst.src[0].code >= vRegCount || inst.dst[0].code >= vRegCount) return false;
             const uint32_t value = VLoad(inst.src[0].code);
             const uint32_t zero = w.ConstF32(tF32, 0.0f);
             const uint32_t low = w.ConstF32(tF32, -2147483648.0f);

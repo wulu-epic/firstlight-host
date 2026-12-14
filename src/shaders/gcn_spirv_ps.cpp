@@ -716,6 +716,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.model = kModelFragment;
     c.hasFlow = flow;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;
+    if (!c.PinVectorRegisters(iface.vgprCount)) return false;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     uint32_t inputVars[8] = {};
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
