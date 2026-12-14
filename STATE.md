@@ -13,69 +13,55 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-152: THE PARK IS FIXED - the
-  queue-depth completion contract decoded from guest code and modeled)
-- **HEAD:** (this commit) - **Tests:** clang-cl and MSVC CTest 5/5, 600 unit tests (2026-12-14)
-- **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'`
+- **Last synced:** 2026-12-14 (G12-153: translator structured control
+  flow - the full #11 menu-shader stream translates and passes
+  spirv-val Vulkan 1.1)
+- **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (604), MSVC
+  CTest 5/5 (603; the delta is the intentional clang-cl-only
+  variadic-capture test) (2026-12-14)
+- **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'` (clang)
+  and `cmd //c 'C:\dev\firstlight-host\build.bat'` (MSVC)
 
 ## Milestone
 
 Phase 3 in progress. G7's 600s zero-crash gate passed; interactive-menu
-acceptance is open. Investigation 12: the producer chain #9->#10 runs
-deterministically end to end (G12-140); the post-video park is FIXED
-(G12-152 - the queue-depth completion contract, 6/6 verification runs);
-translator gaps (#11 branch flow, #14 scalar binding) remain the route
-to real producer pixels. G7's arc-close record (4d5f64e) documents
-recognized routes.
+acceptance is open. The park is FIXED (G12-152, closed - grep the
+G12-152 ledger row). The translator now handles structured control flow
+(G12-153): #11's full stream produces a spirv-val-clean module.
+Remaining route to real producer pixels: #14's {12->2} scalar binding,
+#22 packed-half edges, #11's host resource interface + routing, the
+atlas reader (format 12/7 tile14).
 
 ## Boundary (next arc's door - the honest state of "menu renders")
 
-Not claimable: the atlas reader fails format 12/7 tile14; #11 needs
-translator branch flow; #14 needs its scalar binding. The producer
-chain #9->#10 executes with guarded, correctly-formatted zero-content
-output; no producer pixel content is established because the scene
-target has no writer in the chain population.
+Not claimable: no producer pixel content exists. #11's module is
+structurally valid ONLY - it has no host resource interface, no route,
+and has never executed on the GPU. #14 still needs its scalar binding;
+#22 its packed-half edges; the atlas reader fails format 12/7 tile14.
 
-## Current producer-path progress (G12-97..141)
+## Current producer-path progress (G12-97..153)
 
 Plan #9 writes HDR page 184b100, #10 consumes it and writes HDR page
-17ec300, and #11 writes 17eaf00. THE PRODUCER CHAIN RUNS END TO END
-(G12-140): #9 executes with all three inputs runtime-decoded and
-writes a clean uniform-zero 960x540 image; #10's guard PASSES and its
-tonemap runs (zero-input NaN/-0.0 - NOT a route or translation bug).
-#9's scene input is never written by any captured pass: it is the 3D
-renderer's HDR target (G12-141); the menu's atlas writers #11/#14 need
-no input target but DO need translator branch flow (#11) and the
-{12->2} scalar binding (#14). HDR targets are not selected for BGRA
-display readback. CTest 5/5; tiled nonzero inputs fail closed.
+17ec300; the chain runs end to end with zero-content output (G12-140,
+deterministic: G12-142). The route doctrine and the #9->#10 execution
+are unchanged by G12-153: it added translator CAPABILITY (#11's shader
+now translates) but no routing, no interface, no GPU execution.
 
-## Active investigation: INVESTIGATION 12 (post-video transition)
+## Active arc: the producer-pixel route (G12-153 onward)
 
-G12-152 FIXED THE PARK. The decode chain that did it: (1) the SELF's
-embedded ELF at file 0x4000 is NOT the executed code - the loader maps
-the SELF SEGMENT PIECES (code piece at file 0x76d0); disassembling the
-wrong copy sent the rip decode into a neighboring function. (2) The
-park rip 0x61bbd2 (runtime) = guest 0x60bbd2 = `spin(ms)` - a PURE
-rdtsc busy-wait (deadline = tsc + ms*rate; the loop's rdtsc is at
-0x60bbd0). (3) The caller (guest 0x18de50, entered from 0x4809ca) is
-the QUEUE-DEPTH WAIT: `while (*tblPtrCell[slot] < *(u32*)(obj+0x1b88))
-spin(50)` with slot = *(i32*)(obj+0x1b8c) - the same queue object the
-DingDong kick anchors (g_writerRuntime-0x10) and the same completion
-table cell the L133 contract wires. r14 at the park = the TARGET
-(393), not the slot - G12-151's "slot=446" reading was wrong.
-(4) The trigger is queue-DEPTH backpressure: the engine's submitted
-minus completed depth crosses a threshold (~393 frames) and the first
-depth-wait call parks forever because nothing advanced the table.
-The fix (ADR-019-class, TDD gnm_dingdong_advances_queue_depth_...
-in libgnm_queue_test.cpp): SatisfyFenceWaitContract also advances the
-per-slot 32-bit completion counter to the object's submitted count
-after the kick's packet pass - the honest CPU equivalent of the GPU CP
-finishing the queue. VERIFIED: 6/6 90s runs alive past the ~393 park
-point (390-907 presents; the depth contract fires and unblocks; runs
-continue to timeout), producer chain still bit-identical (184b100
-fnv=602b8ac4fedc6383, 17ec300 fnv=a4d49ec0d94b7103), 600 unit tests.
+G12-153 (this arc): the translator gained structured control flow -
+gcn_spirv_flow.{h,cpp} (the code-dword-domain branch/loop plan,
+fail-closed on unsupported shapes) + the FlowEmitter's hasFlow mode
+(scalars as u32 variables; private merge trampolines - one merge block
+per header; walk-arrival label emission; variables-before-stores).
+Verification: the synthetic loop/selection/SOPP-reject tests, the full
+#11 stream passing spirv-val, and the movie pair still validating. The
+bug harvest (images[] ordinal indexing, SgprF32 variable-id bitcast,
+field-based 64-bit ScalarPair, CondBool-before-SelectionMerge, an
+MSVC-masked test-fixture OOB in the G12-152 depth test) is in the
+G12-153 ledger row. The straight-line path is preserved bit-for-bit.
 
-## Verified laws that outlive investigation 11
+## Verified laws that outlive investigation 12
 
 - **VOP2 literal law:** op 0x20 = `src0*K+src1`; op 0x06 = `src0+src1`
   (BT.601 literals prove it, d24c702, `decode_probe_chain_vop2_words`).
@@ -83,9 +69,20 @@ fnv=602b8ac4fedc6383, 17ec300 fnv=a4d49ec0d94b7103), 600 unit tests.
   ud[0..7]; srsrc/ssamp are 4-SGPR SLOT indices (srsrc=4 => s[16:23]).
 - **Chain scalar law:** PS reloads the descriptor via `s_load`, then reads
   YUV constant dword 0x3a from `descBase+0xE8`; renderer patches it.
+- **VOP3 modifier law (G12-153):** ABS = bits 8-10, CLAMP = bit 11,
+  OMOD = bits 59-60, NEG = bits 61-63; V_MAD/V_SUB_F32 apply the
+  source modifiers + clamp and reject OMOD; the compares apply
+  abs/neg on src0/src1.
+- **Flow law (G12-153):** branch targets are CODE-DWORD offsets (simm16
+  counts dwords); a block is the merge block of only one header
+  (shared targets rejoin through private trampolines); the loop head
+  may not be dword 0 (the entry carries no label); a branch-free
+  stream stays on the straight-line translator.
 - **Route doctrine:** recognized title-chain identities route by PS program
   and fail closed on unparseable descriptors. Coverage is partial: G12 producer
-  plans #11/#14/#22 are `kUnknown`; atlas page storage is not validated.
+  plans #14/#22 remain `kUnknown`; #11's shader translates but its plan is
+  still `kUnknown` (no runtime resource interface, no routing). Atlas page
+  storage is not validated; the atlas reader rejects format 12/7 tile14.
 - **Layout law:** chain targets track TRANSFER_SRC/SHADER_READ_ONLY
   with barriers both ways (the composite failed on exact-layout checks
   before this).
@@ -95,31 +92,33 @@ fnv=602b8ac4fedc6383, 17ec300 fnv=a4d49ec0d94b7103), 600 unit tests.
 
 ## Blockers + open questions
 
-No external blocker. #10's OUTPUT CONTENT is open (its execution is
-proven, zero-input NaN/-0.0, G12-140/142); #11/#14/#22 remain `kUnknown`
-(G12-58..137): #14's captured PS translates only with synthetic scalar
-binding `{12 -> 2}` (its runtime mapping and input page `17e9b00`
-availability are unproven), the #12 reader fails before the loop reaches
-#14, #11 needs branch control flow, #22 needs packed-half edges. The
-atlas rejects format 12/7 tile14; keep detiling blocked until producer
-pixels exist. Scalar-block rotation is open. THE PARK IS FIXED (G12-152).
+No external blocker. #10's OUTPUT CONTENT is open (zero-input
+NaN/-0.0, G12-140/142); #14/#22 remain `kUnknown`: #14's captured PS
+translates only with synthetic scalar binding `{12 -> 2}` (its runtime
+mapping and input page `17e9b00` availability are unproven), #22 needs
+packed-half edges. The atlas rejects format 12/7 tile14; keep detiling
+blocked until producer pixels exist. Scalar-block rotation is open.
 
 ## Next actions (ordered)
 
-1. #11 branch control flow in the translator (TDD, synthetic streams) -
-   it needs NO input target, so it can produce the first real producer
-   pixels without the 3D scene.
-2. GPU-verify #10 with real content once any upstream writer exists;
-   keep mode14 detiling blocked until producer pixels exist.
-3. #14's {12->2} scalar binding + #22 packed-half edges after #11.
-4. If a new stall appears: the depth-wait decode (G12-152) also pins
-   the PARK COUNTERS to dump next time - obj+0x1b88/0x1b8c via r12.
+1. #14's {12->2} scalar binding (TDD, synthetic streams) - the next
+   translator gap on the route to producer pixels.
+2. #22 packed-half edges (V_CVT_PKRTZ_F16_F32 exports exist; the edge
+   cases need pinning).
+3. #11's host resource interface + routing: turn the epoch-derived
+   synthetic interface (images/samplers/scalarBuffers, see the
+   G12-153 row) into a runtime-verified chain_route class so the
+   translated #11 module EXECUTES - the first real producer pixels.
+4. Atlas reader format 12/7 tile14 remains blocked until producer
+   pixels exist; if a new stall appears, the G12-152 park counters
+   (obj+0x1b88/0x1b8c via r12) are the dump targets.
 
 ## Retrieval map (read PROGRESS.md selectively)
 
-- Current investigations: PROGRESS.md "INVESTIGATION 12" (the park,
-  ledger rows G12-1/2 and G12-58..149), "ARC CLOSED" (the route
-  narrative) and "G7-55..G7-58" (the ledger rows).
+- Current arc: PROGRESS.md "Recent Log" (2026-12-14 entry) + the
+  G12-153 ledger row (the bug harvest and the verification set).
+- The park arc (closed): grep "G12-152" (the decode chain + the fix);
+  "INVESTIGATION 12" (the pre-G12-152 evidence, now closed).
 - The chain-video arc: grep "CHAIN VIDEO LIVE" (d24c702/532e08e); the
   G7-54 arc: grep "G7-54" (bcd08c5/26525be/3eafcc8); the movie
   pipeline arc: grep "G4 DONE" (session 36).
@@ -129,3 +128,5 @@ pixels exist. Scalar-block rotation is open. THE PARK IS FIXED (G12-152).
 - Raw evidence logs: logs/g12_presentgate_run1.log, g12_thdump_run1.log,
   park_short1/2, ghidra_g126/g127.log (the state-8 decode).
 - Tier-2 playbook: `project-skills/smart-debugging/SKILL.md` (table + ledger).
+EOF
+wc -l STATE.md

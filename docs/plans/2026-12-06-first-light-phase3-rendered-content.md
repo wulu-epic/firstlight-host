@@ -1,14 +1,17 @@
 # First Light Host - Phase 3 (Rendered Content) Goal List
 
-> **Current status (2026-12-11):** G5 engine-driven video and recognized G7
+> **Current status (2026-12-14):** G5 engine-driven video and recognized G7
 > chain classes are implemented; the 600-second zero-crash gate passed, but
-> interactive-menu acceptance remains open. G12 producers #11/#14/#22 remain
-> unrouted. The captured #14 PS translates only with synthetic scalar binding
-> `{12 -> 2}`; runtime binding and source-target availability are unknown. Both
-> bounded runs ended at flip 384 before its trace. MAC/MAD use separate
+> interactive-menu acceptance remains open. The post-video park is FIXED
+> (G12-152: the queue-depth completion contract). G12 producers #14/#22
+> remain unrouted; #11's shader now TRANSLATES (G12-153: structured control
+> flow - the full stream passes spirv-val Vulkan 1.1) but stays unrouted
+> (its runtime resource interface is unverified). The captured #14 PS
+> translates only with synthetic scalar binding `{12 -> 2}`; runtime binding
+> and source-target availability are unknown. MAC/MAD use separate
 > `NoContraction` operations; PKRTZ uses RTZ, but packed-op edge behavior is
-> open. Late frames are black; neither a fixed park nor harmful ring mutation
-> is established. See `STATE.md` and `PROGRESS.md` G12-43..95.
+> open. Producer pixel content remains unestablished. See `STATE.md` and
+> `PROGRESS.md` G12-140..153.
 
 > Written 2026-12-06. This is the FOLLOW document for Phase 3: a ladder of
 > certain goals, each with measurable acceptance criteria and a status.
@@ -198,24 +201,31 @@ remain open.
 The live title load emits direct compute packets. Indexed and indirect
 draw packet emission is covered by synthetic tests. This was the G7
 starting boundary; the current renderer additionally has recognized
-chain routes, while Investigation 12 producer draws #11/#14/#22 remain
-untranslated and skipped (current status below).
+chain routes, while Investigation 12 producer draws #14/#22 remain
+untranslated and skipped (current status below); #11's shader translates
+since G12-153 but its plan stays unrouted.
 
 One post-decoder stall was a lock cycle between the movie registry
 guard and the worker queue mutex. File delivery no longer runs from
 `scePthreadCondWait`, where the caller still owns its mutex. The
 frame and sleep hooks continue to drive delivery.
 
-#### Current G7 / Investigation 12 status (2026-12-11)
+#### Current G7 / Investigation 12 status (2026-12-14)
 
 The G7 crash-gate acceptance passed, and route identities exist for the
-observed video-present, buffer-fill, composite, and atlas classes. This is
-not full title/menu acceptance: same-frame atlas producer plans #11/#14/#22
-write page `17eaf00` but are `kUnknown` and skipped. G12-58 captured their
+observed video-present, buffer-fill, composite, and atlas classes. The
+post-video park is fixed (G12-152: the queue-depth completion contract;
+6/6 90s runs alive past the park point). This is
+not full title/menu acceptance: same-frame atlas producer plans #14/#22
+write page `17eaf00` but are `kUnknown` and skipped; #11's shader now
+translates (G12-153: structured control flow, spirv-val-clean module)
+but its plan is still `kUnknown` - the runtime resource interface and
+routing are unverified. G12-58 captured their
 actual PS/VS registers and full code streams. G12-61 found no outer `Shdr`
 header; ADR-004 and HLE non-NEO support base-PS4/GFX7 for this run, but the
 shader target-mode flag remains unobserved. G12-62 decodes resources and
-image/sampler slots; PS #11 descriptor contents and control flow remain open.
+image/sampler slots; PS #11 descriptor contents are decoded, its runtime
+interface stays open.
 The atlas reader samples `17eaf0000` (480x270, format 12/7, tile mode 14) and
 fails `unsupported atlas data format`. Its live span was all zero in one
 bounded capture, so it does not validate detiling. G12-85 lowers MAC/MAD as

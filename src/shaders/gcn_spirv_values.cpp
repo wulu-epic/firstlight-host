@@ -40,6 +40,12 @@ uint32_t GcnSpirvCtx::ExtInst1(uint32_t type, uint32_t instr, uint32_t a) {
     return w.EmitOp(type, 12, ops, 3);
 }
 
+uint32_t GcnSpirvCtx::ExtInst2(uint32_t type, uint32_t instr, uint32_t a,
+                               uint32_t b) {
+    const uint32_t ops[4] = {glsl, instr, a, b};
+    return w.EmitOp(type, 12, ops, 4);
+}
+
 uint32_t GcnSpirvCtx::ExtInst3(uint32_t type, uint32_t instr, uint32_t a,
                                uint32_t b, uint32_t c) {
     const uint32_t ops[5] = {glsl, instr, a, b, c};
@@ -58,6 +64,12 @@ uint32_t GcnSpirvCtx::EmitSeparateMulAddF32(uint32_t a, uint32_t b,
 }
 
 uint32_t GcnSpirvCtx::SgprF32(uint32_t code) {
+    // Flow mode: every scalar register is a live variable (the
+    // user-data slots were initialized from the block at entry).
+    if (code < 104 && hasFlow) {
+        const uint32_t bits = SLoad(code);
+        return w.EmitOp(tF32, kOpBitcast, &bits, 1);
+    }
     if (code < 104 && sLoaded[code] != 0) {
         return w.EmitOp(tF32, kOpBitcast, &sLoaded[code], 1);
     }
@@ -86,13 +98,32 @@ uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
     if (!*ok) return 0;
     const Operand& o = inst.src[k];
     if (o.field == OperandField::ScalarGpr && o.code < 104 &&
-        sPredicates[o.code & ~1u] != 0) {
+        !hasFlow && sPredicates[o.code & ~1u] != 0) {
         *ok = false;
         return 0;
     }
     switch (o.field) {
     case OperandField::VectorGpr: *ok = true; return VLoad(o.code);
     case OperandField::ConstZero: *ok = true; return w.ConstF32(tF32, 0.0f);
+    case OperandField::VccLo:
+    case OperandField::ExecLo:
+    case OperandField::Scc:
+        if (hasFlow) {
+            const uint32_t bits = SLoad(o.code);
+            *ok = true;
+            return w.EmitOp(tF32, kOpBitcast, &bits, 1);
+        }
+        *ok = true;
+        return UndefF32();
+    case OperandField::VccHi:
+    case OperandField::ExecHi:
+        if (hasFlow) {
+            const uint32_t bits = SLoadHi(o.code);
+            *ok = true;
+            return w.EmitOp(tF32, kOpBitcast, &bits, 1);
+        }
+        *ok = true;
+        return UndefF32();
     case OperandField::SignedConstIntPos:
         *ok = true;
         return w.ConstF32(tF32, static_cast<float>(o.code - 128));
@@ -137,7 +168,7 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
     if (!*ok) return 0;
     const Operand& o = inst.src[k];
     if (o.field == OperandField::ScalarGpr && o.code < 104 &&
-        sPredicates[o.code & ~1u] != 0) {
+        !hasFlow && sPredicates[o.code & ~1u] != 0) {
         *ok = false;
         return 0;
     }
@@ -148,6 +179,23 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
         *ok = true;
         return w.EmitOp(tU32, kOpBitcast, &f, 1);
     }
+    case OperandField::VccLo:
+    case OperandField::ExecLo:
+    case OperandField::Scc:
+        if (hasFlow) {
+            *ok = true;
+            return SLoad(o.code);
+        }
+        *ok = true;
+        return w.EmitOp(tU32, kOpUndef, nullptr, 0);
+    case OperandField::VccHi:
+    case OperandField::ExecHi:
+        if (hasFlow) {
+            *ok = true;
+            return SLoadHi(o.code);
+        }
+        *ok = true;
+        return w.EmitOp(tU32, kOpUndef, nullptr, 0);
     case OperandField::ConstZero:
         *ok = true;
         return w.ConstU32(tU32, 0);
@@ -163,6 +211,11 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
         return w.ConstU32(tU32, inst.literalDword);
     }
     case OperandField::ScalarGpr: {
+        if (hasFlow) {
+            if (o.code >= 104) { *ok = false; return 0; }
+            *ok = true;
+            return SLoad(o.code);
+        }
         if (o.code >= 104 || (o.code >= 8 && sLoaded[o.code] == 0 &&
                               sConstSet[o.code] == 0)) {
             *ok = false;
@@ -255,7 +308,15 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             const uint32_t sum = w.EmitOp(tU32, kOpIAdd, add, 2);
             const uint32_t compare[] = {sum, a};
             const uint32_t carry = w.EmitOp(tBool, kOpULessThan, compare, 2);
-            w.OpStore(vccVar, carry);
+            if (hasFlow) {
+                const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+                const uint32_t zero = w.ConstU32(tU32, 0);
+                const uint32_t sel[3] = {carry, ones, zero};
+                SStore(106, w.EmitOp(tU32, kOpSelect, sel, 3));
+                SStoreHi(106, zero);
+            } else {
+                w.OpStore(vccVar, carry);
+            }
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &sum, 1));
             return true;
         }
@@ -291,15 +352,22 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             if (inst.encoding == InstEncoding::VOP3 &&
                 inst.src[2].field == OperandField::ScalarGpr) {
                 const uint32_t scalar = inst.src[2].code;
-                if (scalar >= 104 || (scalar & 1u) != 0 ||
-                    sPredicates[scalar] == 0) return false;
-                cond = sPredicates[scalar];
+                if (scalar >= 104 || (scalar & 1u) != 0) return false;
+                if (hasFlow) {
+                    cond = CondBool(scalar);
+                } else {
+                    if (sPredicates[scalar] == 0) return false;
+                    cond = sPredicates[scalar];
+                }
             } else {
                 if (inst.encoding == InstEncoding::VOP3 &&
                     inst.src[2].field != OperandField::VccLo) return false;
-                cond = Load(vccVar, tBool);
-            }
-            const uint32_t selOps[3] = {cond, b, a};
+                if (hasFlow) {
+                    cond = CondBool(106);
+                } else {
+                    cond = Load(vccVar, tBool);
+                }
+            }            const uint32_t selOps[3] = {cond, b, a};
             const uint32_t selId = w.EmitOp(tU32, kOpSelect, selOps, 3);
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &selId, 1));
             return true;
@@ -337,6 +405,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             if (!ok) return false;
             const uint32_t ops[2] = {a, b};
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpFMul, ops, 2));
+            return true;
+        }
+        case 16: {  // v_max_f32 (the VOP3 272 reflection lands here)
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code, ExtInst2(tF32, kGlslFMax, a, b));
             return true;
         }
         case 31: {  // v_mac_f32: dst = src0 * src1 + old dst
@@ -406,7 +481,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             return false;
         }
     case static_cast<uint32_t>(InstEncoding::VOP3):
+        // The VOP3 window reuses the VOPC compare codes below 256.
+        if (op < 256 && ((op >> 4) == 0 || (op >> 4) == 1 ||
+                         (op >> 4) == 8 || (op >> 4) == 9 ||
+                         (op >> 4) == 12 || (op >> 4) == 13))
+            return EmitVopcCompare(inst, op);
         if (op == 349) {  // v_sad_u32 with src1 = 0
+            if (hasFlow) return false;
             if (inst.src[1].field != OperandField::ConstZero ||
                 Vop3HasModifiers(inst)) return false;
             const auto supported = [](OperandField field) {
@@ -433,15 +514,57 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         if (op == 321) {  // v_mad_f32: src0 * src1 + src2
             constexpr uint64_t kAbsSrc0 = 1ull << 8;
             constexpr uint64_t kAbsSrc1 = 1ull << 9;
-            if ((inst.hex & (kVop3ModifierMask & ~(kAbsSrc0 | kAbsSrc1))) != 0)
+            constexpr uint64_t kAbsSrc2 = 1ull << 10;
+            constexpr uint64_t kNegSrc0 = 1ull << 61;
+            constexpr uint64_t kNegSrc1 = 1ull << 62;
+            constexpr uint64_t kNegSrc2 = 1ull << 63;
+            if ((inst.hex & (kVop3ModifierMask &
+                             ~(kAbsSrc0 | kAbsSrc1 | kAbsSrc2 | kNegSrc0 |
+                               kNegSrc1 | kNegSrc2 | (1ull << 11)))) != 0) {
+                if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                    std::fprintf(stderr, "mad: modifiers hex %llx\n",
+                                 (unsigned long long)inst.hex);
                 return false;
+            }
             uint32_t a = SrcF32(inst, 0, &ok);
             uint32_t b = SrcF32(inst, 1, &ok);
-            const uint32_t c = SrcF32(inst, 2, &ok);
+            uint32_t c = SrcF32(inst, 2, &ok);
             if (!ok) return false;
             if ((inst.hex & kAbsSrc0) != 0) a = ExtInst1(tF32, kGlslFAbs, a);
             if ((inst.hex & kAbsSrc1) != 0) b = ExtInst1(tF32, kGlslFAbs, b);
-            VStore(inst.dst[0].code, EmitSeparateMulAddF32(a, b, c));
+            if ((inst.hex & kAbsSrc2) != 0) c = ExtInst1(tF32, kGlslFAbs, c);
+            if ((inst.hex & kNegSrc0) != 0) a = w.EmitOp(tF32, kOpFNegate, &a, 1);
+            if ((inst.hex & kNegSrc1) != 0) b = w.EmitOp(tF32, kOpFNegate, &b, 1);
+            if ((inst.hex & kNegSrc2) != 0) c = w.EmitOp(tF32, kOpFNegate, &c, 1);
+            uint32_t product = EmitSeparateMulAddF32(a, b, c);
+            if ((inst.hex & (1ull << 11)) != 0) {
+                product = ExtInst3(tF32, kGlslFClamp, product,
+                                   w.ConstF32(tF32, 0.0f), w.ConstF32(tF32, 1.0f));
+            }
+            VStore(inst.dst[0].code, product);
+            return true;
+        }
+        if (op == 331) {  // v_fma_f32: src0 * src1 + src2
+            if (Vop3HasModifiers(inst)) return false;
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            const uint32_t c = SrcF32(inst, 2, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code, ExtInst3(tF32, kGlslFma, a, b, c));
+            return true;
+        }
+        if (op == 343) {  // v_med3_f32: the 3-input median
+            if (Vop3HasModifiers(inst)) return false;
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            const uint32_t c = SrcF32(inst, 2, &ok);
+            if (!ok) return false;
+            const uint32_t minAb = ExtInst2(tF32, kGlslFMin, a, b);
+            const uint32_t maxAb = ExtInst2(tF32, kGlslFMax, a, b);
+            const uint32_t minAbC[2] = {maxAb, c};
+            const uint32_t minMaxC = ExtInst2(tF32, kGlslFMin, maxAb, c);
+            const uint32_t ops[2] = {minAb, minMaxC};
+            VStore(inst.dst[0].code, ExtInst2(tF32, kGlslFMax, minAb, minMaxC));
             return true;
         }
         return false;
@@ -492,6 +615,21 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
                    ExtInst1(tF32, op == 32 ? kGlslFract : kGlslFloor, a));
             return true;
         }
+        case 46: {  // v_rsq_f32: the approximate reciprocal square root
+            const uint32_t value = SrcF32(inst, 0, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code, ExtInst1(tF32, kGlslInverseSqrt, value));
+            return true;
+        }
+        case 5: {  // v_cvt_f32_i32: (float)(int)src0
+            const uint32_t bits = SrcU32(inst, 0, &ok);
+            if (!ok) return false;
+            const uint32_t ops[] = {bits};
+            const uint32_t signedBits = w.EmitOp(tI32, kOpBitcast, ops, 1);
+            const uint32_t converted = w.EmitOp(tF32, kOpConvertSToF, &signedBits, 1);
+            VStore(inst.dst[0].code, converted);
+            return true;
+        }
         case 1: {  // v_mov_b32
             const uint32_t a = SrcF32(inst, 0, &ok);
             if (!ok) return false;
@@ -514,19 +652,335 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             return false;
         }
     case static_cast<uint32_t>(InstEncoding::VOPC):
-        if (op == 6) {  // v_cmp_ge_f32: vcc = src0 >= src1
+        return EmitVopcCompare(inst, op);
+    default:
+        return false;
+    }
+}
+
+// The VOPC OP16 -> the SPIR-V compare opcode. The F32 OP16 numbering
+// (GCN3 manual Table 12.1 / CLRX GcnInstrsVopc): 0 F, 1 LT, 2 EQ,
+// 3 LE, 4 GT, 5 LG, 6 GE, 7 O, 8 U, 9 NGE, 10 NLG, 11 NGT, 12 NLE,
+// 13 NEQ, 14 NLT, 15 TRU. The base compares are false on NaN
+// (OpFOrd*), the negations true on NaN (OpFUnord*).
+static bool F32CompareOp(uint32_t op16, uint16_t* spirv) {
+    switch (op16) {
+    case 1: *spirv = kOpFOrdLessThan; return true;
+    case 2: *spirv = kOpFOrdEqual; return true;
+    case 3: *spirv = kOpFOrdLessThanEqual; return true;
+    case 4: *spirv = kOpFOrdGreaterThan; return true;
+    case 5: *spirv = kOpFOrdNotEqual; return true;
+    case 6: *spirv = kOpFOrdGreaterThanEqual; return true;
+    case 9: *spirv = kOpFUnordLessThan; return true;
+    case 10: *spirv = kOpFUnordEqual; return true;
+    case 11: *spirv = kOpFUnordLessThanEqual; return true;
+    case 12: *spirv = kOpFUnordGreaterThan; return true;
+    case 13: *spirv = kOpFUnordNotEqual; return true;
+    case 14: *spirv = kOpFUnordGreaterThanEqual; return true;
+    default: return false;  // 0 F / 7 O / 8 U / 15 TRU: handled inline
+    }
+}
+
+bool GcnSpirvCtx::EmitVopcCompare(const GcnInst& inst, uint32_t op) {
+    bool ok = true;
+    // Family decode (op >> 4): 0 F32, 1 CMPX_F32, 8 I32, 9 CMPX_I32,
+    // 12 U32, 13 CMPX_U32 (shadPS4 OpcodeVOPC); the rest (the F64,
+    // the I64, the U64, the class families) stay rejected.
+    uint32_t family = op >> 4;
+    bool isX = false;
+    if (family == 1) { isX = true; family = 0; }
+    else if (family == 9) { isX = true; family = 8; }
+    else if (family == 13) { isX = true; family = 12; }
+    const uint32_t op16 = op & 15u;
+    // The VOP3 window reuses the compare codes; its dst field is the
+    // SDST (a scalar register code, 106 = vcc), not a VGPR.
+    const uint32_t dst = inst.encoding == InstEncoding::VOP3
+                             ? inst.dst[0].code
+                             : 106u;
+    // The VOP3 source modifiers (CLRX GCN1.0/1.1 layout): ABS = bits
+    // 8-10, CLAMP = bit 11, OMOD = bits 59-60, NEG = bits 61-63. The
+    // compares support the abs/neg on src0/src1; the rest (abs on
+    // src2, clamp, omod, neg on src2) stay rejected.
+    constexpr uint64_t kAbsSrc0 = 1ull << 8;
+    constexpr uint64_t kAbsSrc1 = 1ull << 9;
+    constexpr uint64_t kNegSrc0 = 1ull << 61;
+    constexpr uint64_t kNegSrc1 = 1ull << 62;
+    const uint64_t applied =
+        kAbsSrc0 | kAbsSrc1 | kNegSrc0 | kNegSrc1;
+    const uint64_t rejected = kVop3ModifierMask & ~applied;
+    if (family > 12 || (family != 0 && op16 > 7) ||
+        (inst.encoding == InstEncoding::VOP3 &&
+         ((inst.hex & rejected) != 0 ||
+          (family != 0 && (inst.hex & applied) != 0)))) {
+        if (std::getenv("FL_FLOW_TRACE") != nullptr)
+            std::fprintf(stderr, "vopc: gate fail fam %u op16 %u enc %u hex %llx\n",
+                         family, op16, (unsigned)inst.encoding,
+                         (unsigned long long)inst.hex);
+        return false;
+    }
+    uint32_t result = 0;
+    if (family == 0) {
+        if (op16 == 0) {
+            result = w.EmitOp(tBool, kOpConstantFalse, nullptr, 0);
+        } else if (op16 == 15) {
+            result = w.EmitOp(tBool, kOpConstantTrue, nullptr, 0);
+        } else if (op16 == 7 || op16 == 8) {
+            // O = both operands not NaN; U = either NaN.
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
             if (!ok) return false;
+            const uint32_t nanA = w.EmitOp(tBool, kOpIsNan, &a, 1);
+            const uint32_t nanB = w.EmitOp(tBool, kOpIsNan, &b, 1);
+            if (op16 == 8) {
+                const uint32_t ops[2] = {nanA, nanB};
+                result = w.EmitOp(tBool, kOpLogicalOr, ops, 2);
+            } else {
+                const uint32_t notA = w.EmitOp(tBool, kOpLogicalNot, &nanA, 1);
+                const uint32_t notB = w.EmitOp(tBool, kOpLogicalNot, &nanB, 1);
+                const uint32_t ops[2] = {notA, notB};
+                result = w.EmitOp(tBool, kOpLogicalAnd, ops, 2);
+            }
+        } else {
+            uint16_t cmp = 0;
+            if (!F32CompareOp(op16, &cmp)) return false;
+            uint32_t a = SrcF32(inst, 0, &ok);
+            uint32_t b = SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            if (inst.hex & kAbsSrc0) a = ExtInst1(tF32, kGlslFAbs, a);
+            if (inst.hex & kNegSrc0) a = w.EmitOp(tF32, kOpFNegate, &a, 1);
+            if (inst.hex & kAbsSrc1) b = ExtInst1(tF32, kGlslFAbs, b);
+            if (inst.hex & kNegSrc1) b = w.EmitOp(tF32, kOpFNegate, &b, 1);
             const uint32_t ops[2] = {a, b};
-            const uint32_t r =
-                w.EmitOp(tBool, kOpFOrdGreaterThanEqual, ops, 2);
-            w.OpStore(vccVar, r);
+            result = w.EmitOp(tBool, cmp, ops, 2);
+        }
+    } else {
+        // The integer families compare the raw bits (the signed side
+        // bitcasts to i32). The source modifiers stay float-only.
+        if (inst.encoding == InstEncoding::VOP3 &&
+            (inst.hex & (kAbsSrc0 | kAbsSrc1 | kNegSrc0 | kNegSrc1)) != 0)
+            return false;
+        uint32_t a = SrcU32(inst, 0, &ok);
+        uint32_t b = SrcU32(inst, 1, &ok);
+        if (!ok) return false;
+        const bool u32 = family == 12;
+        if (!u32) {
+            const uint32_t ab[] = {a};
+            const uint32_t bb[] = {b};
+            a = w.EmitOp(tI32, kOpBitcast, ab, 1);
+            b = w.EmitOp(tI32, kOpBitcast, bb, 1);
+        }
+        const uint32_t ops[2] = {a, b};
+        switch (op16) {
+        case 1: result = w.EmitOp(tBool, u32 ? kOpULessThan : kOpSLessThan, ops, 2); break;
+        case 2: result = w.EmitOp(tBool, kOpIEqual, ops, 2); break;
+        case 3: result = w.EmitOp(tBool, u32 ? kOpULessThanEqual : kOpSLessThanEqual, ops, 2); break;
+        case 4: result = w.EmitOp(tBool, u32 ? kOpUGreaterThan : kOpSGreaterThan, ops, 2); break;
+        case 5: result = w.EmitOp(tBool, kOpINotEqual, ops, 2); break;
+        case 6: result = w.EmitOp(tBool, u32 ? kOpUGreaterThanEqual : kOpSGreaterThanEqual, ops, 2); break;
+        case 7: {
+            result = w.EmitOp(tBool, kOpConstantTrue, nullptr, 0);
+            break;
+        }
+        default: return false;  // 0 F: never-true, kept rejected
+        }
+    }
+    if (hasFlow) {
+        if (dst >= 104 && dst != 106) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                std::fprintf(stderr, "vopc: flow dst %u rejected\n", dst);
+            return false;
+        }
+        const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+        const uint32_t zero = w.ConstU32(tU32, 0);
+        const uint32_t ops[3] = {result, ones, zero};
+        const uint32_t bits = w.EmitOp(tU32, kOpSelect, ops, 3);
+        SStore(dst, bits);
+        SStoreHi(dst, zero);
+        if (isX) {
+            SStore(126, bits);
+            SStoreHi(126, zero);
+        }
+    } else {
+        if (dst != 106) return false;
+        w.OpStore(vccVar, result);
+    }
+    return true;
+}
+
+bool GcnSpirvCtx::ScalarPair(const GcnInst& inst, uint32_t k,
+                             uint32_t* lo, uint32_t* hi) {
+    const Operand& o = inst.src[k];
+    const uint32_t zero = w.ConstU32(tU32, 0);
+    const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+    switch (o.field) {
+    case OperandField::ScalarGpr:
+        if (o.code >= 104 || (o.code & 1u) != 0) return false;
+        *lo = SLoad(o.code);
+        *hi = SLoadHi(o.code);
+        return true;
+    case OperandField::VccLo:
+        *lo = SLoad(106);
+        *hi = SLoadHi(106);
+        return true;
+    case OperandField::VccHi:
+        *lo = SLoad(107);
+        *hi = SLoadHi(107);
+        return true;
+    case OperandField::ExecLo:
+        *lo = SLoad(126);
+        *hi = SLoadHi(126);
+        return true;
+    case OperandField::ExecHi:
+        *lo = SLoad(127);
+        *hi = SLoadHi(127);
+        return true;
+    case OperandField::ConstZero:
+        *lo = zero;
+        *hi = zero;
+        return true;
+    case OperandField::SignedConstIntPos:
+        *lo = w.ConstU32(tU32, o.code - 128);
+        *hi = zero;
+        return true;
+    case OperandField::SignedConstIntNeg:
+        *lo = w.ConstU32(tU32, 192u - o.code);
+        *hi = ones;
+        return true;
+    default:
+        // The float inlines and the literal stay rejected in b64.
+        return false;
+    }
+}
+
+bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
+    bool ok = true;
+    const uint32_t dst = inst.dstCount > 0 ? inst.dst[0].code : 0xFFFFFFFFu;
+    switch (inst.encoding) {
+    case InstEncoding::SOP1:
+        switch (inst.opcode) {
+        case 3: {  // s_mov_b32: the register copy / the immediate
+            if (dst >= 104 && dst != 106 && dst != 107 && dst != 124 &&
+                dst != 126 && dst != 127) return false;
+            const uint32_t v = SrcU32(inst, 0, &ok);
+            if (!ok) return false;
+            SStore(dst, v);
             return true;
         }
-        return false;
+        case 10:  // s_wqm_b64: the wave-quarter bookkeeping is a
+                  // no-op under the per-fragment model
+            return true;
+        case 4:   // s_mov_b64
+        case 36: {  // s_and_saveexec_b64: dst = old exec; exec &= src
+            const uint32_t d = dst;
+            if ((d & 1u) != 0 ||
+                (d >= 104 && d != 106 && d != 126)) return false;
+            uint32_t lo = 0, hi = 0;
+            if (!ScalarPair(inst, 0, &lo, &hi)) return false;
+            if (inst.opcode == 4) {
+                SStore(d, lo);
+                SStoreHi(d, hi);
+                return true;
+            }
+            const uint32_t oldLo = SLoad(126);
+            const uint32_t oldHi = SLoadHi(126);
+            SStore(d, oldLo);
+            SStoreHi(d, oldHi);
+            const uint32_t andOps[2] = {lo, oldLo};
+            const uint32_t andOpsHi[2] = {hi, oldHi};
+            w.OpStore(execLoVar, w.EmitOp(tU32, kOpBitwiseAnd, andOps, 2));
+            w.OpStore(execHiVar, w.EmitOp(tU32, kOpBitwiseAnd, andOpsHi, 2));
+            return true;
+        }
+        default:
+            return false;
+        }
+    case InstEncoding::SOP2: {
+        switch (inst.opcode) {
+        case 2: {  // s_add_i32
+            if (dst >= 104 && dst != 106 && dst != 126) return false;            const uint32_t a = SrcU32(inst, 0, &ok);
+            const uint32_t b = SrcU32(inst, 1, &ok);
+            if (!ok) return false;
+            const uint32_t ops[2] = {a, b};
+            SStore(dst, w.EmitOp(tU32, kOpIAdd, ops, 2));
+            return true;
+        }
+        case 11: {  // s_cselect_b64: dst = scc ? src0 : src1
+            if ((dst & 1u) != 0 ||
+                (dst >= 104 && dst != 106 && dst != 126)) return false;
+            const uint32_t cond = Load(sccVar, tBool);
+            uint32_t aLo = 0, aHi = 0, bLo = 0, bHi = 0;
+            if (!ScalarPair(inst, 0, &aLo, &aHi) ||
+                !ScalarPair(inst, 1, &bLo, &bHi)) return false;
+            const uint32_t selLo[3] = {cond, aLo, bLo};
+            const uint32_t selHi[3] = {cond, aHi, bHi};
+            SStore(dst, w.EmitOp(tU32, kOpSelect, selLo, 3));
+            SStoreHi(dst, w.EmitOp(tU32, kOpSelect, selHi, 3));
+            return true;
+        }
+        case 15:   // s_and_b64
+        case 23:   // s_orn2_b64: src0 | ~src1
+        case 27: {  // s_nor_b64: ~(src0 | src1)
+            if ((dst & 1u) != 0 ||
+                (dst >= 104 && dst != 106 && dst != 126)) return false;
+            uint32_t aLo = 0, aHi = 0, bLo = 0, bHi = 0;
+            if (!ScalarPair(inst, 0, &aLo, &aHi) ||
+                !ScalarPair(inst, 1, &bLo, &bHi)) return false;
+            uint32_t rLo = 0, rHi = 0;
+            if (inst.opcode == 15) {
+                const uint32_t ops[2] = {aLo, bLo};
+                const uint32_t opsHi[2] = {aHi, bHi};
+                rLo = w.EmitOp(tU32, kOpBitwiseAnd, ops, 2);
+                rHi = w.EmitOp(tU32, kOpBitwiseAnd, opsHi, 2);
+            } else if (inst.opcode == 23) {
+                const uint32_t nb = w.EmitOp(tU32, kOpNot, &bLo, 1);
+                const uint32_t nbHi = w.EmitOp(tU32, kOpNot, &bHi, 1);
+                const uint32_t ops[2] = {aLo, nb};
+                const uint32_t opsHi[2] = {aHi, nbHi};
+                rLo = w.EmitOp(tU32, kOpBitwiseOr, ops, 2);
+                rHi = w.EmitOp(tU32, kOpBitwiseOr, opsHi, 2);
+            } else {
+                const uint32_t ops[2] = {aLo, bLo};
+                const uint32_t opsHi[2] = {aHi, bHi};
+                const uint32_t orLo = w.EmitOp(tU32, kOpBitwiseOr, ops, 2);
+                const uint32_t orHi = w.EmitOp(tU32, kOpBitwiseOr, opsHi, 2);
+                rLo = w.EmitOp(tU32, kOpNot, &orLo, 1);
+                rHi = w.EmitOp(tU32, kOpNot, &orHi, 1);
+            }
+            SStore(dst, rLo);
+            SStoreHi(dst, rHi);
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+    case InstEncoding::SOPC: {
+        if (inst.opcode > 11) return false;
+        uint32_t a = SrcU32(inst, 0, &ok);
+        uint32_t b = SrcU32(inst, 1, &ok);
+        if (!ok) return false;
+        const bool u32 = inst.opcode >= 6;
+        if (!u32) {
+            const uint32_t ab[] = {a};
+            const uint32_t bb[] = {b};
+            a = w.EmitOp(tI32, kOpBitcast, ab, 1);
+            b = w.EmitOp(tI32, kOpBitcast, bb, 1);
+        }
+        const uint32_t ops[2] = {a, b};
+        uint32_t cmp = 0;
+        switch (inst.opcode % 6) {
+        case 0: cmp = kOpIEqual; break;
+        case 1: cmp = kOpINotEqual; break;
+        case 2: cmp = u32 ? kOpUGreaterThan : kOpSGreaterThan; break;
+        case 3: cmp = u32 ? kOpUGreaterThanEqual : kOpSGreaterThanEqual; break;
+        case 4: cmp = u32 ? kOpULessThan : kOpSLessThan; break;
+        default: cmp = u32 ? kOpULessThanEqual : kOpSLessThanEqual; break;
+        }
+        w.OpStore(sccVar, w.EmitOp(tBool, cmp, ops, 2));
+        return true;
+    }
     default:
-        return false;
+        return false;  // the flow-mode SOPK stays rejected
     }
 }
 

@@ -3,6 +3,8 @@
 
 #include "shaders/gcn_spirv_ctx.h"
 
+#include <iostream>
+
 namespace fl::shaders {
 namespace {
 constexpr uint16_t kOpStore = 62;
@@ -11,6 +13,7 @@ constexpr uint16_t kOpStore = 62;
 // (an OpConstant-shaped word with no literal), the second 40 (an op
 // Vulkan does not define). OpConstantTrue = 41, OpConstant = 43.
 constexpr uint16_t kOpOpConstantFalse = 42;
+static_assert(kOpOpConstantFalse == kOpConstantFalse, "the grammar pin");
 }  // namespace
 
 uint32_t GcnSpirvCtx::RegOutV4(uint32_t location) {
@@ -314,15 +317,134 @@ void GcnSpirvCtx::BeginFunction() {
             vVars[idx] = w.EmitOp(ptrF32Fn, kOpVariable, st, 1);
         }
     }
-    // vcc: a function-storage variable declared in the first block,
-    // initialized false (the compares overwrite it before any
-    // select).
+    // vcc: a function-storage bool variable (the compares overwrite
+    // it before any select in the straight-line mode).
+    //
+    // The flow mode (G12-153): the scalar-register variables and the
+    // condition registers. Every OpVariable is emitted before any
+    // OpStore: SPIR-V requires all function-scope variables to lead
+    // the first block (the Khronos spirv-val: "All OpVariable
+    // instructions in a function must be the first instructions in
+    // the first block").
+    const uint32_t st[1] = {kStorageFunction};
     if (vccVar != 0) {
-        const uint32_t st[1] = {kStorageFunction};
         w.EmitOpAt(ptrBoolFn, vccVar, kOpVariable, st, 1);
+    }
+    if (hasFlow) {
+        ptrU32Fn = w.TypePointer(kStorageFunction, tU32);
+        for (uint32_t idx = 0; idx < 104; ++idx) {
+            sVars[idx] = w.EmitOp(ptrU32Fn, kOpVariable, st, 1);
+        }
+        vccLoVar = w.EmitOp(ptrU32Fn, kOpVariable, st, 1);
+        vccHiVar = w.EmitOp(ptrU32Fn, kOpVariable, st, 1);
+        execLoVar = w.EmitOp(ptrU32Fn, kOpVariable, st, 1);
+        execHiVar = w.EmitOp(ptrU32Fn, kOpVariable, st, 1);
+        sccVar = w.EmitOp(ptrBoolFn, kOpVariable, st, 1);
+    }
+    // The initializers: after every OpVariable.
+    if (vccVar != 0) {
         const uint32_t cf = w.EmitOp(tBool, kOpOpConstantFalse, nullptr, 0);
         w.OpStore(vccVar, cf);
     }
+    if (hasFlow) {
+        // exec starts all-ones (every lane active); vcc/scc start
+        // zero/false (the compares define them before any read).
+        const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+        w.OpStore(execLoVar, ones);
+        w.OpStore(execHiVar, ones);
+        const uint32_t cf = w.EmitOp(tBool, kOpOpConstantFalse, nullptr, 0);
+        w.OpStore(sccVar, cf);
+        // The user-data s0..s7 start as copies of the push-constant
+        // block slots (the launch-time scalar file contents).
+        if (userDataVar != 0) {
+            const uint32_t zero = w.ConstU32(tU32, 0);
+            const uint32_t pcPtr = w.TypePointer(kStoragePushConstant, tF32);
+            for (uint32_t idx = 0; idx < 8; ++idx) {
+                const uint32_t slot = w.ConstU32(tU32, userDataStageBase + idx);
+                const uint32_t ops[3] = {userDataVar, zero, slot};
+                const uint32_t elem = w.EmitOp(pcPtr, kOpAccessChain, ops, 3);
+                const uint32_t f = w.EmitOp(tF32, kOpLoad, &elem, 1);
+                w.OpStore(sVars[idx], w.EmitOp(tU32, kOpBitcast, &f, 1));
+            }
+        }
+    }
+}
+
+uint32_t GcnSpirvCtx::SLoad(uint32_t code) {
+    switch (code) {
+    case 106: return Load(vccLoVar, tU32);
+    case 107: return Load(vccHiVar, tU32);
+    case 126: return Load(execLoVar, tU32);
+    case 127: return Load(execHiVar, tU32);
+    case 125: {
+        const uint32_t b = Load(sccVar, tBool);
+        const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+        const uint32_t zero = w.ConstU32(tU32, 0);
+        const uint32_t ops[3] = {b, ones, zero};
+        return w.EmitOp(tU32, kOpSelect, ops, 3);
+    }
+    default: break;
+    }
+    if (code < 104) return Load(sVars[code], tU32);
+    if (std::getenv("FL_FLOW_TRACE") != nullptr)
+        std::cerr << "flow: SLoad(" << code << ") out of range\n";
+    return 0;
+}
+
+void GcnSpirvCtx::SStore(uint32_t code, uint32_t v) {
+    switch (code) {
+    case 106: w.OpStore(vccLoVar, v); return;
+    case 107: w.OpStore(vccHiVar, v); return;
+    case 126: w.OpStore(execLoVar, v); return;
+    case 127: w.OpStore(execHiVar, v); return;
+    case 124: return;  // m0: unused by the per-fragment model
+    default: break;
+    }
+    if (code < 104) w.OpStore(sVars[code], v);
+}
+
+uint32_t GcnSpirvCtx::SLoadHi(uint32_t code) {
+    switch (code) {
+    case 106:
+    case 107: return Load(vccHiVar, tU32);
+    case 126:
+    case 127: return Load(execHiVar, tU32);
+    default: break;
+    }
+    if (code < 104 && (code & 1u) == 0) return Load(sVars[code + 1], tU32);
+    if (std::getenv("FL_FLOW_TRACE") != nullptr)
+        std::cerr << "flow: SLoadHi(" << code << ") out of range\n";
+    return 0;
+}
+
+void GcnSpirvCtx::SStoreHi(uint32_t code, uint32_t v) {
+    switch (code) {
+    case 106: w.OpStore(vccHiVar, v); return;
+    case 126: w.OpStore(execHiVar, v); return;
+    case 124: return;
+    default: break;
+    }
+    if (code < 104 && (code & 1u) == 0) w.OpStore(sVars[code + 1], v);
+}
+
+uint32_t GcnSpirvCtx::SLoadBool(uint32_t code) {
+    if (code == 125) return Load(sccVar, tBool);
+    return CondBool(code);
+}
+
+uint32_t GcnSpirvCtx::CondBool(uint32_t code) {
+    const uint32_t lo = SLoad(code);
+    const uint32_t zero = w.ConstU32(tU32, 0);
+    const uint32_t loOps[2] = {lo, zero};
+    const uint32_t loNe = w.EmitOp(tBool, kOpINotEqual, loOps, 2);
+    // The per-fragment masks are 0 or all-ones, so the low half
+    // carries the test unless the register held data with a zero low
+    // half and a non-zero high half - check both for faithfulness.
+    const uint32_t hi = SLoadHi(code);
+    const uint32_t hiOps[2] = {hi, zero};
+    const uint32_t hiNe = w.EmitOp(tBool, kOpINotEqual, hiOps, 2);
+    const uint32_t orOps[2] = {loNe, hiNe};
+    return w.EmitOp(tBool, kOpLogicalOr, orOps, 2);
 }
 
 void GcnSpirvCtx::Finish(std::vector<uint32_t>* out) {

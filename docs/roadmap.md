@@ -3,20 +3,21 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
-**Current status (2026-12-13):** Phase 3 remains in progress. The G5 engine-driven
+**Current status (2026-12-14):** Phase 3 remains in progress. The G5 engine-driven
 video path and recognized G7 chain routes are implemented, and G7's 600-second
 zero-crash gate passed. Interactive-menu acceptance is still open. The #9
 producer pass now ROUTES (`kProduce`) and the producer chain #9->#10 runs
 deterministically end to end with correctly-formatted zero-content output
 (G12-140; content is zero-input-driven because the 3D scene's HDR target has
-no writer in the chain population). The post-video park is largely mitigated:
-the fios2 completion worker now runs as a real guest thread and drives the
-engine-op pump through present gaps (G12-143..147, 2/4 non-parked vs ~1/10
-baseline); the residual stall is the main thread blocking on a host primitive
-inside some HLE call (park-time thread dump, G12-148). Translator gaps remain:
-#11 needs branch control flow, #14 its synthetic `{12 -> 2}` scalar binding,
-#22 packed-half edges; the atlas reader fails descriptor format 12/7, tile 14.
-See `STATE.md` and `PROGRESS.md` Investigation 12 (G12-143..149).
+no writer in the chain population). The post-video park is FIXED (G12-152:
+the queue-depth completion contract - SatisfyFenceWaitContract advances the
+table; 6/6 90s runs alive past the park point). The translator now handles
+structured control flow (G12-153): the full #11 menu-shader stream
+translates to a spirv-val-clean module. Remaining translator gaps: #14's
+synthetic `{12 -> 2}` scalar binding, #22 packed-half edges; #11 still needs
+its runtime resource interface + routing to execute; the atlas reader fails
+descriptor format 12/7, tile 14. See `STATE.md` and PROGRESS.md's G12-152
+(closed park) and G12-153 (flow translator) rows.
 
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 

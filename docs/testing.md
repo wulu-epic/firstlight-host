@@ -30,8 +30,9 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **590 tests (clang-cl) / 589
-tests (MSVC)** (MSVC is second-class per ADR-003). Latest MSVC and clang-cl
+are documented in the header). Current suite: **604 tests (clang-cl) / 603
+tests (MSVC)** - the delta is the intentional clang-cl-only
+variadic-capture test (MSVC is second-class per ADR-003). Latest MSVC and clang-cl
 builds plus CTest verification: 5/5 passed on both toolchains on 2026-12-12.
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
@@ -83,12 +84,14 @@ header, the (wordcount<<16)|opcode packing, the id bound, string
 words, memoized types/constants, and late arithmetic annotations) -
 the SPIR-V numbers are pinned against the SPIRV-Headers grammars, not
 memory (G4 evidence in PROGRESS.md);
-gcn_spirv (32) pins the movie-PS/VS translation (straight-line op mapping,
+gcn_spirv (41) pins the movie-PS/VS translation (straight-line op mapping,
 interface declarations, VOP3 canonicalization, unsupported-opcode rejection,
 sparse MIMG component packing, 2D IMAGE_LOAD_MIP and unsupported branch/flag rejection,
-separate MAC/MAD operations with NoContraction, rejection of unhandled MAD
-modifiers, and the movie-VS fetch/export shape) - live-validated on the real
-movie pair where noted in G4 evidence in PROGRESS.md.
+separate MAC/MAD operations with NoContraction, V_MAD's applied source
+modifiers (ABS/NEG/CLAMP per G12-153) with the OMOD half still rejected,
+the structured flow shapes (the synthetic loop, the selection merge, the
+SOPP reject set), and the movie-VS fetch/export shape) - live-validated on the real
+movie pair and the #11 menu stream where noted in G4/G12-153 evidence in PROGRESS.md.
 ## Fixtures
 
 `tests/fixtures/make_fixture_elf.py` (Python 3, stdlib only) generates

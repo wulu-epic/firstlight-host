@@ -12,6 +12,10 @@
 #include <cstdio>
 
 #include "shaders/gcn_spirv_ctx.h"
+#include "shaders/gcn_spirv_flow.h"
+
+#include <cstdlib>
+#include <iostream>
 
 namespace fl::shaders {
 namespace {
@@ -169,10 +173,14 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             const auto& vector = inst.src[1];
             constexpr uint64_t kAbsSrc1 = 1ull << 9;
             constexpr uint64_t kNegSrc1 = 1ull << 62;
+            const bool scalarOk =
+                (scalar.field == OperandField::ScalarGpr && scalar.code < 104) ||
+                (scalar.field == OperandField::VectorGpr && scalar.code < 32);
             if ((inst.hex & (kVop3ModifierMask & ~(kAbsSrc1 | kNegSrc1))) != 0 ||
                 inst.dst[0].code != 106 ||
-                scalar.field != OperandField::ScalarGpr || scalar.code >= 104 ||
-                (scalar.code >= 8 && c.sLoaded[scalar.code] == 0 &&
+                !scalarOk ||
+                (!c.hasFlow && scalar.field == OperandField::ScalarGpr &&
+                 scalar.code >= 8 && c.sLoaded[scalar.code] == 0 &&
                  c.sConstSet[scalar.code] == 0) ||
                 vector.field != OperandField::VectorGpr || vector.code >= 32) {
                 return false;
@@ -187,9 +195,45 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             c.w.OpStore(c.vccVar, result);
             return true;
         }
+        // v_sub_f32 with the VOP3 modifiers: the clamp = the saturate
+        // (the #11 menu stream: v_sub_f32 1.0, v1 clamp).
+        if (enc == static_cast<uint32_t>(InstEncoding::VOP3) && op == 260) {
+            constexpr uint64_t kAbsSrc0 = 1ull << 8;
+            constexpr uint64_t kAbsSrc1 = 1ull << 9;
+            constexpr uint64_t kNegSrc0 = 1ull << 61;
+            constexpr uint64_t kNegSrc1 = 1ull << 62;
+            if ((inst.hex & (kVop3ModifierMask &
+                             ~(kAbsSrc0 | kAbsSrc1 | kNegSrc0 | kNegSrc1 |
+                               (1ull << 11)))) != 0)
+                return false;
+            uint32_t a = c.SrcF32(inst, 0, &ok);
+            uint32_t b = c.SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            if ((inst.hex & kAbsSrc0) != 0) a = c.ExtInst1(c.tF32, kGlslFAbs, a);
+            if ((inst.hex & kAbsSrc1) != 0) b = c.ExtInst1(c.tF32, kGlslFAbs, b);
+            if ((inst.hex & kNegSrc0) != 0)
+                a = c.w.EmitOp(c.tF32, kOpFNegate, &a, 1);
+            if ((inst.hex & kNegSrc1) != 0)
+                b = c.w.EmitOp(c.tF32, kOpFNegate, &b, 1);
+            const uint32_t ops[2] = {a, b};
+            uint32_t result = c.w.EmitOp(c.tF32, kOpFSub, ops, 2);
+            if ((inst.hex & (1ull << 11)) != 0) {
+                result = c.ExtInst3(c.tF32, kGlslFClamp, result,
+                                    c.w.ConstF32(c.tF32, 0.0f),
+                                    c.w.ConstF32(c.tF32, 1.0f));
+            }
+            c.VStore(inst.dst[0].code, result);
+            return true;
+        }
         // Canonicalize the unified space onto the 32-bit shapes.
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
-            (op == 321 || op == 349)) {
+            (op == 321 || op == 331 || op == 343 || op == 349)) {
+            return c.EmitValueOp(inst, enc, op);
+        }
+        // The VOP3 window reuses the VOPC compare codes below 256.
+        if (enc == static_cast<uint32_t>(InstEncoding::VOP3) && op < 256 &&
+            ((op >> 4) == 0 || (op >> 4) == 1 || (op >> 4) == 8 ||
+             (op >> 4) == 9 || (op >> 4) == 12 || (op >> 4) == 13)) {
             return c.EmitValueOp(inst, enc, op);
         }
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
@@ -317,6 +361,252 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     }
 }
 
+// G12-153: the structured-CFG emission for the branch-carrying
+// streams. The walk mirrors PlanFlow's shapes: skip-selections
+// (the then-arm = the merge target), and the one loop shape (the
+// header = the head dword's instruction + OpLoopMerge + OpBranch;
+// the breaks = the conditionals inside the body branching to the
+// declared merge; the back-edge = the continue-target).
+struct FlowEmitter {
+    GcnSpirvCtx& c;
+    const GcnInst* insts;
+    const uint32_t* instDwords;  // the inst index -> its code-dword offset
+    uint32_t instCount;
+    const FlowPlan* plan;
+    const uint32_t* inputVars;
+    uint32_t inputAttrCount;
+    const uint32_t* images;
+    const uint8_t* unsignedImages;
+    const uint32_t* samplers;
+    const uint32_t* scalarBuffers;
+    uint32_t outVar;
+    bool useSlots;
+    std::vector<std::pair<uint32_t, uint32_t>> labels;  // dword -> id
+    uint32_t loopContinue = 0;  // the open loop's continue-target id
+    bool terminated = false;
+    std::vector<uint32_t> startedBlocks;  // the emitted label ids
+    // The pending private merge blocks: (target dword, merge id). Each
+    // flushes to a one-block trampoline when the walk arrives at the
+    // target (a block may be the merge block of only one header, so
+    // the shared target itself stays a plain branch target).
+    std::vector<std::pair<uint32_t, uint32_t>> pendingMerges;
+
+    uint32_t LabelFor(uint32_t d) {
+        for (const auto& l : labels) {
+            if (l.first == d) return l.second;
+        }
+        return 0;
+    }
+    void BranchTo(uint32_t label) {
+        const uint32_t ops[1] = {label};
+        c.w.EmitVoidOp(kOpBranch, ops, 1);
+    }
+    bool StartBlock(uint32_t d) {
+        const uint32_t label = LabelFor(d);
+        if (label == 0) return true;  // dword 0 = the entry block (labeled)
+        for (uint32_t s : startedBlocks) {
+            if (s == label) return false;  // the double-start = a bad walk
+        }
+        startedBlocks.push_back(label);
+        // The joins: the fallthrough (if any) enters the innermost
+        // pending merge first; the chain walks out to the label. The
+        // push order is walk order (outermost construct first), so
+        // the chain runs the list backwards.
+        size_t kept = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> join;
+        for (size_t i = 0; i < pendingMerges.size(); ++i) {
+            if (pendingMerges[i].first != d) {
+                pendingMerges[kept++] = pendingMerges[i];
+                continue;
+            }
+            join.push_back(pendingMerges[i]);
+        }
+        pendingMerges.resize(kept);
+        if (!terminated) {
+            BranchTo(join.empty() ? label : join.back().second);
+        }
+        terminated = true;
+        for (size_t i = join.size(); i-- > 0;) {
+            c.w.EmitVoidOpAt(join[i].second, kOpLabel, nullptr, 0);
+            BranchTo(i == 0 ? label : join[i - 1].second);
+        }
+        c.w.EmitVoidOpAt(label, kOpLabel, nullptr, 0);
+        terminated = false;
+        return true;
+    }
+    const FlowBranch* BranchAt(uint32_t d) {
+        for (const auto& b : plan->branches) {
+            if (b.at == d) return &b;
+        }
+        return nullptr;
+    }
+    bool InsideLoop(uint32_t d) {
+        if (plan->loops.empty()) return false;
+        const FlowLoop& l = plan->loops[0];
+        return d >= l.head && d < l.backEdge;
+    }
+    // The instruction starting at code dword d (the plan validated
+    // the boundaries the walk can reach).
+    const GcnInst* InstAt(uint32_t d) {
+        uint32_t lo = 0, hi = instCount;
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2;
+            if (instDwords[mid] < d) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return (lo < instCount && instDwords[lo] == d) ? &insts[lo] : nullptr;
+    }
+    // The scalar-buffer load under flow: the dwords land in the
+    // scalar-register variables.
+    bool EmitScalarLoad(uint32_t d) {
+        const GcnInst& inst = *InstAt(d);
+        const uint32_t buffer = scalarBuffers[inst.src[0].code];
+        const uint32_t image = c.Load(buffer, c.tScalarBuf);
+        for (uint32_t i = 0; i < inst.smrdCount; ++i) {
+            const uint32_t index = c.w.ConstU32(c.tU32, inst.smrdOffset + i);
+            const uint32_t fetch[] = {image, index};
+            const uint32_t texel = c.w.EmitOp(c.tUVec4, kOpImageFetch, fetch, 2);
+            const uint32_t lane[] = {texel, 0};
+            c.SStore(inst.dst[0].code + i,
+                     c.w.EmitOp(c.tU32, kOpCompositeExtract, lane, 2));
+        }
+        return true;
+    }
+    bool EmitInst(uint32_t d) {
+        const GcnInst* at = InstAt(d);
+        const GcnInst& inst = *at;
+        switch (inst.encoding) {
+        case InstEncoding::SMRD:
+            return EmitScalarLoad(d);
+        case InstEncoding::SOP1:
+        case InstEncoding::SOP2:
+        case InstEncoding::SOPC:
+            return c.EmitFlowScalar(inst);
+        case InstEncoding::SOPK:
+            return false;  // the flow-mode SOPK stays rejected
+        case InstEncoding::SOPP:
+            return true;  // s_nop / s_waitcnt: the no-ops
+        default: break;
+        }
+        // images/unsignedImages are per-instruction-ordinal (filled by
+        // DeclarePsResources); d is a code-dword offset — convert.
+        const uint32_t ordinal = static_cast<uint32_t>(at - insts);
+        const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
+        const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
+        if (hasSlots && images[ordinal] == 0) return false;
+        return EmitPsOne(c, inst, inputVars, inputAttrCount, images[ordinal],
+                         samplers[sampler], outVar, unsignedImages[ordinal] != 0);
+    }
+    bool EmitLoop(uint32_t head, uint32_t* next) {
+        const FlowLoop& l = plan->loops[0];
+        const GcnInst* headInst = InstAt(head);
+        if (headInst == nullptr || headInst->lengthDwords != 1) return false;
+        const uint32_t header = LabelFor(head);
+        const uint32_t continueBlk = c.w.Id();
+        const uint32_t savedContinue = loopContinue;
+        loopContinue = continueBlk;
+        if (!EmitInst(head)) return false;
+        const uint32_t ops[3] = {LabelFor(l.exitTarget), continueBlk, 0u};
+        c.w.EmitVoidOp(kOpLoopMerge, ops, 3);
+        BranchTo(LabelFor(head + 1));
+        terminated = true;
+        if (!EmitRegion(head + 1, l.exitTarget)) return false;
+        loopContinue = savedContinue;
+        // The continue-target: the back-edge's landing block.
+        c.w.EmitVoidOpAt(continueBlk, kOpLabel, nullptr, 0);
+        BranchTo(header);
+        terminated = true;
+        // The exit block's label comes from the outer walk arriving at
+        // exitTarget (StartBlock at the walk top).
+        *next = l.exitTarget;
+        return true;
+    }
+    bool EmitRegion(uint32_t d, uint32_t stop) {
+        while (d < stop) {
+            if (LabelFor(d) != 0 && !StartBlock(d)) return false;
+            if (!plan->loops.empty() && d == plan->loops[0].head) {
+                if (!EmitLoop(d, &d)) return false;
+                continue;
+            }
+            const GcnInst* instp = InstAt(d);
+            if (instp == nullptr) return false;
+            const GcnInst& inst = *instp;
+            if (inst.encoding == InstEncoding::SOPP &&
+                (inst.opcode >= 5 && inst.opcode <= 8)) {
+                const FlowBranch* b = BranchAt(d);
+                if (b == nullptr) return false;
+                const uint32_t target = b->target;
+                const bool inLoop = InsideLoop(d);
+                // The condition first: CondBool emits loads, and
+                // OpSelectionMerge must directly precede the
+                // OpBranchConditional.
+                uint32_t cond = 0;
+                switch (inst.opcode) {
+                case 5: {  // s_cbranch_vccz
+                    const uint32_t nz = c.CondBool(106);
+                    cond = c.w.EmitOp(c.tBool, kOpLogicalNot, &nz, 1);
+                    break;
+                }
+                case 6: cond = c.CondBool(106); break;
+                case 7: {  // s_cbranch_execz
+                    const uint32_t nz = c.CondBool(126);
+                    cond = c.w.EmitOp(c.tBool, kOpLogicalNot, &nz, 1);
+                    break;
+                }
+                default: cond = c.CondBool(126); break;  // 8 = execnz
+                }
+                // A loop break joins the loop's declared merge block
+                // (shared by every break: legal). A plain conditional
+                // gets a private merge block, queued as a trampoline
+                // at the shared target.
+                uint32_t merge = 0;
+                if (inLoop) {
+                    merge = LabelFor(target);
+                } else {
+                    // Every plain conditional gets a private merge
+                    // block, queued as a trampoline at the shared
+                    // target (a block may be the merge block of only
+                    // one header). The trampolines chain at the
+                    // target so every path re-enters through each
+                    // unfinished construct's merge.
+                    merge = c.w.Id();
+                    pendingMerges.push_back({target, merge});
+                    const uint32_t selOps[2] = {merge, 0u};
+                    c.w.EmitVoidOp(kOpSelectionMerge, selOps, 2);
+                }
+                const uint32_t brOps[3] = {cond, merge, LabelFor(d + 1)};
+                c.w.EmitVoidOp(kOpBranchConditional, brOps, 3);
+                terminated = true;
+                // The else-arm = the fallthrough; the true path
+                // rejoins at the target through the trampoline.
+                d += inst.lengthDwords;
+                continue;
+            }
+            if (inst.encoding == InstEncoding::SOPP && inst.opcode == 2) {
+                // The back-edge: the continue-target re-enters the
+                // loop header.
+                BranchTo(loopContinue);
+                terminated = true;
+                d += inst.lengthDwords;
+                continue;
+            }
+            if (!EmitInst(d)) {
+                if (std::getenv("FL_FLOW_TRACE") != nullptr) {
+                    std::cerr << "flow: inst " << d << " enc "
+                              << (unsigned)inst.encoding << " op "
+                              << (unsigned)inst.opcode << " unsupported\n";
+                }
+                return false;
+            }
+            d += inst.lengthDwords;
+        }
+        return true;
+    }
+};
+
 }  // namespace
 
 bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
@@ -371,8 +661,25 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         attrUsed[attr] = true;
         if (attr + 1 > usedAttrs) usedAttrs = attr + 1;
     }
+    // G12-153: a stream carrying branches translates through the
+    // structured flow emitter; the plan fails closed on any shape
+    // outside the supported subset.
+    FlowPlan flowPlan;
+    std::vector<uint32_t> instDwords(count + 1);
+    {
+        uint32_t d = 0;
+        for (uint32_t i = 0; i <= count; ++i) {
+            instDwords[i] = d;
+            if (i < count) d += (insts[i].lengthDwords == 0)
+                                    ? 1u : insts[i].lengthDwords;
+        }
+    }
+    const bool flow = PlanFlow(insts, instDwords.data(), count, &flowPlan);
+    if (std::getenv("FL_FLOW_TRACE") != nullptr && !flow)
+        std::cerr << "flow: plan failed\n";
     GcnSpirvCtx c;
     c.model = kModelFragment;
+    c.hasFlow = flow;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     uint32_t inputVars[8] = {};
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
@@ -385,6 +692,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                           !iface.scalarBuffers.empty();
     if (useSlots) {
         if (!DeclarePsResources(c, insts, count, iface, imageEpochs, &images, &unsignedImages, samplers)) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                std::cerr << "flow: DeclarePsResources failed\n";
             return false;
         }
     } else {
@@ -395,24 +704,53 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         samplers[0] = c.RegSampler(iface.samplerSet, iface.samplerBinding + 1);
     }
     uint32_t scalarBuffers[104] = {};
-    if (!DeclareScalarBuffers(c, insts, count, iface, scalarBuffers)) return false;
+    if (!DeclareScalarBuffers(c, insts, count, iface, scalarBuffers)) {
+        if (std::getenv("FL_FLOW_TRACE") != nullptr)
+            std::cerr << "flow: DeclareScalarBuffers failed\n";
+        return false;
+    }
     c.RegVcc();
     c.RegUserData(0);  // the PS's s0..s7 = the block's first half
     c.BeginPrelude();
     c.EmitGlobals();
     c.BeginFunction();
-    for (uint32_t i = 0; i < count; ++i) {
-        const auto& inst = insts[i];
-        if (inst.encoding == InstEncoding::SMRD) {
-            if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
-            EmitScalarBufferLoad(c, inst, scalarBuffers[inst.src[0].code]);
-            continue;
+    if (flow) {
+        FlowEmitter em{c, insts, instDwords.data(), count, &flowPlan,
+                       inputVars, usedAttrs, images.data(),
+                       unsignedImages.data(), samplers, scalarBuffers,
+                       outVar, useSlots, {}, 0, false};
+        for (uint32_t d : flowPlan.blockStarts) {
+            if (d != 0) em.labels.push_back({d, c.w.Id()});
         }
-        const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
-        const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
-        if (!EmitPsOne(c, inst, inputVars, usedAttrs,
-                       images[i], samplers[sampler], outVar, unsignedImages[i] != 0)) {
+        if (!em.EmitRegion(0, instDwords[count])) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr) {
+                std::cerr << "flow: region walk failed\n";
+            }
             return false;
+        }
+        if (!em.pendingMerges.empty()) {
+            // A trampoline whose target the walk never reached: the
+            // plan promised a join that does not exist.
+            if (std::getenv("FL_FLOW_TRACE") != nullptr) {
+                std::cerr << "flow: " << em.pendingMerges.size()
+                          << " unflushed merges\n";
+            }
+            return false;
+        }
+    } else {
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& inst = insts[i];
+            if (inst.encoding == InstEncoding::SMRD) {
+                if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
+                EmitScalarBufferLoad(c, inst, scalarBuffers[inst.src[0].code]);
+                continue;
+            }
+            const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
+            const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
+            if (!EmitPsOne(c, inst, inputVars, usedAttrs,
+                           images[i], samplers[sampler], outVar, unsignedImages[i] != 0)) {
+                return false;
+            }
         }
     }
     c.Finish(out);

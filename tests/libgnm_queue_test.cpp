@@ -251,7 +251,7 @@ TEST(gnm_dingdong_bumps_completion_counter_when_frame_writer_silent) {
 TEST(gnm_dingdong_advances_queue_depth_completion_counter) {
     static uint8_t obj[0x1dd00];
     std::memset(obj, 0, sizeof obj);
-    uint64_t table[4] = {0, 0, 0, 0};
+    uint64_t table[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     uint64_t tablePtr = reinterpret_cast<uint64_t>(table);
     fl::hle::SetGnmFenceTableCellRuntime(reinterpret_cast<uint64_t>(&tablePtr));
 

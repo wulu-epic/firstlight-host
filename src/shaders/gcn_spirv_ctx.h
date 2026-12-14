@@ -15,6 +15,8 @@ namespace fl::shaders {
 
 // SPIR-V core opcodes (SPIRV-Headers spirv.py, fetched 2026-12).
 constexpr uint16_t kOpUndef = 1;
+constexpr uint16_t kOpConstantTrue = 41;
+constexpr uint16_t kOpConstantFalse = 42;
 constexpr uint16_t kOpLoad = 61;
 constexpr uint16_t kOpCompositeConstruct = 80;
 // OpAccessChain = 65, NOT 82 (82 = OpCompositeInsert - the mispin
@@ -40,13 +42,44 @@ constexpr uint16_t kOpImageSampleImplicitLod = 87;
 constexpr uint16_t kOpImageSampleExplicitLod = 88;
 constexpr uint16_t kOpImageFetch = 95;
 constexpr uint16_t kOpSelect = 169;
-constexpr uint16_t kOpULessThan = 176;
+// The compare opcodes are contiguous in the core grammar (spirv.core
+// .grammar.json, fetched 2026-12): 170 IEqual, 171 INotEqual, then
+// U/S pairs 172-179, then the FOrd/FUnord families 180-191.
+constexpr uint16_t kOpIEqual = 170;
 constexpr uint16_t kOpINotEqual = 171;
+constexpr uint16_t kOpUGreaterThan = 172;
+constexpr uint16_t kOpSGreaterThan = 173;
+constexpr uint16_t kOpUGreaterThanEqual = 174;
+constexpr uint16_t kOpSGreaterThanEqual = 175;
+constexpr uint16_t kOpULessThan = 176;
+constexpr uint16_t kOpSLessThan = 177;
+constexpr uint16_t kOpULessThanEqual = 178;
+constexpr uint16_t kOpSLessThanEqual = 179;
+constexpr uint16_t kOpLogicalOr = 166;
+constexpr uint16_t kOpLogicalAnd = 167;
+constexpr uint16_t kOpLogicalNot = 168;
+constexpr uint16_t kOpFOrdEqual = 180;
+constexpr uint16_t kOpFUnordEqual = 181;
+constexpr uint16_t kOpFOrdNotEqual = 182;
+constexpr uint16_t kOpFUnordNotEqual = 183;
 constexpr uint16_t kOpFOrdLessThan = 184;
+constexpr uint16_t kOpFUnordLessThan = 185;
+constexpr uint16_t kOpFOrdGreaterThan = 186;
+constexpr uint16_t kOpFUnordGreaterThan = 187;
 constexpr uint16_t kOpFOrdLessThanEqual = 188;
+constexpr uint16_t kOpFUnordLessThanEqual = 189;
 constexpr uint16_t kOpFOrdGreaterThanEqual = 190;
+constexpr uint16_t kOpFUnordGreaterThanEqual = 191;
+constexpr uint16_t kOpBitwiseOr = 197;
 constexpr uint16_t kOpBitwiseAnd = 199;
 constexpr uint16_t kOpBitwiseXor = 198;
+constexpr uint16_t kOpNot = 200;
+constexpr uint16_t kOpConvertSToF = 111;
+// Structured control flow (grammar numbers).
+constexpr uint16_t kOpLoopMerge = 246;
+constexpr uint16_t kOpSelectionMerge = 247;
+constexpr uint16_t kOpBranch = 249;
+constexpr uint16_t kOpBranchConditional = 250;
 constexpr uint16_t kOpVariable = 59;
 constexpr uint16_t kOpFunction = 54;
 constexpr uint16_t kOpLabel = 248;
@@ -61,6 +94,10 @@ constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
 constexpr uint32_t kGlslPackHalf2x16 = 58;
 constexpr uint32_t kGlslUnpackHalf2x16 = 62;
+constexpr uint32_t kGlslInverseSqrt = 32;
+constexpr uint32_t kGlslFMin = 37;
+constexpr uint32_t kGlslFMax = 40;
+constexpr uint32_t kGlslFClamp = 43;
 // Storage classes / decorations / models / modes.
 constexpr uint32_t kStorageInput = 1;
 constexpr uint32_t kStorageOutput = 3;
@@ -72,8 +109,10 @@ constexpr uint32_t kDecLocation = 30;
 constexpr uint32_t kDecDescriptorSet = 34;
 constexpr uint32_t kDecBinding = 33;
 constexpr uint32_t kDecNoContraction = 42;
-// GFX7 VOP3 source ABS, CLAMP, OMOD, and source NEG modifiers are not
-// represented by GcnInst; reject a V_MAD carrying any of them.
+// GFX7 VOP3 source ABS, CLAMP, OMOD, and source NEG modifiers are
+// not represented by GcnInst; V_MAD applies the source modifiers
+// (G12-153) and rejects the OMOD half, the other families reject the
+// whole set.
 constexpr uint64_t kVop3ModifierMask = (7ull << 8) | (1ull << 11) |
                                        (3ull << 59) | (7ull << 61);
 inline bool Vop3HasModifiers(const GcnInst& inst) {
@@ -133,6 +172,19 @@ struct GcnSpirvCtx {
     uint32_t sPredicates[104] = {};  // per-lane view of scalar compare masks
     uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
     uint32_t sConstSet[104] = {};  // 0 = unknown, 1 = sConst[code] valid
+    // The flow mode (G12-153): a stream carrying branches cannot keep
+    // scalars as SSA values (an SSA id defined in one SPIR-V block is
+    // not reachable from another), so every scalar register becomes a
+    // function-storage u32 variable and the condition registers
+    // (vcc/exec as raw 64-bit masks, scc as a bool) become variables
+    // too. The user-data s0..s7 are initialized from the push-constant
+    // block at function entry.
+    bool hasFlow = false;
+    uint32_t sVars[104] = {};    // the u32 scalar-register variables
+    uint32_t vccLoVar = 0, vccHiVar = 0;    // the vcc pair (raw u32)
+    uint32_t execLoVar = 0, execHiVar = 0;  // the exec pair (raw u32)
+    uint32_t sccVar = 0;         // the scc condition (bool)
+    uint32_t ptrU32Fn = 0;       // the Function-storage u32 pointer type
     uint32_t vccVar = 0;
     uint32_t userDataVar = 0;      // the push-constant struct variable
     uint32_t userDataStageBase = 0;  // 0 = PS half, 8 = VS half
@@ -184,7 +236,37 @@ struct GcnSpirvCtx {
     // emitted - straight-line scalars only feed later reads.
     void EmitScalarOp(const GcnInst& inst);
     uint32_t SrcU32(const GcnInst& inst, uint32_t k, bool* ok);
+    // The flow-mode scalar register access (G12-153). The register
+    // codes follow the SGPR numbering: 0..103 = the SGPR file,
+    // 106/107 = the vcc lo/hi, 108/109 = the exec lo/hi, 125 = scc.
+    // The u32 loads/stores model the raw 64-bit masks as two halves.
+    uint32_t SLoad(uint32_t code);       // the low half (or the scc bool -> u32)
+    void SStore(uint32_t code, uint32_t v);
+    uint32_t SLoadHi(uint32_t code);     // the high half
+    void SStoreHi(uint32_t code, uint32_t v);
+    uint32_t SLoadBool(uint32_t code);   // the register != 0, as a bool
+    // The condition value a vcc-style register feeds a branch: the
+    // low half != 0 (the per-fragment mask is 0 or all-ones, so the
+    // low half carries the whole test).
+    uint32_t CondBool(uint32_t code);
+    // The VOPC compare family (the shadPS4/GCN3 numbering: the F32
+    // compares 0-31, the I32 128-159, the U32 192-223, with the CMPX
+    // variants in the +16 half of each family; the VOP3 window
+    // reuses the codes below 256 with the dst = the SDST code).
+    // Writes the raw mask halves to vcc (or the SDST scalar pair)
+    // and, for the CMPX variants, to exec as well.
+    bool EmitVopcCompare(const GcnInst& inst, uint32_t op);
+    // The flow-mode scalar stream: the SOP1/SOP2/SOPC emission with
+    // the live register variables (SLoad/SStore). Returns false for
+    // anything outside the supported subset.
+    bool EmitFlowScalar(const GcnInst& inst);
+    // The 64-bit scalar source under flow: the (lo, hi) id pair for a
+    // b64 operand - a register pair, vcc/exec, or an inline constant
+    // replicated (0 / +n) or sign-extended (-n) to both halves.
+    bool ScalarPair(const GcnInst& inst, uint32_t k, uint32_t* lo,
+                    uint32_t* hi);
     uint32_t ExtInst1(uint32_t type, uint32_t instr, uint32_t a);
+    uint32_t ExtInst2(uint32_t type, uint32_t instr, uint32_t a, uint32_t b);
     uint32_t ExtInst3(uint32_t type, uint32_t instr, uint32_t a, uint32_t b,
                       uint32_t c);
     // GFX7 V_MAC_F32 and V_MAD_F32 round the multiply before the add.

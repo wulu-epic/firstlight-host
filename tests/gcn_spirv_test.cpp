@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "shaders/gcn_spirv.h"
 #include "shaders/spirv_writer.h"
@@ -308,11 +309,13 @@ TEST(gcn_spirv_ps_mac_mad_lower_to_separate_noncontracted_ops) {
 }
 
 TEST(gcn_spirv_ps_vmad_rejects_unhandled_modifiers) {
+    // G12-153: V_MAD supports the source modifiers (ABS 8-10, CLAMP
+    // 11, NEG 61-63 - the #11 menu stream needs them); the OMOD half
+    // (59-60) and anything outside the modifier set stays rejected.
     static const uint64_t modifiers[] = {
-        1ull << 10,  // source 2 ABS
-        1ull << 11,  // CLAMP
         1ull << 59,  // OMOD
-        1ull << 61,  // source NEG
+        1ull << 60,  // OMOD (the negated-abs multiply)
+        (1ull << 59) | (1ull << 8),  // OMOD combined with a valid ABS
     };
     for (uint64_t modifier : modifiers) {
         GcnInst inst{};
@@ -327,6 +330,50 @@ TEST(gcn_spirv_ps_vmad_rejects_unhandled_modifiers) {
         inst.dstCount = 1;
         std::vector<uint32_t> m;
         CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
+    }
+}
+
+TEST(gcn_spirv_ps_vmad_neg_clamp_abs2_supported) {
+    // G12-153: the source modifiers the #11 menu stream carries are
+    // now applied (NEG = OpFNegate, ABS = GLSL FAbs, CLAMP = GLSL
+    // FClamp) instead of rejecting the whole instruction.
+    struct Case { uint64_t hex; const char* what; };
+    static const Case cases[] = {
+        {1ull << 10, "abs2"},
+        {1ull << 61, "neg0"},
+        {1ull << 63, "neg2"},
+        {1ull << 11, "clamp"},
+    };
+    for (const Case& tc : cases) {
+        GcnInst inst{};
+        inst.encoding = fl::shaders::InstEncoding::VOP3;
+        inst.opcode = 321;
+        inst.hex = tc.hex;
+        inst.src[0] = {fl::shaders::OperandField::VectorGpr, 0};
+        inst.src[1] = {fl::shaders::OperandField::VectorGpr, 1};
+        inst.src[2] = {fl::shaders::OperandField::VectorGpr, 2};
+        inst.srcCount = 3;
+        inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 3};
+        inst.dstCount = 1;
+        std::vector<uint32_t> m;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
+        if (std::string_view(tc.what) == "clamp") {
+            // The GLSL FClamp extinst (instruction word 43).
+            bool hasClamp = false;
+            for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+                if ((m[i] & 0xffffu) == 12 && m[i + 4] == 43) hasClamp = true;
+            }
+            CHECK(hasClamp);
+        } else if (std::string_view(tc.what).rfind("neg", 0) == 0) {
+            CHECK(HasOpWord(m, 127));  // OpFNegate
+        } else {
+            // The GLSL FAbs extinst (instruction word 4).
+            bool hasAbs = false;
+            for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+                if ((m[i] & 0xffffu) == 12 && m[i + 4] == 4) hasAbs = true;
+            }
+            CHECK(hasAbs);
+        }
     }
 }
 
@@ -437,7 +484,9 @@ TEST(gcn_spirv_v_sub_f32_preserves_source_order) {
     CHECK(subtract);
     inst.encoding = fl::shaders::InstEncoding::VOP3;
     inst.opcode = 260;
-    inst.hex = 1ull << 8;
+    // G12-153: the source modifiers (ABS/NEG/CLAMP) are applied now;
+    // the OMOD half stays rejected.
+    inst.hex = 1ull << 59;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
     CHECK(!fl::shaders::TranslateVsToSpirv(
         &inst, 1, fl::shaders::VsSpirvIntr{}, &module));
@@ -1559,4 +1608,99 @@ TEST(gcn_spirv_layout_decorations_precede_types) {
     CHECK(TranslatePsToSpirv(psIsa, psN, GcnSpirvIntr{}, &psMod));
     CHECK(LayoutDecoPrecedesTypes(psMod, &err));
     if (!err.empty()) std::printf("  (ps: %s)\n", err.c_str());
+}
+
+TEST(gcn_spirv_ps_flow_loop_translates_structured) {
+    // G12-153: the #11 menu-shader loop shape - the head block, an
+    // in-loop execnz exit to the loop's exit target, the body, and
+    // the s_branch back-edge. The plan is in CODE-DWORD offsets (the
+    // SOPP simm16 counts dwords), and the module must carry the
+    // structured loop ops (OpLoopMerge / OpBranchConditional).
+    GcnInst insts[8];
+    for (GcnInst& i : insts) i.lengthDwords = 1;
+    // d0: the preamble (the head may not be dword 0: a back-edge
+    // targets a block, and the entry dword carries no label).
+    insts[0].encoding = fl::shaders::InstEncoding::VOP2;
+    insts[0].opcode = 8;
+    insts[0].src[0] = {fl::shaders::OperandField::VectorGpr, 0};
+    insts[0].src[1] = {fl::shaders::OperandField::VectorGpr, 0};
+    insts[0].srcCount = 2;
+    insts[0].dst[0] = {fl::shaders::OperandField::VectorGpr, 1};
+    insts[0].dstCount = 1;
+    // d1: the loop head - v_mul_f32 v2, v1, v1.
+    insts[1].encoding = fl::shaders::InstEncoding::VOP2;
+    insts[1].opcode = 8;
+    insts[1].src[0] = {fl::shaders::OperandField::VectorGpr, 1};
+    insts[1].src[1] = {fl::shaders::OperandField::VectorGpr, 1};
+    insts[1].srcCount = 2;
+    insts[1].dst[0] = {fl::shaders::OperandField::VectorGpr, 2};
+    insts[1].dstCount = 1;
+    // d2: s_cbranch_execnz -> d5 (the loop exit; simm16 = 5-2-1 = 2).
+    insts[2].encoding = fl::shaders::InstEncoding::SOPP;
+    insts[2].opcode = 8;
+    insts[2].hex = 2u;
+    // d3: the body - v_mul_f32 v3, v2, v2.
+    insts[3].encoding = fl::shaders::InstEncoding::VOP2;
+    insts[3].opcode = 8;
+    insts[3].src[0] = {fl::shaders::OperandField::VectorGpr, 2};
+    insts[3].src[1] = {fl::shaders::OperandField::VectorGpr, 2};
+    insts[3].srcCount = 2;
+    insts[3].dst[0] = {fl::shaders::OperandField::VectorGpr, 3};
+    insts[3].dstCount = 1;
+    // d4: s_branch -> d1 (the back edge; simm16 = 1-4-1 = -4).
+    insts[4].encoding = fl::shaders::InstEncoding::SOPP;
+    insts[4].opcode = 2;
+    insts[4].hex = 0xFFFCu;
+    // d5: s_endpgm.
+    insts[5].encoding = fl::shaders::InstEncoding::SOPP;
+    insts[5].opcode = 1;
+    std::vector<uint32_t> m;
+    CHECK(TranslatePsToSpirv(insts, 6, GcnSpirvIntr{}, &m));
+    CHECK(HasOpWord(m, 246));  // OpLoopMerge
+    CHECK(HasOpWord(m, 250));  // OpBranchConditional
+    CHECK(HasOpWord(m, 248));  // OpLabel (the header + the exit block)
+}
+
+TEST(gcn_spirv_ps_flow_selection_gets_private_merge) {
+    // G12-153: a forward conditional (s_cbranch_vccnz) emits
+    // OpSelectionMerge + OpBranchConditional; a block may be the
+    // merge block of only one header, so shared targets rejoin
+    // through private trampoline blocks.
+    GcnInst insts[8];
+    for (GcnInst& i : insts) i.lengthDwords = 1;
+    insts[0].encoding = fl::shaders::InstEncoding::VOP2;
+    insts[0].opcode = 8;
+    insts[0].src[0] = {fl::shaders::OperandField::VectorGpr, 0};
+    insts[0].src[1] = {fl::shaders::OperandField::VectorGpr, 0};
+    insts[0].srcCount = 2;
+    insts[0].dst[0] = {fl::shaders::OperandField::VectorGpr, 1};
+    insts[0].dstCount = 1;
+    // d1: s_cbranch_vccnz -> d3 (simm16 = 3-1-1 = 1).
+    insts[1].encoding = fl::shaders::InstEncoding::SOPP;
+    insts[1].opcode = 6;
+    insts[1].hex = 1u;
+    // d2: the else-arm fallthrough.
+    insts[2] = insts[0];
+    insts[2].dst[0] = {fl::shaders::OperandField::VectorGpr, 2};
+    // d3: s_endpgm.
+    insts[3].encoding = fl::shaders::InstEncoding::SOPP;
+    insts[3].opcode = 1;
+    std::vector<uint32_t> m;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &m));
+    CHECK(HasOpWord(m, 247));  // OpSelectionMerge
+    CHECK(HasOpWord(m, 250));  // OpBranchConditional
+    CHECK_EQ(CountOpWord(m, 246), 0u);  // no loop: no OpLoopMerge
+}
+
+TEST(gcn_spirv_ps_flow_rejects_unsupported_sopp) {
+    // G12-153: the flow plan fails closed on the scc branches (3/4),
+    // the hazard family (9), and the setprio group (23-26).
+    for (uint32_t op : {3u, 4u, 9u, 23u, 24u, 25u, 26u}) {
+        GcnInst inst{};
+        inst.encoding = fl::shaders::InstEncoding::SOPP;
+        inst.opcode = op;
+        inst.lengthDwords = 1;
+        std::vector<uint32_t> m;
+        CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
+    }
 }

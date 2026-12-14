@@ -71,6 +71,7 @@ add_library(fl_host STATIC
   src/shaders/spirv_writer.cpp
   src/shaders/gcn_spirv_ctx.cpp
   src/shaders/gcn_spirv_values.cpp
+  src/shaders/gcn_spirv_flow.cpp
   src/shaders/shader_cache.cpp
   src/shaders/gcn_spirv_ps.cpp
   src/shaders/gcn_spirv_vs.cpp
