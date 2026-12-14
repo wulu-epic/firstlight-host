@@ -173,7 +173,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // failed verdict keeps the chain dormant (the flip stays the
   // counter executor's).
   if (!PipelineCanaryOk()) return fail("pipeline canary");
-  if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain)) {
+  if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain,
+                     job_.plan.vsRsrc1, job_.plan.psRsrc1)) {
     return fail("build pipeline");
   }
   if (!EnsureVbuf(job_.plan, false)) return fail("vertex buffer");

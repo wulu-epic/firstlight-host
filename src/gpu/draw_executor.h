@@ -55,6 +55,8 @@ struct DrawPlan {
     uint32_t userDataPs[16] = {};  // SH rel 0x0C..0x1B at draw time
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
+    uint32_t vsRsrc1 = 0;  // SH rel 0x4A (SPI_SHADER_PGM_RSRC1_VS)
+    uint32_t psRsrc1 = 0;  // SH rel 0x0A (SPI_SHADER_PGM_RSRC1_PS)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
     ColorBufferLayout color0;        // CTX rel 0x319..0x31d
     uint32_t primitiveType = 0;     // UCONFIG rel 0x242

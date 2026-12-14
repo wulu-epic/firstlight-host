@@ -111,7 +111,8 @@ class VulkanDrawRenderer {
   bool EnsureObjects(int width, int height, VkFormat format);
   bool EnsureRenderPass(VkFormat format);
   enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead };
-  bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind);
+  bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind,
+                     uint32_t vsRsrc1 = 0, uint32_t psRsrc1 = 0);
   bool UpdateScalarBuffer(const DrawPlan& plan);
   // view=nullptr binds frameView_ (the movie/chain upload image); a
   // chain target's view passes here for GPU-side pass-to-pass input.

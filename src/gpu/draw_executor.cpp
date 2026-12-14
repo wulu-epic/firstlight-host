@@ -84,8 +84,12 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                     state_.userDataVs[rel - kVsUserBase] = v;
                 } else if (rel == kPsProgramBase || rel == kPsProgramBase + 1) {
                     WriteProgramAddress(state_.psProgramAddress, rel - kPsProgramBase, v);
+                } else if (rel == kPsProgramBase + 2) {
+                    state_.psRsrc1 = v;
                 } else if (rel == kVsProgramBase || rel == kVsProgramBase + 1) {
                     WriteProgramAddress(state_.vsProgramAddress, rel - kVsProgramBase, v);
+                } else if (rel == kVsProgramBase + 2) {
+                    state_.vsRsrc1 = v;
                 }
             } else {
                 switch (rel) {

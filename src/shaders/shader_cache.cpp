@@ -115,12 +115,14 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
     // not serve a stale module (E116).
     uint64_t ifaceHash = Mix(kFnvOffset, isPs ? 1 : 0);
     if (!isPs && vsIface != nullptr) {
-        ifaceHash = Mix(Mix(Mix(ifaceHash, vsIface->texBufSet),
-                            vsIface->texBufBinding),
-                        vsIface->param0Location);
+        ifaceHash = Mix(Mix(Mix(Mix(ifaceHash, vsIface->texBufSet),
+                                 vsIface->texBufBinding),
+                             vsIface->param0Location),
+                        vsIface->vgprCount);
     } else if (isPs && psIface != nullptr) {
-        ifaceHash = Mix(Mix(ifaceHash, psIface->samplerSet),
-                        psIface->samplerBinding);
+        ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->samplerSet),
+                             psIface->samplerBinding),
+                        psIface->vgprCount);
         ifaceHash = Mix(ifaceHash, psIface->outputLocation);
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->images.size()));
         for (const auto& image : psIface->images) {

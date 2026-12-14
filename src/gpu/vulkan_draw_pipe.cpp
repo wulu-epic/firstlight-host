@@ -22,7 +22,8 @@ namespace {
 }  // namespace
 
 bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
-                                       InputKind kind) {
+                                       InputKind kind, uint32_t vsRsrc1,
+                                       uint32_t psRsrc1) {
   const auto topology =
       ResolveDrawTopology(job_.plan.primitiveType, kind == InputKind::Movie);
   if (!topology) return false;
@@ -50,6 +51,12 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   fl::shaders::VsSpirvIntr vsIface{};
   vsIface.texBufBinding = 2;
   vsIface.param0Location = 0;
+  // G12-200: the caller's rsrc1 pins the VGPR allocation (G12-189's
+  // fail-closed law) - a stream reaching past its allocation is a
+  // hard translation error instead of silent corruption.
+  if (vsRsrc1 != 0) {
+    vsIface.vgprCount = ((vsRsrc1 & 0x3Fu) + 1u) * 4u;
+  }
   std::vector<uint32_t> vsWords, psWords;
   const bool vsOk =
       fl::hle::TranslateProgram(vsAddr, false, &vsWords, &vsIface);
@@ -115,6 +122,9 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.samplers = kChainSamplers;
       psIface.scalarBuffers = kChainScalars;
     }
+  }
+  if (psRsrc1 != 0) {
+    psIface.vgprCount = ((psRsrc1 & 0x3Fu) + 1u) * 4u;
   }
   const bool psOk = fl::hle::TranslateProgram(
       psAddr, true, &psWords, nullptr,

@@ -359,3 +359,20 @@ TEST(title_chain_pass_predicate_rejects_non_display_passes) {
     small.kind = DrawKind::Indexed;
     CHECK(!IsTitleChainPass(small));
 }
+
+// G12-200: the program's rsrc1 lands beside its address in the SH
+// burst (rel 0x0A = SPI_SHADER_PGM_RSRC1_PS, rel 0x4A = _VS). The
+// VGPR allocation the translator's fail-closed pin needs lives there
+// (G12-189: VGPRS = bits[5:0], (v+1)*4 lanes).
+TEST(draw_executor_captures_shader_rsrc1_registers) {
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    std::vector<uint32_t> cb;
+    SetSh(cb, 0x08, {0x00000000u, 0x00000016u, 0x002c0088u});
+    SetSh(cb, 0x48, {0x00000000u, 0x00000012u, 0x002c0090u});
+    DrawIndexAuto(cb, 3);
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 1u);
+    CHECK_EQ(exec.plans()[0].psRsrc1, 0x002c0088u);
+    CHECK_EQ(exec.plans()[0].vsRsrc1, 0x002c0090u);
+}

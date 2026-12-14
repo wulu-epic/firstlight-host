@@ -105,7 +105,8 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
   const VkFormat format = pixelBytes == 8 ? VK_FORMAT_R16G16B16A16_SFLOAT
                                           : VK_FORMAT_B8G8R8A8_UNORM;
   if (!EnsureObjects(width, height, format)) return false;
-  if (!BuildPipeline(vsAddr, psAddr, kind)) return false;
+  if (!BuildPipeline(vsAddr, psAddr, kind, plan.vsRsrc1, plan.psRsrc1))
+    return false;
   if (scalarPass && !UpdateScalarBuffer(plan)) return false;
   // The frame: I420 -> BGRA on the CPU, then the staging upload.
   if (kind == InputKind::Movie) {
