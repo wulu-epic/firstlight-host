@@ -30,14 +30,11 @@ under hazardous conditions (a fake thread pointer) go through
 `RunOpTpCheck` is the shared TP-preservation doctrine (guilty only on a
 triple clobber with restoration between AND a clean no-op control
 window - the residual Windows APC-noise flake and its candidate fixes
-are documented in the header). Current suite: **625 tests (clang-cl)** - the count covers the uncommitted
-G12 arc now in the tree (604 was the last committed snapshot; the
-investigation-12 sessions left their rows uncommitted for lead review,
-G12-185's VGPR-file fix adds 3, and the verified v_cvt_pkrtz_f16_f32 RTZ
-lowering (G12-86..88) adds 5 in tests/gcn_spirv_cvt_test.cpp: edge
-vectors, module shape, the VOP3/VS shared paths, and an optional
-spirv-val check that skips when the tool is absent). Latest clang-cl
-build plus CTest verification: 5/5 passed on 2026-12-14.
+are documented in the header). Current suite: **627 tests (clang-cl), all committed** (G12-185's VGPR-file
+fix adds 3, the verified v_cvt_pkrtz_f16_f32 RTZ lowering adds 5 in
+tests/gcn_spirv_cvt_test.cpp, and G12-201's WRITE_DATA execution adds the
+upload-path test). Latest clang-cl build plus CTest verification: 5/5
+passed on 2026-12-14.
 The Vulkan loader tests (G2) exercise the three-tier resolution
 contract against the live runtime and the honest missing-runtime
 fallback, and skip cleanly on hosts without the runtime.
@@ -223,9 +220,23 @@ composite, produce, atlas) with the measured descriptor words, and the
 fail-closed behavior on unparseable descriptors. The tests also pin
 atlas number format/tile mode, the captured sampler state and retention
 of the original guest MRT page across scratch-plan substitution. Recognition
-does not establish live output: #11 has a guarded HDR producer route and
-was submitted in G12-178, but that run read back zero with stale
-EXEC/VGPR behavior; #12 has a guarded HDR atlas route from G12-180 with
-no live execution result. Plans #13/#14/#22 remain unverified, and #14/#22
-are still unknown routes (#9 routes as `kProduce` and runs end to end,
-G12-140). `chain_route` has no Vulkan dependency and runs on both toolchains.
+does not establish live output: #11 routes and executes live (G12-190..198 -
+its loop structure was the live device-loss trigger; the body-once peel
+keeps the pass alive), the chain display route is measured working end to
+end (G12-202), and the movie quad joins the chain (G12-206). Plans #13/#14/#22
+remain unverified, and #14/#22 are still unknown routes (#9 routes as
+`kProduce` and runs end to end, G12-140). `chain_route` has no Vulkan
+dependency and runs on both toolchains.
+
+### The canary execution A/Bs (G12-190..194)
+
+The canary child (`--g5canary`) executes the real #11 modules against the
+live binding shape: the env gates are diagnostic A/Bs, never shipped
+behavior - `FL_G12_CANARY_EXEC=1` runs the execution cycle, `FL_G12_CANARY_CONTENT=1`
+the real captured user data, `FL_G12_CANARY_AGE=1` the 32-pipeline churn +
+400 draws, `FL_G12_CANARY_MIX=1` the shared-set rewrite between draws,
+`FL_G12_CANARY_THREAD=1` the worker-thread shape, and `FL_G5_VALIDATE=1`
+the validation layer (the child is 100% VUID-clean with all of them).
+The live translator gates: `FL_G11_NO_SAMPLE=1` stubs image sampling,
+`FL_G11_PEEL=1` strips the #11 loop (the device-loss workaround; its
+output is known-wrong zeros).

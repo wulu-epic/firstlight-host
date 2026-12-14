@@ -3,21 +3,22 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
-**Current status (2026-12-14):** Phase 3 remains in progress. The G5 engine-driven
-video path and recognized G7 chain routes are implemented, and G7's 600-second
-zero-crash gate passed. Interactive-menu acceptance is still open. The #9
-producer pass now ROUTES (`kProduce`) and the producer chain #9->#10 runs
-deterministically end to end with correctly-formatted zero-content output
-(G12-140; content is zero-input-driven because the 3D scene's HDR target has
-no writer in the chain population). The post-video park is FIXED (G12-152:
-the queue-depth completion contract - SatisfyFenceWaitContract advances the
-table; 6/6 90s runs alive past the park point). The translator now handles
-structured control flow (G12-153): the full #11 menu-shader stream
-translates to a spirv-val-clean module. Remaining translator gaps: #14's
-synthetic `{12 -> 2}` scalar binding, #22 packed-half edges; #11 still needs
-its runtime resource interface + routing to execute; the atlas reader fails
-descriptor format 12/7, tile 14. See `STATE.md` and PROGRESS.md's G12-152
-(closed park) and G12-153 (flow translator) rows.
+**Current status (2026-12-14, G12-207):** Phase 3 remains in progress. The
+interactive menu's RENDER LOOP runs: the #11 shader's loop structure was the
+live device-loss trigger (G12-196 sampling exonerated; G12-198 the body-once
+peel executes the draw without loss) and the menu process sustains its draw
+loop, flips rc=0 continuously and presents (screenshot proof, G12-199). The
+fill -> composite -> flip display route is measured working end to end (G12-202:
+the composite draws into the presented buffer; the chain readback lands in the
+flip buffer), and the movie quad joins the chain as a routed pass (G12-206:
+ChainUploadTarget). The pixels are black because the boot/title videos stall:
+the game's movie player stops submitting access units after ~9 AUs while its
+pump keeps prefetching (G12-207 - the sole named blocker; the movie route is
+built and waiting on it). The canary child now mirrors the live validation
+shape 100% VUID-clean and the rsrc1 VGPR pin is plumbed end to end (G12-194,
+G12-200). Remaining gaps: the AU-ring pacing gate (next door), #14's synthetic
+`{12 -> 2}` scalar binding, #22 packed-half edges. See `STATE.md` and
+PROGRESS.md's G12-190..207 rows.
 
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 

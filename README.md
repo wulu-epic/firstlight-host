@@ -12,7 +12,7 @@ eboot.bin -> native x86-64 code -> Orbis HLE + GNM/GCN -> Vulkan
 
 ## Where things stand
 
-This is active development, not a playable release. Phase 3 is underway: the engine-driven video path renders through Vulkan, and several title-chain passes are recognized. The interactive menu is still missing. See [STATE.md](STATE.md) for the current investigation, [docs/roadmap.md](docs/roadmap.md) for the phase map, and [PROGRESS.md](PROGRESS.md) for the detailed history and evidence ledger.
+This is active development, not a playable release. Phase 3 is underway: the menu's render loop runs and presents frames continuously (G12-198: the #11 shader's loop structure was the live device-loss trigger; a body-once peel workaround keeps the pass alive), and the fill -> composite -> flip display pipeline is measured working end to end. The pixels are still black because the boot/title videos stall: the game's movie player stops submitting access units after ~9 AUs (G12-207 - the one named blocker). See [STATE.md](STATE.md) for the current investigation, [docs/roadmap.md](docs/roadmap.md) for the phase map, and [PROGRESS.md](PROGRESS.md) for the detailed history and evidence ledger.
 
 | Area | Status |
 |---|---|
@@ -21,10 +21,10 @@ This is active development, not a playable release. Phase 3 is underway: the eng
 | Orbis system libraries (HLE) | ✅ Phase 2 done (STEADY FRAME LOOP ~34 fps + SPLASH VIDEO via fl::media; 510-NID worklist) |
 | Fios2 async completion | ✅ Done (ADR-014 rev; worker-thread delivery) |
 | Present seam + flip wiring | ✅ Done (ADR-017: `PresentFrame` GDI window + `sceGnmSubmitAndFlipCommandBuffers`) |
-| GNM -> Vulkan renderer | Phase 3 in progress. G7's 600s zero-crash gate and recognized chain routes are implemented, but interactive-menu acceptance is still open. The #9 producer pass routes as `kProduce` and the producer chain #9->#10 runs deterministically end to end with zero-content output (G12-140). The post-video park is FIXED (G12-152: the queue-depth completion contract, 6/6 90s runs alive). The translator now handles structured control flow (G12-153): the full #11 menu-shader stream translates to a spirv-val-clean module; #14 (scalar binding) and #22 (packed-half edges) remain, and #11 needs its runtime resource interface + routing before it executes. The atlas reader rejects format 12/7, tile 14. See STATE.md and PROGRESS.md, G12-140..153. |
+| GNM -> Vulkan renderer | Phase 3 in progress. G7's 600s zero-crash gate and the recognized chain routes are implemented; the interactive menu's RENDER LOOP runs (G12-198 - the #11 loop was the live device-loss trigger; the peel keeps it alive). The fill -> composite -> flip display route is measured working end to end (G12-202); the producer chain #9->#10 still runs with zero-content output (G12-140). #14 (scalar binding) and #22 (packed-half edges) remain. See STATE.md and PROGRESS.md, G12-140..207. |
 | Video / splash | The engine decodes H.264 and presents it through Vulkan. Verified with the host bridge disabled. |
 | GCN -> SPIR-V shaders | ✅ G4 DONE: operand-level GCN decoder + PS/VS translators + grammar-validated emission + driver-accepted modules + a (shader hash, layout) cache (see G4 evidence in PROGRESS.md) |
-| Engine's own draws -> Vulkan | G5 verified: translated movie shaders render the engine-driven video through Vulkan. Recognized title-chain pass routes exist (six classes incl. `kProduce`); #9 executes end to end (G12-140) and the menu is not visible yet. First in-process pipeline compilation remains gated by the canary child (ADR-023). |
+| Engine's own draws -> Vulkan | G5 verified: translated movie shaders render the engine-driven video through Vulkan. The title-chain routes execute live: the composite draws into the presented buffer and the flip carries it (G12-202). The movie quad joins the chain as a routed pass (G12-206). First in-process pipeline compilation AND first execution are gated by the canary child (ADR-023, extended G12-190); the #11 loop needed a peel workaround to execute live (G12-197/198). |
 | Audio / input / engine / polish | 📋 Planned |
 
 ## Build and test

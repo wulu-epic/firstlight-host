@@ -498,6 +498,19 @@ game session. The gate is a standing containment law - it stays even
 after investigation 8 resolves, because the failure shape (the buried
 driver fault) made the whole session un-debuggable before it existed.
 
+**Amendment (2026-12-14, G12-190..198):** the gate extends to
+EXECUTION. The first pass's draw executes live only after the canary
+child has EXECUTED the same modules against the live binding shape
+(`FL_G12_CANARY_EXEC`). The child is now 100% VUID-clean under every
+A/B (content, age churn, mix, worker thread, validation layer), which
+reframed the remaining live-only device loss: G12-196/198 bisected it
+to the #11 shader's loop structure (a driver JIT pathology class, not
+an API misuse) - the body-once peel keeps the pass alive while the
+loop's correct lowering stays open. The canary containment cannot
+catch this class (the child never loses the device); the fix must
+come from the shader lowering side, and the gate's value here is the
+seconds-fast iteration surface it provides.
+
 ## ADR-024: kernel-boundary stubs validate handles and return errors (2026-12-08, G6-24..G6-29)
 
 **Status:** Accepted, standing (kernel-contract law).
@@ -576,3 +589,31 @@ throttle, latched on the first present (early-boot race). Live evidence:
 (g12_pumpprobe_run1); 2/4 runs non-parked vs ~1/10 baseline. The law's
 letter and spirit hold: guest code still runs only on threads carrying a
 guest TCB, never under a lock, never from a wait path.
+
+## ADR-026: the #11 menu-shader loop executes body-once peeled behind FL_G11_PEEL=1 (2026-12-14, G12-196..198)
+
+**Status:** Accepted, standing (diagnostic workaround; the correct
+lowering is the open follow-up).
+
+**Context:** the #11 menu-producer pass device-lost the live process at
+queue-execution time with the real modules (G12-190, 2/2 deterministic).
+The bisect ladder exonerated, in order: shader content (G12-192), driver
+age (G12-193), injected hooks (G12-195), and image sampling (G12-196 -
+the no-sample stub still lost). The loop structure was the trigger: the
+body-once peel (the flow emitter emits the loop's body once with no
+loop structure, after the opcode-2 back-edge falls through instead of
+branching to the unset continue target) executed the draw without loss
+every pass (G12-198: the menu draw loop sustained, flips rc=0). The
+canary child never reproduces the loss under any condition - a driver
+JIT pathology that lives only in the live process shape.
+
+**Decision:** the peel is env-gated (`FL_G11_PEEL=1`) and diagnostic,
+never the default. The known-wrong output (the #11 target reads all
+zeros - the menu backdrop is black) is recorded as the accepted cost
+while the blocker stands. The correct lowering (a bounded unroll with
+real breaks, or a per-iteration study of the loop's runtime shape) is
+the follow-up that replaces this ADR.
+
+**Consequences:** the menu process survives and presents; the #11
+target's content is wrong until the sound lowering lands. The gate
+adds one env var to every live run that must reach the menu phase.
