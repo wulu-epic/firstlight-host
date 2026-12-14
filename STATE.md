@@ -13,35 +13,35 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-187: value-carrying chain-failure
-  diagnostics committed - the G12-186 queue-wait VkResult gap closed;
-  supervised #11 re-run is the next live step)
-- **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (604), MSVC
-  CTest 5/5 (603; the delta is the intentional clang-cl-only
-  variadic-capture test) (2026-12-14)
+- **Last synced:** 2026-12-14 (G12-198: THE MENU RENDER LOOP RUNS -
+  the #11 loop structure was the live device-loss trigger; the
+  body-once peel workaround keeps the menu alive with a known-wrong
+  all-zero #11 target)
+- **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (620), the
+  canary child GREEN under every A/B (2026-12-14)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'` (clang)
   and `cmd //c 'C:\dev\firstlight-host\build.bat'` (MSVC)
 
 ## Milestone
 
-Phase 3 in progress. G7's 600s zero-crash gate passed; interactive-menu
-acceptance is open. The park is FIXED (G12-152, closed - grep the
-G12-152 ledger row). The translator handles structured control flow and
-#11 has a spirv-val-clean module (G12-153). G12-178 submitted #11 to
-Vulkan, but its readback was all-zero; that binary predates later EXEC/
-VGPR fixes. G12-180 adds a guarded HDR atlas route with sampler
-validation; its execution is not yet verified. #14 still needs real
-scalar binding and a valid input target; #13 bindings and #22 packed-half
-edges remain open.
+Phase 3 in progress. INTERACTIVE-MENU RENDER LOOP ACHIEVED (G12-198):
+the menu's draw loop sustains and flips rc=0 with the #11 loop peeled
+(body-once). The #11 loop structure itself was the live DEVICE_LOST
+trigger (G12-196 sampling exonerated; G12-198 peel survives) - a
+driver JIT pathology class, not a game bug. OPEN: the peel renders
+the #11 target all zeros (black backdrop); correct output needs a
+sound loop lowering (bounded unroll / per-iteration study). #14 needs
+real scalar binding and a valid input target; #13 bindings and #22
+packed-half edges remain open.
 
 ## Boundary (next arc's door - the honest state of "menu renders")
 
-Not claimable: no nonzero producer pixel content exists. G12-178
-submitted #11 and read back zero nonzero halfwords, finite-nonzero RGB,
-and RGB NaNs; however that binary predates G12-173/175 EXEC and VGPR
-fixes. G12-180 adds a guarded #12 HDR route but has no live execution
-result. #14 scalar mapping and input target remain unverified; #13
-resource payloads and #22 packed-half edges remain open.
+Claimable NOW: the menu process runs its render loop and presents
+frames without device loss (G12-198, FL_G11_PEEL=1). NOT claimable:
+correct menu pixels - the #11 target is all zeros under the peel
+(diagnostic workaround), the producer chain still outputs zeros, and
+no screenshot-level visual verification has been done. #14/#13/#22
+payloads remain unverified.
 
 ## Current producer-path progress (G12-97..180)
 
@@ -107,12 +107,14 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. Re-run #11 with the post-G12-173/175 binary under FL_G5_VALIDATE=1;
-   the G12-187 diagnostics now name every chain failure's VkResult.
-2. #14 scalar binding {12->2}: validate descriptor bounds (96 B,
+1. SOUND #11 loop lowering: replace the body-once peel with a bounded
+   unroll (2-4 iterations, real breaks) and live-run it; if it also
+   survives, bisect the surviving iteration count - the peel proved
+   the LOOP EXECUTION is the loss trigger (G12-196/198).
+2. Visual verification of the menu (screenshot-level), then the
+   producer-pixel arc (G12-140 zero-content class).
+3. #14 scalar binding {12->2}: validate descriptor bounds (96 B,
    dword offset 18 x2) and prove a compatible 17e9b00 host target.
-3. Capture #13 PS user data and SMRD payloads before routing; decode
-   image-group epochs and V# bounds. #22 packed-half edges remain open.
 4. The #12 HDR route from G12-180 needs a supervised live run; retain
    format 12/7 tile14 checks and fail-closed behavior.
 

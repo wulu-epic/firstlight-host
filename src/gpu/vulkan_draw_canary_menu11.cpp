@@ -2,7 +2,7 @@
 // producer pair. ADR-023's containment gated pipeline CREATION; the
 // G12-187/188 device loss fires at queue-execution time with the real
 // #11 modules + the live binding shape. This child mirrors the live
-// chain path as exactly as possible with DUMMY resources: the
+// chain path as exactly as possible with dummy-or-real resources: the
 // 12-binding descriptor layout (vulkan_draw_init.cpp), sampled images
 // with the BGR/A-swizzled views, the clamp-to-edge point/linear
 // sampler pair, five uniform texel buffers, the 64-byte push-constant
@@ -10,9 +10,18 @@
 // shape). A device loss here = the shader/descriptor shape is the
 // killer and iterates in seconds; a green child with a live loss =
 // a live-only process shape (investigation 8's class).
+//
+// FL_G12_CANARY_CONTENT=1 upgrades the dummies to the REAL #11 user
+// data (the captured push words, the 256-byte descriptor block as
+// binding 3's bytes, nonzero scalar records, and NaN-filled
+// prior/history targets - #10's all-NaN output class). The descriptor
+// dwords are configuration-class values (addresses and formats), not
+// game assets.
 #include "gpu/vulkan_draw.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "../base/log.h"
@@ -25,12 +34,12 @@ constexpr uint32_t kTargetH = 270;
 constexpr VkDeviceSize kScalarBytes = 65536;
 constexpr VkDeviceSize kVsTexelBytes = 4096;
 
-uint32_t FindDeviceLocalType(const VulkanRt& rt, VkPhysicalDevice pd) {
+uint32_t FindMemoryType(const VulkanRt& rt, VkPhysicalDevice pd,
+                        VkMemoryPropertyFlags required) {
     VkPhysicalDeviceMemoryProperties mp{};
     rt.vkGetPhysicalDeviceMemoryProperties(pd, &mp);
     for (uint32_t m = 0; m < mp.memoryTypeCount; ++m) {
-        if ((mp.memoryTypes[m].propertyFlags &
-             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+        if ((mp.memoryTypes[m].propertyFlags & required) == required) {
             return m;
         }
     }
@@ -59,7 +68,8 @@ VkImage AllocImageLocal(const VulkanRt& rt, VkDevice device,
     rt.vkGetImageMemoryRequirements(device, img, &mrq);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = mrq.size;
-    mai.memoryTypeIndex = FindDeviceLocalType(rt, pd);
+    mai.memoryTypeIndex =
+        FindMemoryType(rt, pd, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (rt.vkAllocateMemory(device, &mai, nullptr, outMem) != VK_SUCCESS) {
         FL_LOG("[g12-canary] image memory failed");
         rt.vkDestroyImage(device, img, nullptr);
@@ -87,9 +97,11 @@ VkImageView MakeView(const VulkanRt& rt, VkDevice device, VkImage img,
     return view;
 }
 
-VkBuffer AllocBufferLocal(const VulkanRt& rt, VkDevice device,
-                          VkPhysicalDevice pd, VkDeviceSize bytes,
-                          uint32_t usage, VkDeviceMemory* outMem) {
+// HOST_VISIBLE: the child fills the texel buffers from the host.
+VkBuffer AllocBufferHost(const VulkanRt& rt, VkDevice device,
+                         VkPhysicalDevice pd, VkDeviceSize bytes,
+                         uint32_t usage, VkDeviceMemory* outMem,
+                         void** outMap) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = bytes;
     bi.usage = usage;
@@ -102,21 +114,28 @@ VkBuffer AllocBufferLocal(const VulkanRt& rt, VkDevice device,
     rt.vkGetBufferMemoryRequirements(device, buf, &mrq);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = mrq.size;
-    mai.memoryTypeIndex = FindDeviceLocalType(rt, pd);
+    mai.memoryTypeIndex =
+        FindMemoryType(rt, pd, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (rt.vkAllocateMemory(device, &mai, nullptr, outMem) != VK_SUCCESS) {
         FL_LOG("[g12-canary] buffer memory failed");
         rt.vkDestroyBuffer(device, buf, nullptr);
         return VK_NULL_HANDLE;
     }
     rt.vkBindBufferMemory(device, buf, *outMem, 0);
+    if (rt.vkMapMemory(device, *outMem, 0, bytes, 0, outMap) != VK_SUCCESS) {
+        FL_LOG("[g12-canary] buffer map failed");
+        *outMap = nullptr;
+    }
     return buf;
 }
 
 VkBufferView MakeTexelView(const VulkanRt& rt, VkDevice device,
-                           VkBuffer buf, VkDeviceSize bytes) {
+                           VkBuffer buf, VkDeviceSize bytes,
+                           VkFormat format) {
     VkBufferViewCreateInfo vi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
     vi.buffer = buf;
-    vi.format = VK_FORMAT_R32_UINT;
+    vi.format = format;
     vi.range = bytes;
     VkBufferView view = VK_NULL_HANDLE;
     if (rt.vkCreateBufferView(device, &vi, nullptr, &view) != VK_SUCCESS) {
@@ -151,6 +170,11 @@ VkSampler MakeSampler(const VulkanRt& rt, VkDevice device, bool linear) {
 bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
                         const std::vector<uint32_t>& vsWords,
                         const std::vector<uint32_t>& psWords) {
+    char contentFlag[8] = {0};
+    const bool realContent =
+        GetEnvironmentVariableA("FL_G12_CANARY_CONTENT", contentFlag,
+                                sizeof contentFlag) != 0 &&
+        contentFlag[0] == '1';
     // The live 12-binding layout (vulkan_draw_init.cpp): 0/6/7 the
     // PS sampled images, 1/9 the samplers, 2 the VS texel buffer,
     // 3/8/10/11 the scalar texel buffers, 4/5 declared-but-unused.
@@ -310,18 +334,22 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
     }
     if (!built) {
         FL_LOG("[g12-canary] build failed");
-        if (pipe != VK_NULL_HANDLE) rt.vkDestroyPipeline(device, pipe, nullptr);
+        if (pipe != VK_NULL_HANDLE) {
+            rt.vkDestroyPipeline(device, pipe, nullptr);
+        }
         for (auto m : mods) {
-            if (m != VK_NULL_HANDLE) rt.vkDestroyShaderModule(device, m, nullptr);
+            if (m != VK_NULL_HANDLE) {
+                rt.vkDestroyShaderModule(device, m, nullptr);
+            }
         }
         rt.vkDestroyRenderPass(device, pass, nullptr);
         rt.vkDestroyPipelineLayout(device, playout, nullptr);
         rt.vkDestroyDescriptorSetLayout(device, dsl, nullptr);
         return false;
     }
-    // The dummy resources: entry 1920x1080 RGBA16F-UNORM (the 12/0
-    // entry T# shape), prior + history 480x270 RGBA16F-SFLOAT (the
-    // 12/7 shapes), five texel buffers, two samplers.
+    // The resources: entry 1920x1080 RGBA16F-UNORM (the 12/0 entry
+    // T# shape), prior + history 480x270 RGBA16F-SFLOAT (the 12/7
+    // shapes), five texel buffers, two samplers.
     struct ImgRes {
         VkImage img = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -332,52 +360,59 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
     imgs[0].format = VK_FORMAT_R16G16B16A16_UNORM;
     imgs[1].format = VK_FORMAT_R16G16B16A16_SFLOAT;
     imgs[2].format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    const uint32_t dims[3][2] = {{1920, 1080}, {kTargetW, kTargetH},
+    const uint32_t dims[3][2] = {{1920, 1080},
+                                 {kTargetW, kTargetH},
                                  {kTargetW, kTargetH}};
     bool ok = true;
     for (int i = 0; i < 3 && ok; ++i) {
-        FL_LOG("[g12-canary] image %d alloc", i);
-        imgs[i].img = AllocImageLocal(rt, device, pd, dims[i][0], dims[i][1],
-                                      imgs[i].format,
+        imgs[i].img = AllocImageLocal(rt, device, pd, dims[i][0],
+                                      dims[i][1], imgs[i].format,
                                       VK_IMAGE_USAGE_SAMPLED_BIT |
                                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                       &imgs[i].mem);
         if (imgs[i].img != VK_NULL_HANDLE) {
-            imgs[i].view = MakeView(rt, device, imgs[i].img, imgs[i].format);
+            imgs[i].view =
+                MakeView(rt, device, imgs[i].img, imgs[i].format);
             ok = imgs[i].view != VK_NULL_HANDLE;
         } else {
             ok = false;
         }
     }
-    FL_LOG("[g12-canary] images ok=%d", ok ? 1 : 0);
+    // Texel buffers: [0]=binding 2 (VS), [1]=binding 3 (the
+    // descriptor block's bytes), [2..4]=bindings 8/10/11 (the
+    // scalar V# records' bytes). Host-visible so the child can fill
+    // them from the host.
     VkBuffer texBufs[5] = {};
     VkDeviceMemory texMems[5] = {};
     VkBufferView texViews[5] = {};
+    void* texMaps[5] = {};
     if (ok) {
-        FL_LOG("[g12-canary] texel buffers");
-        const VkDeviceSize sizes[5] = {kVsTexelBytes, kScalarBytes,
-                                       kScalarBytes, kScalarBytes,
-                                       kScalarBytes};
+        const VkDeviceSize sizes[5] = {kVsTexelBytes, 4096, kScalarBytes,
+                                       kScalarBytes, kScalarBytes};
         for (int i = 0; i < 5 && ok; ++i) {
-            texBufs[i] = AllocBufferLocal(rt, device, pd, sizes[i],
-                                          VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
-                                          &texMems[i]);
-            if (texBufs[i] != VK_NULL_HANDLE) {
-                texViews[i] =
-                    MakeTexelView(rt, device, texBufs[i], sizes[i]);
+            texBufs[i] = AllocBufferHost(rt, device, pd, sizes[i],
+                                         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                                         &texMems[i], &texMaps[i]);
+            if (texBufs[i] != VK_NULL_HANDLE && texMaps[i] != nullptr) {
+                // Binding 2 (the VS texbuf) is RGBA float in the
+                // live path (vulkan_draw_res.cpp vbufView_); the
+                // scalar buffers are R32_UINT.
+                texViews[i] = MakeTexelView(
+                    rt, device, texBufs[i], sizes[i],
+                    i == 0 ? VK_FORMAT_R32G32B32A32_SFLOAT
+                           : VK_FORMAT_R32_UINT);
                 ok = texViews[i] != VK_NULL_HANDLE;
             } else {
                 ok = false;
             }
         }
     }
-    FL_LOG("[g12-canary] texel ok=%d", ok ? 1 : 0);
     VkSampler samplers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     if (ok) {
-        FL_LOG("[g12-canary] samplers");
         samplers[0] = MakeSampler(rt, device, false);
         samplers[1] = MakeSampler(rt, device, true);
-        ok = samplers[0] != VK_NULL_HANDLE && samplers[1] != VK_NULL_HANDLE;
+        ok = samplers[0] != VK_NULL_HANDLE &&
+             samplers[1] != VK_NULL_HANDLE;
     }
     VkImage targetImg = VK_NULL_HANDLE;
     VkDeviceMemory targetMem = VK_NULL_HANDLE;
@@ -389,9 +424,7 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
-    FL_LOG("[g12-canary] samplers ok=%d", ok ? 1 : 0);
     if (ok) {
-        FL_LOG("[g12-canary] target image");
         targetImg = AllocImageLocal(rt, device, pd, kTargetW, kTargetH,
                                     VK_FORMAT_R16G16B16A16_SFLOAT,
                                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -399,15 +432,16 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
                                     &targetMem);
         ok = targetImg != VK_NULL_HANDLE;
         if (ok) {
-            // The attachment view carries NO swizzle (the live path's
-            // chain-target framebuffer views do not either).
-            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            // The attachment view carries NO swizzle (the live
+            // path's chain-target framebuffer views do not either).
+            VkImageViewCreateInfo vi{
+                VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vi.image = targetImg;
             vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
             vi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            ok = rt.vkCreateImageView(device, &vi, nullptr, &targetView) ==
-                 VK_SUCCESS;
+            ok = rt.vkCreateImageView(device, &vi, nullptr,
+                                      &targetView) == VK_SUCCESS;
         }
         if (ok) {
             VkFramebufferCreateInfo fbi{
@@ -422,9 +456,7 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
                  VK_SUCCESS;
         }
     }
-    FL_LOG("[g12-canary] target ok=%d", ok ? 1 : 0);
     if (ok) {
-        FL_LOG("[g12-canary] descriptor pool");
         VkDescriptorPoolSize sizes[3] = {};
         sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         sizes[0].descriptorCount = 4;
@@ -447,23 +479,24 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
         ok = ok && rt.vkAllocateDescriptorSets(device, &dai, &dset) ==
                        VK_SUCCESS;
     }
-    FL_LOG("[g12-canary] dset ok=%d", ok ? 1 : 0);
+    // Hoisted so the mix A/B (FL_G12_CANARY_MIX=1) can re-apply the
+    // writes between draws in one command buffer - the live chain
+    // rewrites the SHARED descriptor set between the per-pass draws.
+    VkDescriptorImageInfo imageInfo[3] = {};
+    VkDescriptorImageInfo samplerInfo[2] = {};
+    VkWriteDescriptorSet writes[10]{};
+    int wn = 0;
     if (ok) {
-        FL_LOG("[g12-canary] descriptor writes");
         // The live writes (EnsureMenu11Inputs): 0=entry, 6=prior,
         // 7=history, 1=point, 9=linear, 2/3/8/10/11 texel buffers.
-        VkDescriptorImageInfo imageInfo[3] = {};
         const uint32_t imageBindings[3] = {0, 6, 7};
         for (int i = 0; i < 3; ++i) {
             imageInfo[i].imageView = imgs[i].view;
             imageInfo[i].imageLayout =
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
-        VkDescriptorImageInfo samplerInfo[2] = {};
         samplerInfo[0].sampler = samplers[0];
         samplerInfo[1].sampler = samplers[1];
-        VkWriteDescriptorSet writes[10]{};
-        int wn = 0;
         for (int i = 0; i < 3; ++i) {
             auto& w = writes[wn++];
             w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -495,11 +528,34 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
         }
         rt.vkUpdateDescriptorSets(device, wn, writes, 0, nullptr);
     }
-    FL_LOG("[g12-canary] writes ok=%d", ok ? 1 : 0);
+    // The REAL #11 user data (config-class descriptor words from the
+    // G12-187 loss run's captures).
+    const uint32_t psud[16] = {
+        0x017a1f00u, 0x00c00000u, 0x710dc77fu, 0x94e00f2eu,
+        0x00efe000u, 0, 0, 0,
+        0x00000892u, 0x00fff000u, 0x05000000u, 0,
+        0xe9e082f0u, 0, 0x0000003au, 0x20077facu};
+    const uint32_t block[64] = {
+        0x017ec300u, 0x1cc00000u, 0x704341dfu, 0x94e00f2eu,
+        0x003fe000u, 0, 0, 0,          // +00 the prior T#
+        0x0187ec00u, 0x1cc00000u, 0x704341dfu, 0x94e00f2eu,
+        0x003fe000u, 0, 0, 0,          // +20 the history T#
+        0x00000892u, 0x00fff000u, 0x06500000u, 0,
+        0xc8ed42a0u, 0x00100000u, 0x0000000fu, 0x20077facu,  // +40
+        0xc8ed43d0u, 0x00100000u, 0x0000000bu, 0x20077facu,
+        0xc8ed44b0u, 0x00100000u, 0x00000006u, 0x20077facu,  // +60
+        0x017eaf00u, 0x1cc00000u, 0x704341dfu, 0x94e00f2eu,
+        0x003fe000u, 0, 0, 0,          // +80
+        0x00ebb000u, 0x10100000u, 0x710dc77fu, 0x94000924u,
+        0x00ffe000u, 0, 0, 0,          // +a0
+        0x017e9b00u, 0x1cc00000u, 0x704341dfu, 0x94e00f2eu,
+        0x003fe000u, 0, 0, 0,          // +c0
+        0x017d9c00u, 0x1cc00000u, 0x710dc77fu, 0x94e00f2eu,
+        0x00efe000u, 0, 0, 0};         // +e0
     if (ok) {
-        FL_LOG("[g12-canary] command objects");
         VkCommandPoolCreateInfo pci{
             VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         ok = rt.vkCreateCommandPool(device, &pci, nullptr, &cmdPool) ==
              VK_SUCCESS;
         if (ok) {
@@ -513,15 +569,149 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
         }
         if (ok) {
             VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            ok = rt.vkCreateFence(device, &fi, nullptr, &fence) == VK_SUCCESS;
+            ok = rt.vkCreateFence(device, &fi, nullptr, &fence) ==
+                 VK_SUCCESS;
         }
         if (ok) rt.vkGetDeviceQueue(device, 0, 0, &queue);
         ok = ok && queue != VK_NULL_HANDLE;
     }
-    FL_LOG("[g12-canary] cmd objects ok=%d", ok ? 1 : 0);
     if (ok) {
-        FL_LOG("[g12-canary] record loop");
+        // The texel fills: with CONTENT=1 the real bytes; otherwise
+        // deterministic nonzero patterns (never zeros - the shader's
+        // SMRD loads would read them all the same either way).
+        if (texMaps[0] != nullptr) {
+            std::memset(texMaps[0], 0x11, kVsTexelBytes);
+        }
+        if (texMaps[1] != nullptr) {
+            if (realContent) {
+                std::memcpy(texMaps[1], block, sizeof(block));
+            } else {
+                std::memset(texMaps[1], 0x22, 4096);
+            }
+        }
+        for (int i = 2; i < 5; ++i) {
+            if (texMaps[i] != nullptr) {
+                std::memset(texMaps[i], 0x30 + i, kScalarBytes);
+            }
+        }
+        // The NaN fills (CONTENT=1): prior + history = #10's
+        // all-NaN output class (7fff 7fff 7fff 8000 halfs).
+        if (realContent) {
+            rt.vkResetCommandBuffer(cmd, 0);
+            VkCommandBufferBeginInfo bi{
+                VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            ok = rt.vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS;
+            if (ok) {
+                const float nan = std::nanf("1");
+                for (int i = 1; i < 3; ++i) {
+                    VkClearColorValue cv{};
+                    cv.float32[0] = nan;
+                    cv.float32[1] = nan;
+                    cv.float32[2] = nan;
+                    cv.float32[3] = -0.0f;
+                    VkImageSubresourceRange rng{
+                        VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    rt.vkCmdClearColorImage(cmd, imgs[i].img,
+                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                            &cv, 1, &rng);
+                    Barrier(rt, cmd, imgs[i].img,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_SHADER_READ_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                }
+                rt.vkEndCommandBuffer(cmd);
+                VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+                si.commandBufferCount = 1;
+                si.pCommandBuffers = &cmd;
+                rt.vkResetFences(device, 1, &fence);
+                if (rt.vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS) {
+                    rt.vkWaitForFences(device, 1, &fence, VK_TRUE,
+                                       10ull * 1000ull * 1000ull * 1000ull);
+                }
+            }
+            FL_LOG("[g12-canary] content NaN fill done ok=%d",
+                   ok ? 1 : 0);
+        }
+    }
+    if (ok) {
+        // G12-193 age A/B (FL_G12_CANARY_AGE=1): the live process
+        // runs 30+ pipeline create/destroy cycles and 400+ frames of
+        // GPU work before #11 executes. Churn the REAL #11 pipeline
+        // itself (create/destroy x32, then 400 draws) - if the loss
+        // is state-age-triggered, this reproduces it in the child.
+        char ageFlag[8] = {0};
+        const bool age =
+            GetEnvironmentVariableA("FL_G12_CANARY_AGE", ageFlag,
+                                    sizeof ageFlag) != 0 &&
+            ageFlag[0] == '1';
         unsigned frames = 8;
+        if (age) {
+            VkPipelineShaderStageCreateInfo ast[2] = {};
+            ast[0].sType =
+                VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ast[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+            ast[0].module = mods[0];
+            ast[0].pName = "main";
+            ast[1].sType =
+                VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ast[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+            ast[1].module = mods[1];
+            ast[1].pName = "main";
+            VkPipelineVertexInputStateCreateInfo avi{
+                VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            VkPipelineInputAssemblyStateCreateInfo aia{
+                VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+            aia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo avp{
+                VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            avp.viewportCount = 1;
+            avp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo ars{
+                VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+            ars.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ams{
+                VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+            ams.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineColorBlendAttachmentState aca{};
+            aca.colorWriteMask = 0xFu;
+            VkPipelineColorBlendStateCreateInfo acb{
+                VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            acb.attachmentCount = 1;
+            acb.pAttachments = &aca;
+            VkDynamicState adyns[2] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                       VK_DYNAMIC_STATE_SCISSOR};
+            VkPipelineDynamicStateCreateInfo adyn{
+                VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            adyn.dynamicStateCount = 2;
+            adyn.pDynamicStates = adyns;
+            VkGraphicsPipelineCreateInfo api{
+                VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+            api.stageCount = 2;
+            api.pStages = ast;
+            api.pVertexInputState = &avi;
+            api.pInputAssemblyState = &aia;
+            api.pViewportState = &avp;
+            api.pRasterizationState = &ars;
+            api.pMultisampleState = &ams;
+            api.pColorBlendState = &acb;
+            api.pDynamicState = &adyn;
+            api.layout = playout;
+            api.renderPass = pass;
+            for (int p = 0; p < 32; ++p) {
+                VkPipeline ap = VK_NULL_HANDLE;
+                if (rt.vkCreateGraphicsPipelines(
+                        device, VK_NULL_HANDLE, 1, &api, nullptr,
+                        &ap) == VK_SUCCESS &&
+                    ap != VK_NULL_HANDLE) {
+                    rt.vkDestroyPipeline(device, ap, nullptr);
+                }
+            }
+            FL_LOG("[g12-canary] age churn done");
+            frames = 400;
+        }
         for (unsigned f = 0; f < frames && ok; ++f) {
             rt.vkResetFences(device, 1, &fence);
             rt.vkResetCommandBuffer(cmd, 0);
@@ -541,13 +731,17 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
             rbi.clearValueCount = 1;
             rbi.pClearValues = &clr;
             rt.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-            rt.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            rt.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                 pipe);
             VkViewport vp{0.f, 0.f, static_cast<float>(kTargetW),
                           static_cast<float>(kTargetH), 0.f, 1.f};
             VkRect2D sc{{0, 0}, {kTargetW, kTargetH}};
             rt.vkCmdSetViewport(cmd, 0, 1, &vp);
             rt.vkCmdSetScissor(cmd, 0, 1, &sc);
             float push[16] = {};
+            if (realContent) {
+                std::memcpy(push, psud, sizeof(psud));
+            }
             rt.vkCmdPushConstants(cmd, playout,
                                   VK_SHADER_STAGE_VERTEX_BIT |
                                       VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -555,6 +749,21 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
             rt.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                        playout, 0, 1, &dset, 0, nullptr);
             rt.vkCmdDraw(cmd, 3, 1, 0, 0);
+            // G12-195 mix A/B: the live chain rewrites the shared
+            // dset_ between the #9/#10/#11 draws of ONE command
+            // buffer. Mirror: draw, rewrite, rebind, draw again.
+            char mixFlag[8] = {0};
+            static const bool mixDraws = [] {
+                const char* v = std::getenv("FL_G12_CANARY_MIX");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (mixDraws) {
+                rt.vkUpdateDescriptorSets(device, wn, writes, 0, nullptr);
+                rt.vkCmdBindDescriptorSets(
+                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, playout, 0, 1,
+                    &dset, 0, nullptr);
+                rt.vkCmdDraw(cmd, 3, 1, 0, 0);
+            }
             rt.vkCmdEndRenderPass(cmd);
             if (rt.vkEndCommandBuffer(cmd) != VK_SUCCESS) {
                 FL_LOG("[g12-canary] f%u end failed", f);
@@ -565,20 +774,23 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
             si.commandBufferCount = 1;
             si.pCommandBuffers = &cmd;
             const VkResult src = rt.vkQueueSubmit(queue, 1, &si, fence);
-            FL_LOG("[g12-canary] f%u submit rc=%d", f, static_cast<int>(src));
+            FL_LOG("[g12-canary] f%u submit rc=%d", f,
+                   static_cast<int>(src));
             if (src != VK_SUCCESS) {
                 ok = false;
                 break;
             }
-            const VkResult wrc =
-                rt.vkWaitForFences(device, 1, &fence, VK_TRUE, 10ull * 1000ull * 1000ull * 1000ull);
-            FL_LOG("[g12-canary] f%u wait rc=%d", f, static_cast<int>(wrc));
+            const VkResult wrc = rt.vkWaitForFences(
+                device, 1, &fence, VK_TRUE, 10ull * 1000ull * 1000ull);
+            FL_LOG("[g12-canary] f%u wait rc=%d", f,
+                   static_cast<int>(wrc));
             if (wrc != VK_SUCCESS) {
                 ok = false;
                 break;
             }
         }
-        FL_LOG("[g12-canary] cycle rc=%d", ok ? 1 : 0);
+        FL_LOG("[g12-canary] cycle rc=%d content=%d", ok ? 1 : 0,
+               realContent ? 1 : 0);
     }
     // Cleanup (best effort; a lost device tolerates destroys).
     if (fence != VK_NULL_HANDLE) rt.vkDestroyFence(device, fence, nullptr);
@@ -592,14 +804,22 @@ bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
     if (targetView != VK_NULL_HANDLE) {
         rt.vkDestroyImageView(device, targetView, nullptr);
     }
-    if (targetImg != VK_NULL_HANDLE) rt.vkDestroyImage(device, targetImg, nullptr);
-    if (targetMem != VK_NULL_HANDLE) rt.vkFreeMemory(device, targetMem, nullptr);
+    if (targetImg != VK_NULL_HANDLE) {
+        rt.vkDestroyImage(device, targetImg, nullptr);
+    }
+    if (targetMem != VK_NULL_HANDLE) {
+        rt.vkFreeMemory(device, targetMem, nullptr);
+    }
     for (auto& im : imgs) {
         if (im.view != VK_NULL_HANDLE) {
             rt.vkDestroyImageView(device, im.view, nullptr);
         }
-        if (im.img != VK_NULL_HANDLE) rt.vkDestroyImage(device, im.img, nullptr);
-        if (im.mem != VK_NULL_HANDLE) rt.vkFreeMemory(device, im.mem, nullptr);
+        if (im.img != VK_NULL_HANDLE) {
+            rt.vkDestroyImage(device, im.img, nullptr);
+        }
+        if (im.mem != VK_NULL_HANDLE) {
+            rt.vkFreeMemory(device, im.mem, nullptr);
+        }
     }
     for (int i = 0; i < 5; ++i) {
         if (texViews[i] != VK_NULL_HANDLE) {

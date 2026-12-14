@@ -299,6 +299,28 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     }
     case static_cast<uint32_t>(InstEncoding::MIMG): {
         if (op != 1 && op != 32 && op != 39) return false;
+        // G12-195 live bisect V1 (FL_G11_NO_SAMPLE=1): stub every
+        // image sample to a zero vector - no image or sampler access
+        // at all. Bisects the live device loss: if the live run goes
+        // green, the fault involves the sampling path; then narrow
+        // per-shader. Diagnostic gate, never shipped.
+        {
+            char noS[8] = {0};
+            static const bool noSample = [] {
+                const char* v = std::getenv("FL_G11_NO_SAMPLE");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (noSample) {
+                const uint32_t dmask0 = (inst.hex >> 8) & 0xFu;
+                const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
+                uint32_t dest0 = inst.dst[0].code;
+                for (uint32_t comp = 0; comp < 4; ++comp) {
+                    if ((dmask0 & (1u << comp)) == 0) continue;
+                    c.VStore(dest0++, zero);
+                }
+                return true;
+            }
+        }
         const uint32_t img = c.Load(imgVar, unsignedImage ? c.tImage2DUint : c.tImage2D);
         const uint32_t addr = inst.src[0].code;
         uint32_t res = 0;
@@ -425,6 +447,12 @@ struct FlowEmitter {
     // target (a block may be the merge block of only one header, so
     // the shared target itself stays a plain branch target).
     std::vector<std::pair<uint32_t, uint32_t>> pendingMerges;
+    // G12-195 live bisect V2: FL_G11_PEEL=1 strips the loop
+    // structure (the body runs once); diagnostic, never shipped.
+    bool peelLoop_ = [] {
+        const char* v = std::getenv("FL_G11_PEEL");
+        return v != nullptr && v[0] == '1';
+    }();
 
     uint32_t LabelFor(uint32_t d) {
         for (const auto& l : labels) {
@@ -477,6 +505,8 @@ struct FlowEmitter {
     }
     bool InsideLoop(uint32_t d) {
         if (plan->loops.empty()) return false;
+        if (peelLoop_) return false;  // peeled: breaks become plain
+                                      // conditionals with trampolines
         const FlowLoop& l = plan->loops[0];
         return d >= l.head && d < l.backEdge;
     }
@@ -537,6 +567,19 @@ struct FlowEmitter {
     }
     bool EmitLoop(uint32_t head, uint32_t* next) {
         const FlowLoop& l = plan->loops[0];
+        // G12-195 live bisect V2 (FL_G11_PEEL=1): emit the loop's
+        // body ONCE with no loop structure - the header runs, the
+        // body falls through, no back-edge. Isolates the loop
+        // execution (multi-iteration + merge structure) from the
+        // rest of the #11 shape. Diagnostic gate, never shipped.
+        if (peelLoop_) {
+            if (!EmitInst(head)) return false;
+            BranchTo(LabelFor(head + 1));
+            terminated = true;
+            if (!EmitRegion(head + 1, l.exitTarget)) return false;
+            *next = l.exitTarget;
+            return true;
+        }
         const GcnInst* headInst = InstAt(head);
         if (headInst == nullptr || headInst->lengthDwords != 1) return false;
         const uint32_t header = LabelFor(head);
@@ -621,6 +664,12 @@ struct FlowEmitter {
                 continue;
             }
             if (inst.encoding == InstEncoding::SOPP && inst.opcode == 2) {
+                if (peelLoop_) {
+                    // The peeled body's back-edge: fall through - the
+                    // body runs once, no continue target exists.
+                    d += inst.lengthDwords;
+                    continue;
+                }
                 // The back-edge: the continue-target re-enters the
                 // loop header.
                 BranchTo(loopContinue);

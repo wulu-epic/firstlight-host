@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "../base/log.h"
@@ -282,6 +283,20 @@ int VulkanDrawRenderer::CanaryMain() {
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = iexts;
+    // G12-194: the live runs that device-lost had the Khronos
+    // validation layer on; the child never enabled it. FL_G5_VALIDATE
+    // mirrors the live shape here too.
+    {
+        const char* kValLayer = "VK_LAYER_KHRONOS_validation";
+        char v[4] = {0};
+        if (GetEnvironmentVariableA("FL_G5_VALIDATE", v, sizeof v) != 0 &&
+            v[0] == '1') {
+            static const char* layers[] = {kValLayer};
+            ici.enabledLayerCount = 1;
+            ici.ppEnabledLayerNames = layers;
+            FL_LOG("[g5-canary] validation layer requested");
+        }
+    }
     VkInstance instance = VK_NULL_HANDLE;
     if (rt.vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS ||
         !rt.InitInstanceLevel(instance)) {
@@ -357,9 +372,31 @@ int VulkanDrawRenderer::CanaryMain() {
             if (GetEnvironmentVariableA("FL_G12_CANARY_EXEC", exec,
                                         sizeof exec) != 0 &&
                 exec[0] == '1') {
-                const bool execOk = G12Menu11ExecCycle(
-                    rt, device, devs[0], vsWords, psWords);
-                FL_LOG("[g12-canary] exec verdict=%d", execOk ? 1 : 0);
+                // G12-195 thread A/B (FL_G12_CANARY_THREAD=1): the
+                // live renderer does ALL of its Vulkan work on a
+                // worker thread; run the whole cycle there.
+                char th[8] = {0};
+                const bool onThread =
+                    GetEnvironmentVariableA("FL_G12_CANARY_THREAD", th,
+                                            sizeof th) != 0 &&
+                    th[0] == '1';
+                if (!onThread) {
+                    const bool execOk = G12Menu11ExecCycle(
+                        rt, device, devs[0], vsWords, psWords);
+                    FL_LOG("[g12-canary] exec verdict=%d",
+                           execOk ? 1 : 0);
+                    rt.vkDestroyDevice(device, nullptr);
+                    rt.vkDestroyInstance(instance, nullptr);
+                    return execOk ? 0 : 2;
+                }
+                bool execOk = false;
+                std::thread worker([&] {
+                    execOk = G12Menu11ExecCycle(rt, device, devs[0],
+                                                vsWords, psWords);
+                });
+                worker.join();
+                FL_LOG("[g12-canary] exec verdict=%d (thread)",
+                       execOk ? 1 : 0);
                 rt.vkDestroyDevice(device, nullptr);
                 rt.vkDestroyInstance(instance, nullptr);
                 return execOk ? 0 : 2;
