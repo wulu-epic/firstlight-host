@@ -13,10 +13,10 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-207: the movie-through-chain
-  route is BUILT - the ordering bug that let the black fill eat the
-  movie is fixed; the AU-stall census is honest and the guest's own
-  pacing gate is the sole named blocker; 627 tests)
+- **Last synced:** 2026-12-14 (G12-208: the census log re-read shows decode
+  CALLS continue all run (input ring rotates + wraps) - the "9 AUs then
+  stop" claim is unsupported; the stall shape is unresolved and
+  INVESTIGATION 13 is open with the uncapped-census probe; 627 tests)
 - **HEAD:** (this commit) - **Tests:** clang-cl 627 passed, CTest 5/5
   (2026-12-14)
 - **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (620), the
@@ -111,16 +111,17 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. THE MOVIE-PLAYER AU STALL (the sole named blocker, G12-207): the
-   game submits ~9 AUs of splash_america.bsf then stops for the
-   process life; the pump keeps prefetching (the file cursor
-   advances) and the movie threads keep cycling their condvar - the
-   gate is the guest's own AU-ring pacing. Next probe: the caller PC
-   per sceVideodecDecode (the host->guest PC map) + the AU ring's
-   head/tail contract at req+0x2668. The movie-through-chain route
-   is BUILT (G12-206: ChainUploadTarget, the composite renders the
-   decoded frame through the normal route) - unblocking the AU feed
-   puts the movie on screen through the working display pipeline.
+1. INVESTIGATION 13 (the movie stall, G12-208 onward): the census
+   re-read shows decode calls CONTINUE all run (the input ring wraps) -
+   the "~9 AUs then stop" claim was a cap artifact. THE MOVIE-PLAYER
+   STALL (the sole named blocker) is unresolved: run the uncapped
+   per-call census (all 4 args + auSize + emit outcome + return value,
+   first 48 then every 25th) + the caller PC per sceVideodecDecode
+   (retSlot[2] through the tp_shim) -> Ghidra names the guest function
+   gating the splash. The movie-through-chain route is BUILT (G12-206:
+   ChainUploadTarget, the composite renders the decoded frame through
+   the normal route) - unblocking the stall puts the movie on screen
+   through the working display pipeline.
 2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
    first pin run that routes #11 decides (translate=0 names the PS
    rsrc1 law wrong).
