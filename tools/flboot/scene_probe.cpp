@@ -16,6 +16,8 @@
 #include "hle/fios2_completion.h"
 #include "hle/guest_sync.h"
 #include <string>
+#include <mutex>
+#include <condition_variable>
 #include "base/sysv.h"
 #include "host/tp.h"
 
@@ -46,6 +48,7 @@ uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
 uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
 uint64_t g_lastWF13d = 0, g_lastW110 = 0, g_lastSubPtr = 0, g_lastSubSt = 0, g_lastSubTag = 0;  // L103
 static uint32_t g_q2stepTick = 0;  // L108b
+static uint64_t s_joinOpAddr = 0;  // G12-146: captured at the s-join hit
 int g_threadDumps = 0;         // L74: one-shot consumer-identity snapshots
 int g_nodeFlagSets = 0;        // L96: count of self-applied node-ready-flag sets
 int g_nodeDriveKicked = 0;   // L100: one-shot FUN_00201a10 dispatch trigger
@@ -105,6 +108,12 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         if (isSample) {
             ++p.sampleHits;
+            // G12-146: capture the join op's address AT the s-join hit
+            // (rdi=loader obj, rsi=slot index; op = rdi+rsi*8 per the
+            // FUN_00532df0 decompile). The loader+0x10 guess read stale
+            // floats - only the live capture is trustworthy.
+            if (std::strncmp(p.name, "s-join", 6) == 0)
+                s_joinOpAddr = c->Rdi + c->Rsi * 8;
             if (p.sampleHits <= 24) {
                 uint32_t s58 = 0xdead, s54 = 0xdead;
                 if (c->Rsi != 0) {
@@ -949,6 +958,91 @@ void PlantSceneProbes(uint64_t loadBias) {
         reinterpret_cast<LockFn>(0xa690a0ull + s_bias)(registryHost + 0x70);
         reinterpret_cast<WakeFn>(0xa69050ull + s_bias)(registryHost + 0x78);
         reinterpret_cast<LockFn>(0xa690b0ull + s_bias)(registryHost + 0x70);
+        // G12-145: the park verdict probe. Once per park episode (the
+        // hook fires every 2ms while parked; reset when frames flow),
+        // dump the loader's fios2 JOIN OP (FUN_00532df0 submits it via
+        // FUN_0009e1d0 with op+0xc4=0 UNBLESSED and cb=LAB_00532f10 =
+        // the loader-cascade dispatch): state/bless bits, its sub-
+        // request res/phase, and the streaming-bank head/limit. This
+        // distinguishes "op never blessed (the fios2 worker stalled
+        // mid-read = the drain side stopped)" from "blessed but the
+        // completion dispatch never ran".
+        {
+            static unsigned tick = 0;
+            static bool dumped = false;
+            if (fl::hle::FramesFlowingRecently()) {
+                tick = 0;
+                dumped = false;
+                return;
+            }
+            if (dumped || ++tick < 250) return;  // ~0.5s into the park
+            dumped = true;
+            using fl::opdeliver::ReadU32;
+            using fl::opdeliver::ReadU64;
+            const uint64_t joinOp = s_joinOpAddr != 0
+                                        ? s_joinOpAddr
+                                        : 0x806db90ull + s_bias + 0x10;
+            uint32_t opState = 0, bless = 0, bless2 = 0;
+            uint64_t sub = 0;
+            ReadU32(joinOp + 0xc0, &opState);
+            ReadU32(joinOp + 0xc4, &bless);
+            ReadU32(joinOp + 0xc5, &bless2);
+            ReadU64(joinOp + 0x60, &sub);
+            std::fprintf(stderr,
+                         "fl: [g12-joinpark] OP op=0x%llx state=%u "
+                         "c4=0x%x c5=0x%x sub=0x%llx\n",
+                         (unsigned long long)joinOp, opState, bless, bless2,
+                         (unsigned long long)sub);
+            if (sub > 0x10000ull) {
+                uint32_t res = 0, phase = 0, cnt = 0, gen = 0;
+                uint64_t bank = 0, head = 0, limit = 0;
+                ReadU32(sub + 0x7c, &res);
+                ReadU32(sub + 0x80, &phase);
+                ReadU32(sub + 0x38, &cnt);
+                ReadU32(sub + 0x3c, &gen);
+                // the (B)-op's window/bank: work+0x28 family - the
+                // sub's own +0x50 link (L65: the flavor-2 bank link)
+                ReadU64(sub + 0x50, &bank);
+                char url[65] = {};
+                for (int k = 0; k < 64; k += 8) {
+                    uint64_t w = 0;
+                    if (!ReadU64(sub + 0xf1 + k, &w)) break;
+                    std::memcpy(url + k, &w, 8);
+                }
+                url[63] = 0;
+                std::fprintf(stderr,
+                             "fl: [g12-joinpark] SUB sub=0x%llx res=0x%x "
+                             "phase=%u cnt=%u gen=0x%x bank=0x%llx url='%s'\n",
+                             (unsigned long long)sub, res, phase, cnt, gen,
+                             (unsigned long long)bank, url);
+                if (bank > 0x10000ull) {
+                    ReadU64(bank + 0x68, &head);
+                    ReadU64(bank + 0x70, &limit);
+                    std::fprintf(stderr,
+                                 "fl: [g12-joinpark] BANK head=%llu "
+                                 "limit=%llu (delivered vs needed - the "
+                                 "backpressure pair)\n",
+                                 (unsigned long long)head,
+                                 (unsigned long long)limit);
+                }
+            }
+            // the registry's current-request slot (the pump head's
+            // auto-create refcounts)
+            uint64_t cur = 0;
+            int32_t rc = 0;
+            ReadU64(registryHost + 0x4a8, &cur);
+            ReadU32(registryHost + 0x4b0, (uint32_t*)&rc);
+            std::fprintf(stderr,
+                         "fl: [g12-joinpark] REG cur=0x%llx refcnt=%d\n",
+                         (unsigned long long)cur, rc);
+            // G12-148: the direct answer - WHO waits on WHAT at the
+            // terminal state. One full thread dump per park episode
+            // (RIP/RSP + stack slots per thread, suspended-sample style
+            // per thread_dump.cpp). The join-op slot capture was reused
+            // memory; this samples the live wait state instead.
+            fl::bootdiag::DumpThreadsNow();
+            std::fflush(stderr);
+        }
     });
     struct { const char* name; uint64_t guest; } want[] = {
         {"tick FUN_005c9c20", 0x5c9c20ull},

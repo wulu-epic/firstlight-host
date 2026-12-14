@@ -71,6 +71,12 @@ void DumpThread(HANDLE th, DWORD tid) {
     }
     const uint64_t rip = ctx.Rip;
     const uint64_t rsp = ctx.Rsp;
+    // Capture only the context and raw stack while suspended. Formatting,
+    // symbol lookup, and stderr output must happen after resume: the target
+    // may own a CRT/heap lock that the watchdog would otherwise wait on.
+    uint64_t slots[96]{};
+    const bool haveSlots = SafeReadSlots(rsp, slots, 96);
+    ResumeThread(th);
     // Wait-state introspection (frame-loop stall analysis): when the
     // thread is in the decoded wait spin, dump slot/target + the
     // counter table entries - the exact discriminator for what the
@@ -234,8 +240,7 @@ void DumpThread(HANDLE th, DWORD tid) {
     // Stack-slot scan for stub / guest return addresses (guarded reads).
     // L74: raw slot block first (identifies HLE-internal waits that carry no
     // stub symbol - the registry-consumer hunt needed this).
-    uint64_t slots[96];
-    if (SafeReadSlots(rsp, slots, 96)) {
+    if (haveSlots) {
         for (int i = 0; i < 96; i += 8) {
             std::fprintf(stderr, "watchdog:     raw[%02d]:", i);
             for (int j = 0; j < 8 && i + j < 96; ++j)
@@ -257,7 +262,6 @@ void DumpThread(HANDLE th, DWORD tid) {
     } else {
         std::fprintf(stderr, "watchdog:   stack scan faulted\n");
     }
-    ResumeThread(th);
 }
 
 void DumpAllThreads() {
