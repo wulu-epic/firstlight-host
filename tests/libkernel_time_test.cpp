@@ -162,16 +162,18 @@ TEST(guest_pump_frame_gate_skips_when_frames_flow) {
     fl::hle::SetGuestPumpHook(nullptr);
 }
 
-// G6-25: the frame-state getter the host worker reads to decide whether
-// to fire the pure host-side park wake. No hook here - just the gate
-// state transition driven by NoteFrameTick.
-TEST(frames_flowing_recently_tracks_frame_tick) {
+// G6-25 / G12-146: the frame-state getter the host worker reads to
+// decide whether to fire the pure host-side park wake. No hook here -
+// just the gate state transition driven by NotePresentTick (the gate
+// tracks PRESENTS: the terminal state proved the tick probe keeps
+// firing after the last present, blinding a tick-driven gate).
+TEST(frames_flowing_recently_tracks_present_tick) {
     fl::hle::SetFrameGateMs(50);
-    fl::hle::NoteFrameTick();
+    fl::hle::NotePresentTick();
     CHECK(fl::hle::FramesFlowingRecently());  // within the 50ms window
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     CHECK_FALSE(fl::hle::FramesFlowingRecently());  // the window passed
-    fl::hle::NoteFrameTick();
+    fl::hle::NotePresentTick();
     CHECK(fl::hle::FramesFlowingRecently());
     fl::hle::SetFrameGateMs(0);  // restore the default for later tests
 }
@@ -184,7 +186,7 @@ TEST(host_wake_hook_stores_and_clears) {
     std::this_thread::sleep_for(std::chrono::milliseconds(80));  // parked
     fl::hle::RunHostWakeHookIfParked();
     CHECK_EQ(calls, 1);
-    fl::hle::NoteFrameTick();  // frames flowing now
+    fl::hle::NotePresentTick();  // presents flowing now
     fl::hle::RunHostWakeHookIfParked();  // flowing: must NOT fire
     CHECK_EQ(calls, 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(80));  // parked

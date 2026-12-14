@@ -2,6 +2,8 @@
 
 #include "present_internal.h"
 
+#include "../hle/fios2_completion.h"
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -158,6 +160,10 @@ bool CopyFrame(std::vector<uint8_t>* out, int* w, int* h) {
 
 void PresentFrame(const void* bgraPixels, int width, int height) {
     if (bgraPixels == nullptr || width <= 0 || height <= 0) return;
+    // G12-146: the frame gate tracks present ATTEMPTS - this is the
+    // engine's flip signal (see NotePresentTick). Called before the
+    // headless early-out so headless runs gate identically.
+    fl::hle::NotePresentTick();
     const unsigned n = ++g_presented;
     if (n <= 3 || n % 30 == 0) {  // first-pixels telemetry (bounded)
         static const std::chrono::steady_clock::time_point t0 =
@@ -194,7 +200,7 @@ void SetPresentForceGdi(bool force) { g_forceGdi.store(force); }
 #else  // headless fallback
 
 namespace fl::host {
-void PresentFrame(const void*, int, int) {}
+void PresentFrame(const void*, int, int) { fl::hle::NotePresentTick(); }
 unsigned PresentedFrameCount() { return 0; }
 void SetPresentHeadless(bool) {}
 void SetPresentForceGdi(bool) {}

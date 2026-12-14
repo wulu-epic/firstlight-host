@@ -29,6 +29,10 @@ void FreeThreadTls(ThreadTls* t);
 void SetTlsTemplate(std::vector<uint8_t> templateBytes, uint64_t memSize,
                     uint64_t align);
 bool HasTlsTemplate();
+// The process-wide template snapshot for threads that build their own
+// block outside MakeTlsEntry (the fios2 completion worker, G12-143).
+void GetTlsTemplate(std::vector<uint8_t>* outBytes, uint64_t* outMemSize,
+                    uint64_t* outAlign);
 
 using SpawnedEntry = void* (FL_SYSV_ABI*)(void*);
 

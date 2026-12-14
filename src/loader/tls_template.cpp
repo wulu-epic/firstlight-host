@@ -84,6 +84,13 @@ void SetTlsTemplate(std::vector<uint8_t> templateBytes, uint64_t memSize,
 
 bool HasTlsTemplate() { return g_tplMemSize > 0; }
 
+void GetTlsTemplate(std::vector<uint8_t>* outBytes, uint64_t* outMemSize,
+                    uint64_t* outAlign) {
+    *outBytes = g_tpl;
+    *outMemSize = g_tplMemSize;
+    *outAlign = g_tplAlign;
+}
+
 void MakeTlsEntry(SpawnedEntry fn, void* arg, SpawnedEntry* outFn, void** outArg) {
     *outFn = fn;
     *outArg = arg;

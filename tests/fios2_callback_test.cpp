@@ -21,9 +21,11 @@
 // Without this fire the game's workload state machines never advance
 // (the boot's asset stage drains forever) — see PROGRESS.md session 19.
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 
 #include "base/sysv.h"
@@ -342,6 +344,157 @@ TEST(fios2_callback_runs_under_the_guest_thread_pointer) {
     CHECK(g_seenTcb == tls.tcb);
     fl::host::ClobberThreadPointerForTest();
     fl::loader::FreeThreadTls(&tls);
+}
+
+TEST(fios2_completion_worker_delivers_with_its_own_guest_tcb) {
+    // G12-143: the runtime worker thread never entered as a guest
+    // thread, so its recorded TCB is null and the callbacks it delivers
+    // ran with the HOST TEB as FS.base - guest TLS reads/writes hit
+    // Windows' TEB (silent, racy corruption: the post-video park). The
+    // worker must build its own TLS block from the process template and
+    // carry it for its lifetime, exactly like real fios2's worker
+    // threads.
+    if (!fl::host::SupportsThreadPointer()) return;
+    std::vector<uint8_t> tpl(16, 0);
+    fl::loader::SetTlsTemplate(tpl, 0x100, 0x40);
+    Fixture fx;
+    struct Ctx {
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = false;
+        void* tpSeen = nullptr;
+        void* selfSeen = nullptr;
+    };
+    static Ctx* sCtx = nullptr;
+    Ctx ctx;
+    sCtx = &ctx;
+    struct WorkerCb {
+        static int32_t FL_SYSV_ABI Run(void*, int32_t, int32_t, int32_t) {
+            sCtx->tpSeen = fl::host::GetThreadPointer();
+            if (sCtx->tpSeen != nullptr)
+                sCtx->selfSeen = *reinterpret_cast<void**>(sCtx->tpSeen);
+            {
+                std::lock_guard<std::mutex> lk(sCtx->m);
+                sCtx->done = true;
+            }
+            sCtx->cv.notify_all();
+            return 0;
+        }
+    };
+    fl::hle::Fios2OpAttr attr{};
+    attr.callback = &WorkerCb::Run;
+    attr.userPtr = nullptr;
+    fl::hle::Fios2EnqueueCompletion(&WorkerCb::Run, nullptr, 0, 0);
+    fl::hle::Fios2CompletionStartWorker();
+    {
+        std::unique_lock<std::mutex> lk(ctx.m);
+        CHECK(ctx.cv.wait_for(lk, std::chrono::seconds(5),
+                              [&] { return ctx.done; }));
+    }
+    fl::hle::Fios2CompletionStopWorkerForTest();
+    CHECK(ctx.tpSeen != nullptr);                       // worker carries a TCB
+    CHECK_EQ(ctx.selfSeen, ctx.tpSeen);                 // fs:[0] self intact
+    CHECK(ctx.tpSeen != fl::host::GetThreadPointer());  // its OWN, not the caller's
+}
+
+TEST(fios2_worker_does_not_pump_before_first_present) {
+    // G12-147: the gate starts open (no presents yet); pumping during
+    // early boot raced the engine's registry setup (presentgate_run2
+    // segfault). Until the first present, the worker must not pump.
+    struct Ctx {
+        std::mutex m;
+        std::condition_variable cv;
+        int pumps = 0;
+    };
+    static Ctx* sCtx = nullptr;
+    Ctx ctx;
+    sCtx = &ctx;
+    fl::hle::ResetPresentGateForTest();  // isolate from earlier tests
+    fl::hle::SetGuestPumpHook([]() {
+        std::lock_guard<std::mutex> lk(sCtx->m);
+        ++sCtx->pumps;
+        sCtx->cv.notify_all();
+    });
+    fl::hle::SetFrameGateMs(1);
+    fl::hle::Fios2CompletionStartWorker();
+    bool silent = true;
+    {
+        std::unique_lock<std::mutex> lk(ctx.m);
+        silent = !ctx.cv.wait_for(lk, std::chrono::milliseconds(300),
+                                  [&] { return ctx.pumps > 0; });
+    }
+    fl::hle::Fios2CompletionStopWorkerForTest();
+    fl::hle::SetGuestPumpHook(nullptr);
+    CHECK(silent);
+    fl::hle::NotePresentTick();  // un-block the parked test's premise
+}
+
+TEST(fios2_worker_runs_guest_pump_hook_when_parked) {
+    // G12-143b: DeliverPendingOps (the loader FSM's only driver) ran only
+    // from the tick probe on the main thread; when the main thread parks
+    // in its condvar wait the pump stops and the loader waits forever.
+    // The worker - now carrying a legal guest TCB - must drive the pump
+    // hook while frames are NOT flowing (the frame loop keeps ownership
+    // when they are).
+    struct Ctx {
+        std::mutex m;
+        std::condition_variable cv;
+        int pumps = 0;
+    };
+    static Ctx* sCtx = nullptr;
+    Ctx ctx;
+    sCtx = &ctx;
+    fl::hle::SetGuestPumpHook([]() {
+        std::lock_guard<std::mutex> lk(sCtx->m);
+        ++sCtx->pumps;
+        sCtx->cv.notify_all();
+    });
+    fl::hle::SetFrameGateMs(1);  // parked unless a frame tick lands this ms
+    fl::hle::Fios2CompletionStartWorker();
+    bool pumped = false;
+    {
+        std::unique_lock<std::mutex> lk(ctx.m);
+        pumped = ctx.cv.wait_for(lk, std::chrono::seconds(5),
+                                 [&] { return ctx.pumps > 0; });
+    }
+    fl::hle::Fios2CompletionStopWorkerForTest();
+    fl::hle::SetGuestPumpHook(nullptr);
+    fl::hle::NotePresentTick();  // G12-147: the worker pumps only after
+    CHECK(pumped);               // the engine's first present
+}
+
+TEST(fios2_worker_stays_silent_while_frames_flow) {
+    // The negative contract: with the frame gate OPEN (frames flowing),
+    // the tick probe owns the pump cadence and the worker must not
+    // double-pump under it.
+    struct Ctx {
+        std::mutex m;
+        std::condition_variable cv;
+        int pumps = 0;
+    };
+    static Ctx* sCtx = nullptr;
+    Ctx ctx;
+    sCtx = &ctx;
+    fl::hle::SetGuestPumpHook([]() {
+        std::lock_guard<std::mutex> lk(sCtx->m);
+        ++sCtx->pumps;
+        sCtx->cv.notify_all();
+    });
+    fl::hle::SetFrameGateMs(60000);  // wide-open gate
+    fl::hle::NotePresentTick();      // presents flowing NOW
+    fl::hle::Fios2CompletionStartWorker();
+    bool silent = true;
+    {
+        std::unique_lock<std::mutex> lk(ctx.m);
+        // ~150 worker-loop iterations; any pump flips the flag
+        silent = !ctx.cv.wait_for(lk, std::chrono::milliseconds(300),
+                                  [&] { return ctx.pumps > 0; });
+    }
+    fl::hle::Fios2CompletionStopWorkerForTest();
+    fl::hle::SetGuestPumpHook(nullptr);
+    CHECK(silent);
+    // Restore a sane gate for later tests in this process.
+    fl::hle::SetFrameGateMs(100);
 }
 
 }  // namespace

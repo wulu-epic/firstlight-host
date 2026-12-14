@@ -49,6 +49,9 @@ void Fios2CompletionReset();
 // inside a game wait. Tests do NOT start the worker - they drive
 // Fios2PumpCompletions() explicitly (deterministic). Idempotent.
 void Fios2CompletionStartWorker();
+// Test isolation: stops and joins the runtime worker (the real process
+// never stops it).
+void Fios2CompletionStopWorkerForTest();
 
 // G6-20: the NON-FRAME op-delivery trigger. The engine's archive-op
 // delivery (flboot's DeliverPendingOps) must run on a guest thread (it
@@ -71,6 +74,10 @@ void Fios2CompletionStartWorker();
 // window) is a no-op.
 void SetGuestPumpHook(void (*hook)());
 void GuestPumpTick();
+// Worker-side pump entry (G12-143b): runs the guest-pump hook under the
+// same guard/throttle/frame-gate as GuestPumpTick, minus NoteFrameTick.
+// Called by the fios2 completion worker while frames are not flowing.
+void WorkerPumpTick();
 // Frame-driven work takes the same ownership as the HLE backup tick.
 void GuestFramePumpTick();
 // The minimum wall-clock gap between delivered ticks (0 disables the
@@ -87,6 +94,14 @@ void SetGuestPumpThrottleMs(long long ms);
 // disables, for the tests) skips, so the delivery never runs inside a
 // flowing frame loop.
 void NoteFrameTick();
+// G12-146: called by the PRESENT path (host/present.cpp PresentFrame).
+// The frame gate tracks presents - the terminal state proved the tick
+// probe keeps firing after the last present, blinding a tick-driven
+// gate while presents and fios2 reads are stopped forever.
+void NotePresentTick();
+// Test isolation: clears the presented-once latch + the present
+// timestamp (tests share one process).
+void ResetPresentGateForTest();
 void SetFrameGateMs(long long ms);
 // True while the frame tick is inside the gate window (or the gate is
 // disabled). The host worker reads this to decide whether the guest
