@@ -13,10 +13,10 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-205: the visible-pixel blocker is
-  NAMED - the movie player stops submitting AUs after frame 5; the
-  fill->composite->flip display route works end to end and renders
-  the game's genuine black frame; 627 tests)
+- **Last synced:** 2026-12-14 (G12-207: the movie-through-chain
+  route is BUILT - the ordering bug that let the black fill eat the
+  movie is fixed; the AU-stall census is honest and the guest's own
+  pacing gate is the sole named blocker; 627 tests)
 - **HEAD:** (this commit) - **Tests:** clang-cl 627 passed, CTest 5/5
   (2026-12-14)
 - **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (620), the
@@ -109,13 +109,16 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. THE MOVIE-PLAYER AU STALL (the sole named blocker, G12-205): the
-   game submits only 5 AUs of splash_america.bsf then stops; the
-   loader state machine freezes (splash=3, reqState=4). Find what
-   the player thread waits on after frame 5 (the frame-done or
-   queue-slot semaphore model in libvideodec/libgnm movie path).
-   Unblocking it feeds the boot logos/title videos into the WORKING
-   fill->composite->flip display route - the first visible pixels.
+1. THE MOVIE-PLAYER AU STALL (the sole named blocker, G12-207): the
+   game submits ~9 AUs of splash_america.bsf then stops for the
+   process life; the pump keeps prefetching (the file cursor
+   advances) and the movie threads keep cycling their condvar - the
+   gate is the guest's own AU-ring pacing. Next probe: the caller PC
+   per sceVideodecDecode (the host->guest PC map) + the AU ring's
+   head/tail contract at req+0x2668. The movie-through-chain route
+   is BUILT (G12-206: ChainUploadTarget, the composite renders the
+   decoded frame through the normal route) - unblocking the AU feed
+   puts the movie on screen through the working display pipeline.
 2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
    first pin run that routes #11 decides (translate=0 names the PS
    rsrc1 law wrong).
