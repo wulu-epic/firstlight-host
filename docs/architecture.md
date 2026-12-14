@@ -23,9 +23,9 @@ through `shaders` (GCN->SPIR-V). No instruction is ever emulated.
 | `nids` | import registry (module, lib, NID)->stub; trap map (ADR-006); guest-call TP shim (ADR-013); JSON worklist | `base`,`host` |
 | `host` | thread-pointer (fsbase) discipline: set/get, per-thread self-heal (ADR-013); crash-report guard (one report per thread, never re-entrant); the ADR-017 `PresentFrame(bgra, w, h)` seam (Win32 + StretchDIBits on a UI thread; headless test seam) | - |
 | `loader` | bring-up: parse->map->resolve->patch GOT->entry; TLS template (Variant II), SCE relocs | `elf`,`mem`,`nids` |
-| `gpu`  | the GNM GPU side (Phase 3): `ICommandSink`, PM4 decode/record, Vulkan presentation and GDI fallback; `DrawExecutor` executes observed draw packets and `VulkanDrawRenderer` translates/renders the movie pair (cache keyed on shader/layout; first in-process compile gated by canary, ADR-023). The title-chain router recognizes four PS identities (video-present, buffer-fill, composite, atlas) with per-program user-data interfaces. This is not universal pass coverage: G12 atlas writers #11/#14/#22 are `kUnknown` and skipped because their shaders exceed current translator support; the atlas reader also rejects format 12/7, tile mode 14. The chain executor is `libgnm_chain_exec.cpp`; pipeline identity is (VS, PS, kind, topology). GCN base registers hold 256-byte-page addresses (addr>>8, ADR-022). See STATE.md / PROGRESS.md G12-50 and G12-90..95. |
+| `gpu`  | the GNM GPU side (Phase 3): `ICommandSink`, PM4 decode/record, Vulkan presentation and GDI fallback; `DrawExecutor` executes observed draw packets and `VulkanDrawRenderer` translates/renders the movie pair (cache keyed on shader/layout; first in-process compile gated by canary, ADR-023). The title-chain router recognizes six PS identities (video-present, buffer-fill, composite, hdr-composite, produce, atlas) with per-program user-data interfaces. This is not universal pass coverage: producer plans #11/#14/#22 are `kUnknown` and skipped because their shaders exceed current translator support; #9 routes as `kProduce` and the producer chain #9->#10 runs end to end (G12-140); the atlas reader also rejects format 12/7, tile mode 14. The chain executor is `libgnm_chain_exec.cpp`; pipeline identity is (VS, PS, kind, topology). GCN base registers hold 256-byte-page addresses (addr>>8, ADR-022). See STATE.md / PROGRESS.md G12-50, G12-90..95, G12-140. |
   `hle`,`host` |
-| `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out, libSceNet, and GNM. The G5 path executes the engine's real `DRAW_INDEX_AUTO` packets through the frame executor and renderer (`PROGRESS.md`, "G5 draws are LIVE"); instant-GPU counter-executes the untranslatable residue at queue-kick and submit (ADR-019). Submit-and-flip presents the registered 1920x1080 BGRA buffers through ADR-017; see ADR-022 for the measured tile-mode attribute. The zero-trap state-emitter family has call-site-pinned contracts (E76-E78). libSceVideodec provides six contracts over `fl::media`; its engine-driven chain decodes real H.264 (367 AU feeds, g199; ADR-020, PROGRESS.md Investigation 6). Measured AuInfo layout: tag@+0, ptr@+8, size@+0x10, pts/dts@+0x18/+0x20, counter@+0x28. | `nids`,`mem`,`host` |
+| `hle` | Orbis libraries: libc, libkernel (threads/sync/memory/time), fios2 (async completions ADR-014 rev + archive-mount stubs), video out, pad, audio out, libSceNet, and GNM. The fios2 completion worker runs as a real guest thread (own TLS block from the process template) and drives the engine-op pump while presents are stalled (ADR-025 amendment, G12-143..147); the frame gate tracks present attempts (`NotePresentTick`). The G5 path executes the engine's real `DRAW_INDEX_AUTO` packets through the frame executor and renderer (`PROGRESS.md`, "G5 draws are LIVE"); instant-GPU counter-executes the untranslatable residue at queue-kick and submit (ADR-019). Submit-and-flip presents the registered 1920x1080 BGRA buffers through ADR-017; see ADR-022 for the measured tile-mode attribute. The zero-trap state-emitter family has call-site-pinned contracts (E76-E78). libSceVideodec provides six contracts over `fl::media`; its engine-driven chain decodes real H.264 (367 AU feeds, g199; ADR-020, PROGRESS.md Investigation 6). Measured AuInfo layout: tag@+0, ptr@+8, size@+0x10, pts/dts@+0x18/+0x20, counter@+0x28. | `nids`,`mem`,`host` |
 | `media` | video seam: `VideoDecoder` (Annex-B in -> I420 frames out, EOS flush per E74), I420->BGRA, `SplashPlayer` (retries / black / error policy); vendored LGPL ffmpeg backend behind `FL_HAVE_FFMPEG` | `base` |
 | `gnm` | PM4 command processing -> Vulkan (phase 3) | `mem` |
 | `shaders` | GCN ISA -> SPIR-V (phase 3) | - |
@@ -46,16 +46,19 @@ record loudly (ADR-006).
 
 **Fios2 completions (ADR-014 revision):** guest submit -> the op completes
 at submit (data copied) -> Fios2FireCallback ENQUEUES the completion -> the
-runtime worker thread (the real fios2 worker's role) delivers it via
+runtime worker thread (the real fios2 worker's role - now a real guest
+thread with its own TLS block, G12-143) delivers it via
 Fios2PumpCompletions(). Tests pump explicitly (deterministic). This preserves
 the engine's per-tick state-machine interleaving - the synchronous variant
 collapsed the workload chain and skipped a required engine phase (PROGRESS.md
 session 26).
 
-**Pump doctrine (sessions 41-42, ADR-025):** guest code may run only on guest
-threads, so completions pump from the frame-gated tick probe (primary) plus a
-non-blocking HLE-entry backup, and from the fios2 worker's host park wake when
-the frame loop is parked; every pump entry shares one process-global
+**Pump doctrine (sessions 41-42, ADR-025 + the G12-143..147 amendment):**
+guest code may run only on guest threads, so completions pump from the
+frame-gated tick probe (primary) plus a non-blocking HLE-entry backup, and
+from the fios2 worker (WorkerPumpTick) while PRESENTS are stalled (the
+frame gate tracks present attempts via NotePresentTick, latched on the
+first present); every pump entry shares one process-global
 non-blocking guard, and nothing may pump from inside a wait path (a pump from
 CondWait before the mutex release deadlocked the movie registry guard against
 the worker mutex - PROGRESS.md G7-29/30; the pump was removed from CondWait).

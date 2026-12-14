@@ -561,3 +561,18 @@ requirement holds: a stalled frame loop stalls delivery, so the park wake
 exists precisely for the case where the loop stops flipping while it waits
 for a completion (G6-20). Every new HLE wait/lock combination must be
 audited against this ADR before adding pump calls.
+
+**Amendment (2026-12-13, G12-143..147):** the fios2 completion worker now
+QUALIFIES as a guest thread - it builds its own TLS block from the process
+template and carries a recorded TCB for its lifetime (previously it ran
+with FS.base = the Windows TEB, which is exactly the corruption class this
+ADR exists to prevent). It therefore serves as the parked-side pump
+(WorkerPumpTick): while PRESENTS are stalled >100ms (the frame gate now
+tracks present attempts, NotePresentTick from PresentFrame - the tick
+probe keeps firing after the last present and blinds a tick-driven gate),
+the worker drives DeliverPendingOps under the same global guard and
+throttle, latched on the first present (early-boot race). Live evidence:
+29 [archive-ops] pump lines after the last present where previously zero
+(g12_pumpprobe_run1); 2/4 runs non-parked vs ~1/10 baseline. The law's
+letter and spirit hold: guest code still runs only on threads carrying a
+guest TCB, never under a lock, never from a wait path.

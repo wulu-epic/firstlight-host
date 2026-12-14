@@ -175,15 +175,28 @@ user-data pointer, after a readable-range check. The option does not change
 route, shader, detile, or ring behavior. Current findings and logs are in
 PROGRESS.md G12-49..95. The captured #14 shader translation test uses a
 synthetic scalar binding; live runtime mapping and input-target availability
-remain unverified, so the producer route stays disabled.
+remain unverified.
+
+### Investigation 12 fios2 diagnostics (always-on, bounded)
+
+The fios2 completion worker runs as a real guest thread (its own TLS
+block from the process template) and drives the engine-op pump through
+present gaps (`[g12-fios2]` heartbeats, `[archive-ops]` pump activity).
+The frame gate tracks PRESENTS (`NotePresentTick` from `PresentFrame`),
+not tick-probe hits. When presents stall >100ms, the host-wake hook
+fires: registry wake + a once-per-episode join-op/object dump
+(`[g12-joinpark]`) + one full `DumpThreadsNow()` sample. Park evidence:
+PROGRESS.md G12-143..149.
 
 ### Chain routing unit tests
 
-`tests/chain_route_test.cpp` pins the four recognized title-chain pass
-classes by PS program (video-present, buffer-fill, composite, atlas) with the
-measured descriptor words, and the fail-closed behavior on unparseable
-descriptors. The tests also pin atlas number format/tile mode and retention
-of the original guest MRT page across scratch-plan substitution. Recognition
-does not mean every guest draw is supported: G12 producer plans #11/#14/#22
-are currently `kUnknown` and skipped. `chain_route` has no Vulkan dependency
-and runs on both toolchains.
+`tests/chain_route_test.cpp` pins the recognized title-chain pass
+classes by PS program (video-present, buffer-fill, composite, hdr-
+composite, produce, atlas) with the measured descriptor words, and the
+fail-closed behavior on unparseable descriptors. The tests also pin
+atlas number format/tile mode and retention of the original guest MRT
+page across scratch-plan substitution. Recognition does not mean every
+guest draw is supported: producer plans #11/#14/#22 are currently
+`kUnknown` and skipped (#9 routes as `kProduce` and runs end to end,
+G12-140). `chain_route` has no Vulkan dependency and runs on both
+toolchains.

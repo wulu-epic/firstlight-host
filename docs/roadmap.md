@@ -3,17 +3,20 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
-**Current status (2026-12-11):** Phase 3 remains in progress. The G5 engine-driven
+**Current status (2026-12-13):** Phase 3 remains in progress. The G5 engine-driven
 video path and recognized G7 chain routes are implemented, and G7's 600-second
-zero-crash gate passed. Interactive-menu acceptance is still open. Investigation
-12 shows atlas-producing plans #11/#14/#22 skipped as unknown shader routes.
-The captured #14 PS translates only with synthetic scalar binding `{12 -> 2}`;
-its runtime mapping and input-target availability remain unknown. The two
-bounded attempts ended at flip 384 before the #14 trace, so no runtime verdict
-or producer output is available. Producer routes remain disabled pending
-verified resources and interfaces. Late flip samples are opaque black, and run-to-run
-progress varies; no fixed terminal park or harmful concurrent ring mutation is
-established. See `STATE.md` and `PROGRESS.md` Investigation 12.
+zero-crash gate passed. Interactive-menu acceptance is still open. The #9
+producer pass now ROUTES (`kProduce`) and the producer chain #9->#10 runs
+deterministically end to end with correctly-formatted zero-content output
+(G12-140; content is zero-input-driven because the 3D scene's HDR target has
+no writer in the chain population). The post-video park is largely mitigated:
+the fios2 completion worker now runs as a real guest thread and drives the
+engine-op pump through present gaps (G12-143..147, 2/4 non-parked vs ~1/10
+baseline); the residual stall is the main thread blocking on a host primitive
+inside some HLE call (park-time thread dump, G12-148). Translator gaps remain:
+#11 needs branch control flow, #14 its synthetic `{12 -> 2}` scalar binding,
+#22 packed-half edges; the atlas reader fails descriptor format 12/7, tile 14.
+See `STATE.md` and `PROGRESS.md` Investigation 12 (G12-143..149).
 
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 

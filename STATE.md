@@ -13,19 +13,20 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-13 (G12-139..148: worker TCB/pump/present-gate
-  fixes; park-time thread dump in - all threads kernel-wait, worker mid-pump)
-- **HEAD:** `fbd8317` (working tree modified) - **Tests:** clang-cl and MSVC CTest 5/5, 596 unit tests (2026-12-13)
+- **Last synced:** 2026-12-13 (G12-139..149: worker TCB/pump/present-gate
+  fixes; park-time thread dump + symbolization anchors in)
+- **HEAD:** `c551c42` (clean) - **Tests:** clang-cl and MSVC CTest 5/5, 599 unit tests (2026-12-13)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'`
 
 ## Milestone
 
 Phase 3 in progress. G7's 600s zero-crash gate passed; interactive-menu
 acceptance is open. Investigation 12: the producer chain #9->#10 runs
-deterministically end to end (G12-140), the park's root is narrowed to
-the engine-op delivery cadence (G12-143), and the translator gaps
-(#11 branch flow, #14 scalar binding) remain the route to real producer
-pixels. G7's arc-close record (4d5f64e) documents recognized routes.
+deterministically end to end (G12-140); the post-video park is largely
+mitigated (worker-side op pump, 2/4 non-parked vs ~1/10 baseline) but
+the main thread's host-side wait remains; translator gaps (#11 branch
+flow, #14 scalar binding) remain the route to real producer pixels.
+G7's arc-close record (4d5f64e) documents recognized routes.
 
 ## Boundary (next arc's door - the honest state of "menu renders")
 
@@ -39,13 +40,10 @@ target has no writer in the chain population.
 
 Plan #9 writes HDR page 184b100, #10 consumes it and writes HDR page
 17ec300, and #11 writes 17eaf00. THE PRODUCER CHAIN RUNS END TO END
-(G12-140): #9 executes with all three inputs runtime-decoded (the R32F
-scene target eb200000, a full-res R8_UINT mask layer at ebb00000, and a
-full-res RGBA16F at 17d9c0000) and writes a clean uniform-zero 960x540
-image (one nonzero word/pixel: RGB +0.0, alpha -0.0); #10's guard then
-PASSES and its tonemap runs, producing NaN/-0.0 (divide on zero input).
-Content is zero-input-driven - NOT a route or translation bug. #9's
-scene input is never written by any captured pass: it is the 3D
+(G12-140): #9 executes with all three inputs runtime-decoded and
+writes a clean uniform-zero 960x540 image; #10's guard PASSES and its
+tonemap runs (zero-input NaN/-0.0 - NOT a route or translation bug).
+#9's scene input is never written by any captured pass: it is the 3D
 renderer's HDR target (G12-141); the menu's atlas writers #11/#14 need
 no input target but DO need translator branch flow (#11) and the
 {12->2} scalar binding (#14). HDR targets are not selected for BGRA
@@ -84,9 +82,12 @@ reproduced (1/4 vs ~1/10 baseline). The join-op slot capture reads
 REUSED memory (floats) at the park - dead end. G12-148: the park-time
 thread dump is IN (joinpark hook calls DumpThreadsNow once per park
 episode; g12_thdump_run1): every thread kernel-waits except the fios2
-worker (mid-pump, guest+0x938f5f on its stack - by design). The main
-thread waits on a cond nobody signals; symbolization (exe base + map)
-is the next step to name it.
+worker (mid-pump, guest+0x938f5f on its stack - by design). G12-149:
+symbolization anchors (boot line logs main tid + exe base; the dump
+prints it too) - resolve rips offline as rip - base = flboot.map Rva.
+All parked tids sit in TWO cond families (0x1f51170 quiet, 0x1f70d88
+= registry+0x78 churn); the main thread's wait is NOT in the guest-
+cond trace - it blocks on a HOST primitive inside some HLE call.
 
 The nested probe shows only expected HLE fence/NOP self-consumption.
 Mode-14 tiling math is source-derived, not guest-byte proof.
@@ -111,15 +112,15 @@ Mode-14 tiling math is source-derived, not guest-byte proof.
 
 ## Blockers + open questions
 
-No external blocker. #9's output readback and #10's GPU execution/content
-remain open; #11/#14/#22 remain `kUnknown` (G12-58..137): #14's captured PS
-translates only with synthetic scalar binding `{12 -> 2}` (its runtime
-mapping and input page `17e9b00` availability are unproven), the #12 reader
-fails before the loop reaches #14, #11 needs branch control flow, #22 needs
-packed-half edges. The atlas rejects format 12/7 tile14; keep detiling
-blocked until producer pixels exist. Scalar-block rotation is open. Why
-resumed runs are rare (the guest submit loop dies with the wait-side
-contract satisfied) is open (G12-136/138/143).
+No external blocker. #10's OUTPUT CONTENT is open (its execution is
+proven, zero-input NaN/-0.0, G12-140/142); #11/#14/#22 remain `kUnknown`
+(G12-58..137): #14's captured PS translates only with synthetic scalar
+binding `{12 -> 2}` (its runtime mapping and input page `17e9b00`
+availability are unproven), the #12 reader fails before the loop reaches
+#14, #11 needs branch control flow, #22 needs packed-half edges. The
+atlas rejects format 12/7 tile14; keep detiling blocked until producer
+pixels exist. Scalar-block rotation is open. The park's residual
+frequency (2/4 parked) is the main thread's host-side wait (G12-148).
 
 ## Next actions (ordered)
 
@@ -136,7 +137,7 @@ contract satisfied) is open (G12-136/138/143).
 ## Retrieval map (read PROGRESS.md selectively)
 
 - Current investigations: PROGRESS.md "INVESTIGATION 12" (the park,
-  ledger rows G12-1/2 and G12-58..137), "ARC CLOSED" (the route
+  ledger rows G12-1/2 and G12-58..149), "ARC CLOSED" (the route
   narrative) and "G7-55..G7-58" (the ledger rows).
 - The chain-video arc: grep "CHAIN VIDEO LIVE" (d24c702/532e08e); the
   G7-54 arc: grep "G7-54" (bcd08c5/26525be/3eafcc8); the movie
