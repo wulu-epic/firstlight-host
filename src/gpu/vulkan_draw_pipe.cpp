@@ -6,6 +6,7 @@
 
 #include "gpu/draw_topology.h"
 #include "gpu/gnm_image_descriptor.h"
+#include "gpu/menu11_resources.h"
 
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
@@ -94,7 +95,11 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
   } else if (kind == InputKind::Chain) {
-    if (psAddr == 0x16da8d500ull) {
+    if (psAddr == 0x16dab7100ull) {
+      psIface.images = kMenu11Images;
+      psIface.samplers = kMenu11Samplers;
+      psIface.scalarBuffers = kMenu11Scalars;
+    } else if (psAddr == 0x16da8d500ull) {
       psIface.images = kCompositeImages;
       psIface.scalarBuffers = kHdrScalars;
     } else if (psAddr == 0x16da8c900ull) {

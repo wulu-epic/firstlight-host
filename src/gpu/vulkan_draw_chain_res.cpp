@@ -46,6 +46,7 @@ void VulkanDrawRenderer::DestroyChainTargets() {
   if (device_ == VK_NULL_HANDLE) return;
   rt_.vkDeviceWaitIdle(device_);
   DestroyChainTex();
+  DestroyMenu11Inputs();
   DestroyProduceInputs();
   for (int i = 0; i < chainCount_; ++i) {
     auto& t = chain_[i];

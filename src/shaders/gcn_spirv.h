@@ -21,6 +21,7 @@ struct PsResourceBinding {
     uint32_t binding;
     uint32_t epoch = 0;  // image descriptor version after a write to its SGPRs
     bool unsignedImage = false;  // integer IMAGE_LOAD results retain raw bits
+    uint32_t instructionDword = UINT32_MAX;  // optional SMRD site, else all sites
 };
 
 struct GcnSpirvIntr {

@@ -9,7 +9,7 @@
 
 namespace fl::shaders {
 uint32_t GcnSpirvCtx::VLoad(uint32_t idx) {
-    if (idx >= 32) return 0;
+    if (idx >= vRegCount) return 0;
     if (vVars[idx] == 0) {
         const uint32_t st[1] = {kStorageFunction};
         vVars[idx] = w.EmitOp(ptrF32Fn, kOpVariable, st, 1);
@@ -18,10 +18,17 @@ uint32_t GcnSpirvCtx::VLoad(uint32_t idx) {
 }
 
 void GcnSpirvCtx::VStore(uint32_t idx, uint32_t val) {
-    if (idx >= 32) return;
+    if (idx >= vRegCount) return;
     if (vVars[idx] == 0) {
         const uint32_t st[1] = {kStorageFunction};
         vVars[idx] = w.EmitOp(ptrF32Fn, kOpVariable, st, 1);
+    }
+    if (hasFlow) {
+        // Inactive lanes retain their previous VGPR value while scalar
+        // instructions continue to execute (Sea Islands EXEC semantics).
+        const uint32_t old = Load(vVars[idx], tF32);
+        const uint32_t operands[] = {CondBool(126), val, old};
+        val = w.EmitOp(tF32, kOpSelect, operands, 3);
     }
     w.OpStore(vVars[idx], val);
 }
@@ -103,7 +110,9 @@ uint32_t GcnSpirvCtx::SrcF32(const GcnInst& inst, uint32_t k, bool* ok) {
         return 0;
     }
     switch (o.field) {
-    case OperandField::VectorGpr: *ok = true; return VLoad(o.code);
+    case OperandField::VectorGpr:
+        if (o.code >= vRegCount) { *ok = false; return 0; }
+        *ok = true; return VLoad(o.code);
     case OperandField::ConstZero: *ok = true; return w.ConstF32(tF32, 0.0f);
     case OperandField::VccLo:
     case OperandField::ExecLo:
@@ -174,7 +183,7 @@ uint32_t GcnSpirvCtx::SrcU32(const GcnInst& inst, uint32_t k, bool* ok) {
     }
     switch (o.field) {
     case OperandField::VectorGpr: {
-        if (o.code >= 32) { *ok = false; return 0; }
+        if (o.code >= vRegCount) { *ok = false; return 0; }
         const uint32_t f = VLoad(o.code);
         *ok = true;
         return w.EmitOp(tU32, kOpBitcast, &f, 1);
@@ -298,9 +307,10 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         switch (op) {
         case 37: {  // v_add_i32: unsigned sum and carry in VCC
             if (inst.encoding != InstEncoding::VOP2 ||
-                inst.src[0].field != OperandField::SignedConstIntPos ||
+                (inst.src[0].field != OperandField::SignedConstIntPos &&
+                 inst.src[0].field != OperandField::SignedConstIntNeg) ||
                 inst.src[1].field != OperandField::VectorGpr ||
-                inst.src[1].code >= 32 || inst.dst[0].code >= 32) return false;
+                inst.src[1].code >= vRegCount || inst.dst[0].code >= vRegCount) return false;
             const uint32_t a = SrcU32(inst, 0, &ok);
             const uint32_t b = SrcU32(inst, 1, &ok);
             if (!ok) return false;
@@ -498,11 +508,11 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
                        field == OperandField::LiteralConst;
             };
             if (!supported(inst.src[0].field) || !supported(inst.src[2].field) ||
-                (inst.src[0].field == OperandField::VectorGpr && inst.src[0].code >= 32) ||
-                (inst.src[2].field == OperandField::VectorGpr && inst.src[2].code >= 32) ||
+                (inst.src[0].field == OperandField::VectorGpr && inst.src[0].code >= vRegCount) ||
+                (inst.src[2].field == OperandField::VectorGpr && inst.src[2].code >= vRegCount) ||
                 ((inst.src[0].field == OperandField::LiteralConst ||
                   inst.src[2].field == OperandField::LiteralConst) && !inst.hasLiteral) ||
-                inst.dst[0].code >= 32) return false;
+                inst.dst[0].code >= vRegCount) return false;
             const uint32_t a = SrcU32(inst, 0, &ok);
             const uint32_t addend = SrcU32(inst, 2, &ok);
             if (!ok) return false;
@@ -580,7 +590,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         case 8: {  // v_cvt_i32_f32: truncate, saturate, NaN to zero
             if (inst.encoding != InstEncoding::VOP1 ||
                 inst.src[0].field != OperandField::VectorGpr ||
-                inst.src[0].code >= 32 || inst.dst[0].code >= 32) return false;
+                inst.src[0].code >= 32 || inst.dst[0].code >= vRegCount) return false;
             const uint32_t value = VLoad(inst.src[0].code);
             const uint32_t zero = w.ConstF32(tF32, 0.0f);
             const uint32_t low = w.ConstF32(tF32, -2147483648.0f);
@@ -794,11 +804,17 @@ bool GcnSpirvCtx::EmitVopcCompare(const GcnInst& inst, uint32_t op) {
         const uint32_t zero = w.ConstU32(tU32, 0);
         const uint32_t ops[3] = {result, ones, zero};
         const uint32_t bits = w.EmitOp(tU32, kOpSelect, ops, 3);
-        SStore(dst, bits);
-        SStoreHi(dst, zero);
+        // A compare writes only lanes active in the old EXEC mask.
+        // CMPX additionally replaces EXEC with that masked result.
+        const uint32_t lowOps[] = {SLoad(126), bits};
+        const uint32_t highOps[] = {SLoadHi(126), bits};
+        const uint32_t low = w.EmitOp(tU32, kOpBitwiseAnd, lowOps, 2);
+        const uint32_t high = w.EmitOp(tU32, kOpBitwiseAnd, highOps, 2);
+        SStore(dst, low);
+        SStoreHi(dst, high);
         if (isX) {
-            SStore(126, bits);
-            SStoreHi(126, zero);
+            SStore(126, low);
+            SStoreHi(126, high);
         }
     } else {
         if (dst != 106) return false;

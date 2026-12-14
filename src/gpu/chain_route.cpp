@@ -22,6 +22,7 @@ constexpr uint64_t kAtlasPs = 0x16da98f00ull;
 // eb200000 image and two reloaded descriptors, writes the 960x540
 // float16 page #10 consumes.
 constexpr uint64_t kProducePs = 0x16da8c900ull;
+constexpr uint64_t kMenuProducePs = 0x16dab7100ull;
 // The video-present pass's scalar (descriptor/constant) block: the
 // SMRD loads reach dword 0x3a of the 256-byte block at ud12.
 constexpr size_t kVideoScalarBytes = 256;
@@ -84,6 +85,22 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.inputPage = src->baseAddress >> 8;
         return route;
     }
+    if (plan.psProgramAddress == kMenuProducePs) {
+        const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t pointer = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!entry || entry->type != 9 || entry->depth != 1 ||
+            entry->dataFormat != 12 || entry->numberFormat != 0 ||
+            entry->baseLevel != 0 || entry->lastLevel != 0 ||
+            (entry->baseAddress >> 8) == plan.mrtBasePage || pointer < 0x1000000ull ||
+            ((plan.color0.info >> 2) & 31u) != 12 ||
+            ((plan.color0.info >> 8) & 7u) != 7) return route;
+        route.cls = ChainPassClass::kMenuProducer;
+        route.inputPage = entry->baseAddress >> 8;
+        route.descPtrAddr = pointer;
+        route.scalarAddr = pointer;
+        route.scalarBytes = 128;
+        return route;
+    }
     if (plan.psProgramAddress == kProducePs) {
         // The entry T# (ud0..7): the measured R32F eb200000 image
         // (format 4 = 32, number 7 = float; G12-112 + the opengnm
@@ -117,6 +134,25 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         // The inline T# ud0..7 names the sampled BC texture.
         const auto tex = DecodeGnmImageDescriptor(ud.first<8>());
         if (!tex) return route;
+        if (tex->dataFormat == 12 && tex->numberFormat == 7) {
+            const auto& swizzle = tex->destinationSelect;
+            const bool identity = swizzle[0] == 4 && swizzle[1] == 5 &&
+                                  swizzle[2] == 6 && swizzle[3] == 7;
+            const bool swap = swizzle[0] == 6 && swizzle[1] == 5 &&
+                              swizzle[2] == 4 && swizzle[3] == 7;
+            if ((!identity && !swap) || tex->type != 9 || tex->depth != 1 ||
+                ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x05500000 || ud[11] != 0 ||
+                tex->baseLevel != 0 || tex->lastLevel != 0 ||
+                (tex->baseAddress >> 8) == plan.mrtBasePage ||
+                ((plan.color0.info >> 2) & 31u) != 12 ||
+                ((plan.color0.info >> 8) & 7u) != 7) return route;
+            route.cls = ChainPassClass::kAtlasHdr;
+            route.inputPage = tex->baseAddress >> 8;
+            route.texWidth = tex->width;
+            route.texHeight = tex->height;
+            route.texSwapRedBlue = swap;
+            return route;
+        }
         route.cls = ChainPassClass::kAtlas;
         route.texAddr = tex->baseAddress;
         route.texWidth = tex->width;

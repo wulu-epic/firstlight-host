@@ -152,6 +152,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_draw_chain.cpp
   src/gpu/vulkan_draw_chain_atlas.cpp
   src/gpu/vulkan_draw_chain_produce.cpp
+  src/gpu/vulkan_draw_chain_menu11.cpp
   src/gpu/vulkan_loader.cpp
   src/gpu/vulkan_swapchain.cpp
   src/gpu/vulkan_swapchain_teardown.cpp
@@ -271,6 +272,7 @@ add_executable(fl_tests
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
   tests/chain_route_test.cpp
+  tests/menu11_resources_test.cpp
   tests/gnm_image_descriptor_test.cpp
   tests/vulkan_draw_pipe_test.cpp
   tests/vulkan_draw_matrix_test.cpp

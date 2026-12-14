@@ -83,25 +83,45 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
 
 bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
                           uint32_t count, const GcnSpirvIntr& iface,
-                          uint32_t* buffers) {
+                          const std::vector<uint32_t>& instDwords,
+                          std::vector<uint32_t>* buffers) {
+    std::vector<uint32_t> declared(iface.scalarBuffers.size());
     for (uint32_t i = 0; i < count; ++i) {
         const auto& inst = insts[i];
         if (inst.encoding != InstEncoding::SMRD) continue;
         const uint32_t base = inst.src[0].code;
-        const auto binding = std::ranges::find(
-            iface.scalarBuffers, base, &PsResourceBinding::sgpr);
-        // Both load families read our bound descriptor/constant
-        // buffer: the s_load family (ops 0-7, the chain PS's T#/V#
-        // fetches) and the s_buffer_load family (ops 8-12). In our
-        // model both fetch dword[imm+i] of the bound memory.
-        if (inst.opcode > 12 || !inst.smrdImm ||
-            base > 100 || inst.dst[0].code + inst.smrdCount > 104 ||
-            binding == iface.scalarBuffers.end()) {
-            return false;
+        size_t selected = iface.scalarBuffers.size();
+        size_t fallback = iface.scalarBuffers.size();
+        for (size_t j = 0; j < iface.scalarBuffers.size(); ++j) {
+            const auto& binding = iface.scalarBuffers[j];
+            if (binding.sgpr != base) continue;
+            if (binding.instructionDword == instDwords[i]) {
+                if (selected != iface.scalarBuffers.size() &&
+                    iface.scalarBuffers[selected].binding != binding.binding) return false;
+                selected = j;
+            } else if (binding.instructionDword == UINT32_MAX) {
+                if (fallback != iface.scalarBuffers.size() &&
+                    iface.scalarBuffers[fallback].binding != binding.binding) return false;
+                fallback = j;
+            }
         }
-        if (buffers[base] == 0) {
-            buffers[base] = c.RegScalarBuf(iface.samplerSet, binding->binding);
+        if (selected == iface.scalarBuffers.size()) selected = fallback;
+        if (inst.opcode > 12 || !inst.smrdImm || base > 100 ||
+            inst.dst[0].code + inst.smrdCount > 104 ||
+            selected == iface.scalarBuffers.size()) return false;
+        if (declared[selected] == 0) {
+            for (size_t j = 0; j < declared.size(); ++j) {
+                if (declared[j] != 0 && iface.scalarBuffers[j].binding ==
+                                            iface.scalarBuffers[selected].binding) {
+                    declared[selected] = declared[j];
+                    break;
+                }
+            }
+            if (declared[selected] == 0)
+                declared[selected] = c.RegScalarBuf(iface.samplerSet,
+                                                    iface.scalarBuffers[selected].binding);
         }
+        (*buffers)[i] = declared[selected];
     }
     return true;
 }
@@ -158,7 +178,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             if (Vop3HasModifiers(inst) || dst >= 104 || (dst & 1u) != 0 ||
                 inst.src[0].field != OperandField::ConstZero ||
                 inst.src[1].field != OperandField::VectorGpr ||
-                inst.src[1].code >= 32) return false;
+                inst.src[1].code >= c.vRegCount) return false;
             const uint32_t a = c.SrcU32(inst, 0, &ok);
             const uint32_t b = c.SrcU32(inst, 1, &ok);
             if (!ok) return false;
@@ -175,14 +195,14 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             constexpr uint64_t kNegSrc1 = 1ull << 62;
             const bool scalarOk =
                 (scalar.field == OperandField::ScalarGpr && scalar.code < 104) ||
-                (scalar.field == OperandField::VectorGpr && scalar.code < 32);
+                (scalar.field == OperandField::VectorGpr && scalar.code < c.vRegCount);
             if ((inst.hex & (kVop3ModifierMask & ~(kAbsSrc1 | kNegSrc1))) != 0 ||
                 inst.dst[0].code != 106 ||
                 !scalarOk ||
                 (!c.hasFlow && scalar.field == OperandField::ScalarGpr &&
                  scalar.code >= 8 && c.sLoaded[scalar.code] == 0 &&
                  c.sConstSet[scalar.code] == 0) ||
-                vector.field != OperandField::VectorGpr || vector.code >= 32) {
+                vector.field != OperandField::VectorGpr || vector.code >= c.vRegCount) {
                 return false;
             }
             const uint32_t a = c.SrcF32(inst, 0, &ok);
@@ -192,7 +212,18 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             if ((inst.hex & kNegSrc1) != 0) b = c.w.EmitOp(c.tF32, kOpFNegate, &b, 1);
             const uint32_t operands[] = {a, b};
             const uint32_t result = c.w.EmitOp(c.tBool, kOpFOrdLessThan, operands, 2);
-            c.w.OpStore(c.vccVar, result);
+            if (c.hasFlow) {
+                const uint32_t ones = c.w.ConstU32(c.tU32, 0xffffffffu);
+                const uint32_t zero = c.w.ConstU32(c.tU32, 0);
+                const uint32_t select[] = {result, ones, zero};
+                const uint32_t bits = c.w.EmitOp(c.tU32, kOpSelect, select, 3);
+                const uint32_t low[] = {c.SLoad(126), bits};
+                const uint32_t high[] = {c.SLoadHi(126), bits};
+                c.SStore(106, c.w.EmitOp(c.tU32, kOpBitwiseAnd, low, 2));
+                c.SStoreHi(106, c.w.EmitOp(c.tU32, kOpBitwiseAnd, high, 2));
+            } else {
+                c.w.OpStore(c.vccVar, result);
+            }
             return true;
         }
         // v_sub_f32 with the VOP3 modifiers: the clamp = the saturate
@@ -275,7 +306,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             // Array images, texture failure, and LWE need additional handling.
             constexpr uint64_t kUnsupportedFlags =
                 (1ull << 14) | (1ull << 16) | (1ull << 17);
-            if (addr > 29 || (inst.hex & kUnsupportedFlags) != 0) return false;
+            if (addr + 2 >= c.vRegCount || (inst.hex & kUnsupportedFlags) != 0) return false;
             const uint32_t xFloat = c.VLoad(addr);
             const uint32_t yFloat = c.VLoad(addr + 1);
             const uint32_t lodFloat = c.VLoad(addr + 2);
@@ -291,8 +322,9 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             const uint32_t siOps[2] = {img, smp};
             const uint32_t si =
                 c.w.EmitOp(c.tSampImg, kOpSampledImage, siOps, 2);
+            if (addr + 1 >= c.vRegCount) return false;
             const uint32_t u0 = c.VLoad(addr);
-            const uint32_t u1 = c.VLoad(addr + 1 < 32 ? addr + 1 : addr);
+            const uint32_t u1 = c.VLoad(addr + 1);
             const uint32_t uvOps[2] = {u0, u1};
             const uint32_t uv =
                 c.w.EmitOp(c.tV2, kOpCompositeConstruct, uvOps, 2);
@@ -314,6 +346,9 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         // every component store (the discarded-sample black).
         const uint32_t dmask = (inst.hex >> 8) & 0xFu;
         uint32_t destination = inst.dst[0].code;
+        uint32_t outputCount = 0;
+        for (uint32_t comp = 0; comp < 4; ++comp) outputCount += (dmask >> comp) & 1u;
+        if (destination >= c.vRegCount || outputCount > c.vRegCount - destination) return false;
         for (uint32_t comp = 0; comp < 4; ++comp) {
             if ((dmask & (1u << comp)) == 0) continue;
             const uint32_t ex[2] = {res, comp};
@@ -463,7 +498,7 @@ struct FlowEmitter {
     // scalar-register variables.
     bool EmitScalarLoad(uint32_t d) {
         const GcnInst& inst = *InstAt(d);
-        const uint32_t buffer = scalarBuffers[inst.src[0].code];
+        const uint32_t buffer = scalarBuffers[InstAt(d) - insts];
         const uint32_t image = c.Load(buffer, c.tScalarBuf);
         for (uint32_t i = 0; i < inst.smrdCount; ++i) {
             const uint32_t index = c.w.ConstU32(c.tU32, inst.smrdOffset + i);
@@ -680,6 +715,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     GcnSpirvCtx c;
     c.model = kModelFragment;
     c.hasFlow = flow;
+    if (!c.ConfigureVectorRegisters(insts, count)) return false;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     uint32_t inputVars[8] = {};
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
@@ -703,8 +739,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         std::ranges::fill(images, image);
         samplers[0] = c.RegSampler(iface.samplerSet, iface.samplerBinding + 1);
     }
-    uint32_t scalarBuffers[104] = {};
-    if (!DeclareScalarBuffers(c, insts, count, iface, scalarBuffers)) {
+    std::vector<uint32_t> scalarBuffers(count);
+    if (!DeclareScalarBuffers(c, insts, count, iface, instDwords, &scalarBuffers)) {
         if (std::getenv("FL_FLOW_TRACE") != nullptr)
             std::cerr << "flow: DeclareScalarBuffers failed\n";
         return false;
@@ -717,7 +753,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     if (flow) {
         FlowEmitter em{c, insts, instDwords.data(), count, &flowPlan,
                        inputVars, usedAttrs, images.data(),
-                       unsignedImages.data(), samplers, scalarBuffers,
+                       unsignedImages.data(), samplers, scalarBuffers.data(),
                        outVar, useSlots, {}, 0, false};
         for (uint32_t d : flowPlan.blockStarts) {
             if (d != 0) em.labels.push_back({d, c.w.Id()});
@@ -742,7 +778,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             const auto& inst = insts[i];
             if (inst.encoding == InstEncoding::SMRD) {
                 if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
-                EmitScalarBufferLoad(c, inst, scalarBuffers[inst.src[0].code]);
+                EmitScalarBufferLoad(c, inst, scalarBuffers[i]);
                 continue;
             }
             const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;

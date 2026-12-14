@@ -244,3 +244,58 @@ TEST(chain_route_hdr_producer_requires_float_image_and_scalar_buffer) {
     plan.userDataPs[10] = 0;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
+
+TEST(chain_route_menu11_requires_expected_entry_and_descriptor_pointer) {
+    uint32_t ud[16]{};
+    ud[0] = 0x00123400;
+    ud[1] = 12u << 20;
+    ud[2] = (63u << 14) | 127u;
+    ud[3] = 0x90e00f2eu;
+    ud[4] = 127u << 13;
+    ud[12] = 0x12340000;
+    auto plan = PlanWithPs(0x16dab7100ull, ud);
+    plan.color0.info = (12u << 2) | (7u << 8);
+    plan.mrtBasePage = 0x234500;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kMenuProducer);
+    CHECK_EQ(route.inputPage, 0x00123400ull);
+    CHECK_EQ(route.descPtrAddr, 0x12340000ull);
+    plan.userDataPs[12] = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[12] = ud[12];
+    plan.color0.info = 10u << 2;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.color0.info = (12u << 2) | (7u << 8);
+    plan.mrtBasePage = ud[0];
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
+TEST(chain_route_atlas_float_reader_uses_host_target) {
+    using namespace fl::gpu;
+    uint32_t ud[16]{};
+    ud[0] = 0x00234000;
+    ud[1] = (12u << 20) | (7u << 26);
+    ud[2] = (31u << 14) | 63u;
+    ud[3] = 0x90e00f2e;
+    ud[4] = 63u << 13;
+    ud[8] = 0x892;
+    ud[9] = 0xfff000;
+    ud[10] = 0x05500000;
+    auto plan = PlanWithPs(0x16da98f00ull, ud);
+    plan.color0.info = (12u << 2) | (7u << 8);
+    plan.mrtBasePage = 0x00345000;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kAtlasHdr);
+    CHECK_EQ(route.inputPage, 0x234000ull);
+    CHECK_EQ(route.targetPage, 0x345000ull);
+    CHECK_EQ(route.texWidth, 64u);
+    CHECK(route.texSwapRedBlue);
+    plan.userDataPs[10] = 0x05000000;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[10] = ud[10];
+    plan.mrtBasePage = ud[0];
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.mrtBasePage = 0x00345000;
+    plan.userDataPs[3] = (plan.userDataPs[3] & ~0xfffu) | 0xf24u;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}

@@ -8,6 +8,7 @@
 #include "../base/log.h"
 #include "../gpu/chain_route.h"
 #include "../gpu/gnm_image_descriptor.h"
+#include "../gpu/menu11_resources.h"
 #include "../gpu/vulkan_draw.h"
 #include "libgnm_queue.h"
 #include "libgnm_shblob.h"
@@ -106,6 +107,43 @@ bool AtlasRouteTraceEnabled() {
 #endif
 }
 
+// Temporary G12-162: bounded source census at #11 plan execution.
+void TraceMenu11Inputs(const fl::gpu::DrawPlan& plan) {
+    if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16dab7100ull) return;
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const uint64_t table = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
+    if (!ReadableRange(table, 128)) {
+        FL_LOG("[g12-menu11-input] descriptor block unreadable");
+        return;
+    }
+    uint32_t block[32]{};
+    std::memcpy(block, reinterpret_cast<const void*>(table), sizeof(block));
+    auto census = [](const char* name, uint64_t addr, size_t bytes) {
+        if (bytes == 0 || bytes > 32u * 1024u * 1024u || !ReadableRange(addr, bytes)) {
+            FL_LOG("[g12-menu11-input] %s addr=%llx bytes=%zu unreadable", name,
+                   static_cast<unsigned long long>(addr), bytes);
+            return;
+        }
+        const auto* p = reinterpret_cast<const uint8_t*>(addr);
+        size_t nonzero = 0;
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t i = 0; i < bytes; ++i) { nonzero += p[i] != 0; hash = (hash ^ p[i]) * 1099511628211ull; }
+        FL_LOG("[g12-menu11-input] %s addr=%llx bytes=%zu nonzero=%zu fnv=%llx", name,
+               static_cast<unsigned long long>(addr), bytes, nonzero,
+               static_cast<unsigned long long>(hash));
+    };
+    const auto entry = fl::gpu::DecodeGnmImageDescriptor(std::span(plan.userDataPs).first<8>());
+    const auto prior = fl::gpu::DecodeGnmImageDescriptor(std::span<const uint32_t,8>(block + 8, 8));
+    if (entry) census("entry-storage-span", entry->baseAddress, fl::gpu::Menu11GuestStorageBytes(*entry));
+    if (prior) census("history-storage-span", prior->baseAddress, fl::gpu::Menu11GuestStorageBytes(*prior));
+    for (unsigned offset : {20u, 24u, 28u}) {
+        const auto b = fl::gpu::DecodeGnmBufferDescriptor(std::span<const uint32_t,4>(block + offset,4));
+        if (b) census(offset == 20 ? "scalar50" : offset == 24 ? "scalar60" : "scalar70", b->baseAddress, static_cast<size_t>(b->ByteSize()));
+    }
+}
+
 // G7 investigation 11: the title composite is a sequence of
 // fullscreen passes ping-ponging between the game's own targets. This
 // executes them offscreen in plan order (sampling the image ud_PS_0
@@ -119,6 +157,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     int rendered = 0;
     uint64_t lastTarget = 0;
     for (const auto& plan : plans) {
+        TraceMenu11Inputs(plan);
         if (rendered >= kMaxPasses) break;
         // The fullscreen composite passes and the UI-atlas quads are
         // the two executed title shapes (the route decides which).
@@ -133,7 +172,21 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // The per-program routing (chain_route.cpp): each composite
         // program carries its own resource surface.
         auto route = fl::gpu::RouteChainPass(plan);
+        if (AtlasRouteTraceEnabled() && plan.psProgramAddress == 0x16da98f00ull) {
+            const auto t = fl::gpu::DecodeGnmImageDescriptor(std::span(plan.userDataPs).first<8>());
+            static bool hdrAtlasProbe = false;
+            if (!hdrAtlasProbe && t && t->dataFormat == 12 && t->numberFormat == 7) {
+                hdrAtlasProbe = true;
+                FL_LOG("[g12-atlashdr] route=%u input=%llx target=%x sampler=%08x,%08x,%08x,%08x",
+                       static_cast<unsigned>(route.cls),
+                       static_cast<unsigned long long>(t->baseAddress >> 8), plan.mrtBasePage,
+                       plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11]);
+            }
+        }
         if (route.cls == fl::gpu::ChainPassClass::kUnknown) continue;
+        if (route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
+            (!fl::gpu::IsTitleAtlasPass(plan) || !renderer.HasChainTarget(route.inputPage)))
+            continue;
         // The composite in its SPLASH role samples a decoded I420
         // surface - the movie path above owns that case (the special
         // case folded into the chain keeps the movie's own input
@@ -381,16 +434,20 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             break;
         }
         if (route.cls == fl::gpu::ChainPassClass::kProduce ||
-            route.cls == fl::gpu::ChainPassClass::kHdrComposite) {
+            route.cls == fl::gpu::ChainPassClass::kHdrComposite ||
+            route.cls == fl::gpu::ChainPassClass::kMenuProducer ||
+            route.cls == fl::gpu::ChainPassClass::kAtlasHdr) {
             // Bounded once-per-class HDR readback: the producer chain's
             // intermediates have no display path - the nonzero census
             // and checksum are the execution verdict (the flip
             // evidence rules: content, not PrintWindow guesses).
             static bool produceRead = false;
             static bool hdrRead = false;
-            bool& done =
-                route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead
-                                                               : hdrRead;
+            static bool menuRead = false;
+            static bool atlasHdrRead = false;
+            bool& done = route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
+                         route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
+                         route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead : hdrRead;
             if (!done) {
                 done = true;
                 const uint32_t rw = plan.color0.width;
@@ -405,6 +462,20 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         reinterpret_cast<const uint8_t*>(pixels.data());
                     for (size_t i = 0; i < pixels.size() * 2; ++i) {
                         hash = (hash ^ bytes[i]) * 1099511628211ull;
+                    }
+                    if (route.cls == fl::gpu::ChainPassClass::kMenuProducer) {
+                        size_t finiteRgb = 0, nanRgb = 0;
+                        for (size_t i = 0; i < pixels.size(); ++i) {
+                            if ((i & 3u) == 3u) continue;
+                            const uint16_t magnitude = pixels[i] & 0x7fffu;
+                            if ((magnitude & 0x7c00u) == 0x7c00u) {
+                                nanRgb += (magnitude & 0x03ffu) != 0;
+                            } else {
+                                finiteRgb += magnitude != 0;
+                            }
+                        }
+                        FL_LOG("[g12-menu11] rgb-finite-nonzero=%zu rgb-nan=%zu pixels=%zu",
+                               finiteRgb, nanRgb, pixels.size() / 4);
                     }
                     FL_LOG("[g12-produce] readback cls=%u mrt=%llx %ux%u "
                            "nonzero16=%zu/%zu fnv=%016llx head=%04x %04x "
@@ -422,7 +493,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
         }
         if (route.cls != fl::gpu::ChainPassClass::kHdrComposite &&
-            route.cls != fl::gpu::ChainPassClass::kProduce)
+            route.cls != fl::gpu::ChainPassClass::kProduce &&
+            route.cls != fl::gpu::ChainPassClass::kMenuProducer &&
+            route.cls != fl::gpu::ChainPassClass::kAtlasHdr)
             lastTarget = plan.mrtBasePage;
         if (++rendered >= kMaxPasses) break;
     }

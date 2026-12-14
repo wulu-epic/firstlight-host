@@ -519,3 +519,27 @@ TEST(decode_probe_chain_vop2_words) {
                     s[i].hasLiteral ? s[i].literalDword : 0u);
     }
 }
+
+TEST(translate_cached_distinguishes_scalar_load_sites) {
+    using namespace fl::shaders;
+    GcnInst insts[2]{};
+    for (auto& inst : insts) {
+        inst.encoding = InstEncoding::SMRD;
+        inst.opcode = 0;
+        inst.lengthDwords = 1;
+        inst.smrdImm = true;
+        inst.smrdCount = 1;
+        inst.src[0] = {OperandField::ScalarGpr, 12};
+        inst.dst[0] = {OperandField::ScalarGpr, 4};
+    }
+    const PsResourceBinding valid[] = {{12, 3, 0, false, 0}, {12, 4, 0, false, 1}};
+    const PsResourceBinding missing[] = {{12, 3, 0, false, 0}, {12, 4, 0, false, 2}};
+    GcnSpirvIntr iface{};
+    iface.scalarBuffers = valid;
+    ShaderCache cache;
+    std::vector<uint32_t> module;
+    CHECK(TranslateCached(insts, 2, true, &module, &cache, nullptr, &iface));
+    iface.scalarBuffers = missing;
+    CHECK(!TranslateCached(insts, 2, true, &module, &cache, nullptr, &iface));
+    CHECK_EQ(cache.Hits(), 0u);
+}

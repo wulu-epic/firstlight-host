@@ -121,6 +121,11 @@ namespace fl::gpu {
   X(vkDestroySwapchainKHR)        \
   X(vkGetSwapchainImagesKHR)
 
+// The name of a VkResult enum value ("VK_ERROR_DEVICE_LOST", ...) for
+// value-carrying diagnostics (skill 7.4); "VK_RESULT_<n>" for values
+// outside the known range (driver-extended codes).
+const char* VkResultString(VkResult result);
+
 struct VulkanRt {
   // Loads the runtime and resolves the null-instance core (the only
   // functions vkGetInstanceProcAddr(nullptr, ...) may return).  Returns

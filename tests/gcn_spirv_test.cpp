@@ -1704,3 +1704,189 @@ TEST(gcn_spirv_ps_flow_rejects_unsupported_sopp) {
         CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
     }
 }
+
+TEST(gcn_spirv_ps_scalar_loads_can_bind_distinct_instruction_sites) {
+    using namespace fl::shaders;
+    GcnInst insts[2]{};
+    for (auto& inst : insts) {
+        inst.encoding = InstEncoding::SMRD;
+        inst.opcode = 0;
+        inst.lengthDwords = 1;
+        inst.smrdImm = true;
+        inst.smrdCount = 1;
+        inst.src[0] = {OperandField::ScalarGpr, 12};
+        inst.dst[0] = {OperandField::ScalarGpr, 4};
+    }
+    const PsResourceBinding buffers[] = {{12, 3, 0, false, 0},
+                                         {12, 4, 0, false, 1}};
+    GcnSpirvIntr iface{};
+    iface.scalarBuffers = buffers;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 2, iface, &module));
+    uint32_t vars[2]{}, loaded[2]{}, seen = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const uint32_t op = module[i] & 0xffffu;
+        if (op == 71 && module[i + 2] == 33 && (module[i + 3] == 3 || module[i + 3] == 4))
+            vars[module[i + 3] - 3] = module[i + 1];
+        if (op == 61) for (uint32_t j = 0; j < 2; ++j)
+            if (vars[j] && module[i + 3] == vars[j]) loaded[j] = module[i + 2];
+        if (op == 95) for (uint32_t j = 0; j < 2; ++j)
+            if (loaded[j] && module[i + 3] == loaded[j]) seen |= 1u << j;
+    }
+    CHECK_EQ(seen, 3u);
+    iface.scalarBuffers = std::span(buffers, 1);
+    CHECK(!TranslatePsToSpirv(insts, 2, iface, &module));
+    const PsResourceBinding ambiguous[] = {{12, 3, 0, false, 0},
+                                           {12, 5, 0, false, 0},
+                                           {12, 4, 0, false, 1}};
+    iface.scalarBuffers = ambiguous;
+    CHECK(!TranslatePsToSpirv(insts, 2, iface, &module));
+}
+
+TEST(gcn_spirv_ps_flow_scalar_loads_use_instruction_sites) {
+    using namespace fl::shaders;
+    GcnInst insts[4]{};
+    for (auto& inst : insts) inst.lengthDwords = 1;
+    for (int n : {0, 2}) {
+        insts[n].encoding = InstEncoding::SMRD;
+        insts[n].opcode = 0;
+        insts[n].smrdImm = true;
+        insts[n].smrdCount = 1;
+        insts[n].src[0] = {OperandField::ScalarGpr, 12};
+        insts[n].dst[0] = {OperandField::ScalarGpr, 4};
+    }
+    insts[1].encoding = InstEncoding::SOPP;
+    insts[1].opcode = 6;
+    insts[1].hex = 1;
+    insts[3].encoding = InstEncoding::SOPP;
+    insts[3].opcode = 1;
+    const PsResourceBinding buffers[] = {{12, 3, 0, false, 0}, {12, 4, 0, false, 2}};
+    GcnSpirvIntr iface{};
+    iface.scalarBuffers = buffers;
+    std::vector<uint32_t> m;
+    CHECK(TranslatePsToSpirv(insts, 4, iface, &m));
+    CHECK(HasOpWord(m, 247));
+    uint32_t vars[2]{}, loads[2]{}, seen = 0;
+    for (size_t i = 5; i < m.size(); i += m[i] >> 16) {
+        const auto op = m[i] & 0xffffu;
+        if (op == 71 && m[i + 2] == 33 && (m[i + 3] == 3 || m[i + 3] == 4))
+            vars[m[i + 3] - 3] = m[i + 1];
+        if (op == 61) for (uint32_t j = 0; j < 2; ++j)
+            if (vars[j] && m[i + 3] == vars[j]) loads[j] = m[i + 2];
+        if (op == 95) for (uint32_t j = 0; j < 2; ++j)
+            if (loads[j] && m[i + 3] == loads[j]) seen |= 1u << j;
+    }
+    CHECK_EQ(seen, 3u);
+}
+
+TEST(gcn_spirv_ps_flow_vop3_compare_updates_scalar_vcc) {
+    using namespace fl::shaders;
+    GcnInst insts[4]{};
+    for (auto& inst : insts) inst.lengthDwords = 1;
+    insts[0].encoding = InstEncoding::VOP3;
+    insts[0].opcode = 1;
+    insts[0].dst[0] = {OperandField::VectorGpr, 106};
+    insts[0].src[0] = {OperandField::ScalarGpr, 0};
+    insts[0].src[1] = {OperandField::VectorGpr, 1};
+    insts[1].encoding = InstEncoding::SOPP;
+    insts[1].opcode = 6;
+    insts[1].hex = 1;
+    insts[2].encoding = InstEncoding::SOPP;
+    insts[2].opcode = 0;
+    insts[3].encoding = InstEncoding::SOPP;
+    insts[3].opcode = 1;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
+    uint32_t compare = 0, mask = 0, activeMask = 0;
+    bool stored = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const auto op = module[i] & 0xffffu;
+        if (op == 184) compare = module[i + 2];
+        if (op == 169 && module[i + 3] == compare && compare) mask = module[i + 2];
+        if (op == 199 && mask && (module[i + 3] == mask || module[i + 4] == mask))
+            activeMask = module[i + 2];
+        if (op == 62 && module[i + 2] == activeMask && activeMask) stored = true;
+    }
+    CHECK(stored);
+}
+
+TEST(gcn_spirv_ps_cmpx_masks_compare_with_existing_exec) {
+    using namespace fl::shaders;
+    GcnInst insts[4]{};
+    for (auto& inst : insts) inst.lengthDwords = 1;
+    insts[0].encoding = InstEncoding::VOPC;
+    insts[0].opcode = 214; // cmpx_ge_u32
+    insts[0].src[0] = {OperandField::SignedConstIntPos, 2};
+    insts[0].src[1] = {OperandField::VectorGpr, 0};
+    insts[1].encoding = InstEncoding::SOPP;
+    insts[1].opcode = 8;
+    insts[1].hex = 1;
+    insts[2].encoding = InstEncoding::SOPP;
+    insts[2].opcode = 0;
+    insts[3].encoding = InstEncoding::SOPP;
+    insts[3].opcode = 1;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
+    CHECK(CountOpWord(module, 199) >= 2u); // prior EXEC low/high AND comparison
+}
+
+TEST(gcn_spirv_ps_flow_vector_write_is_exec_predicated) {
+    using namespace fl::shaders;
+    GcnInst insts[4]{};
+    for (auto& inst : insts) inst.lengthDwords = 1;
+    insts[0].encoding = InstEncoding::VOP1;
+    insts[0].opcode = 1; // v_mov_b32
+    insts[0].src[0] = {OperandField::SignedConstIntPos, 1};
+    insts[0].dst[0] = {OperandField::VectorGpr, 3};
+    insts[1].encoding = InstEncoding::SOPP;
+    insts[1].opcode = 8;
+    insts[1].hex = 1;
+    insts[2].encoding = InstEncoding::SOPP;
+    insts[2].opcode = 0;
+    insts[3].encoding = InstEncoding::SOPP;
+    insts[3].opcode = 1;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 169)); // select new or old VGPR by EXEC
+}
+
+TEST(gcn_spirv_ps_v_add_i32_accepts_negative_inline_integer) {
+    using namespace fl::shaders;
+    GcnInst inst{};
+    inst.encoding = InstEncoding::VOP2;
+    inst.opcode = 37;
+    inst.src[0] = {OperandField::SignedConstIntNeg, 194};
+    inst.src[1] = {OperandField::VectorGpr, 3};
+    inst.dst[0] = {OperandField::VectorGpr, 4};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 128)); // OpIAdd preserves modulo-32 result
+    bool minusTwo = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 43 && (module[i] >> 16) == 4 && module[i + 3] == 0xfffffffeu)
+            minusTwo = true;
+    CHECK(minusTwo);
+}
+
+TEST(gcn_spirv_ps_supports_vector_registers_above_31) {
+    using namespace fl::shaders;
+    GcnInst inst{};
+    inst.encoding = InstEncoding::VOP2;
+    inst.opcode = 8;
+    inst.src[0] = {OperandField::VectorGpr, 33};
+    inst.src[1] = {OperandField::VectorGpr, 1};
+    inst.dst[0] = {OperandField::VectorGpr, 34};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool validMul = false;
+    uint32_t variables = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const auto op = module[i] & 0xffffu;
+        if (op == 59 && module[i + 3] == 7) ++variables;
+        if (op == 133) validMul = module[i + 3] != 0 && module[i + 4] != 0;
+    }
+    CHECK(variables >= 35);
+    CHECK(validMul);
+    inst.src[0].code = 256;
+    CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+}

@@ -135,6 +135,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->scalarBuffers.size()));
         for (const auto& buffer : psIface->scalarBuffers) {
             ifaceHash = Mix(Mix(ifaceHash, buffer.sgpr), buffer.binding);
+            ifaceHash = Mix(ifaceHash, buffer.instructionDword);
         }
     }
     ShaderKey key{programHash, LayoutHash(isa, count) ^ ifaceHash};

@@ -108,7 +108,7 @@ bool VulkanDrawRenderer::Init() {
     return false;
   }
   // The stage-independent pipeline scaffolding.
-  VkDescriptorSetLayoutBinding binds[9] = {};
+  VkDescriptorSetLayoutBinding binds[12] = {};
   binds[0].binding = 0;  // the PS sampled image
   binds[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   binds[0].descriptorCount = 1;
@@ -139,9 +139,13 @@ bool VulkanDrawRenderer::Init() {
               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   binds[8] = {8, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1,
               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  // #11: a second sampler plus two additional scalar texel buffers.
+  binds[9] = {9, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  binds[10] = {10, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  binds[11] = {11, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dli{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 9;
+  dli.bindingCount = 12;
   dli.pBindings = binds;
   if (rt_.vkCreateDescriptorSetLayout(device_, &dli, nullptr, &dsl_) !=
       VK_SUCCESS) {
@@ -176,11 +180,11 @@ bool VulkanDrawRenderer::Init() {
   }
   VkDescriptorPoolSize sizes[3] = {};
   sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  sizes[0].descriptorCount = 3;
+  sizes[0].descriptorCount = 4;
   sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-  sizes[1].descriptorCount = 1;
+  sizes[1].descriptorCount = 2;
   sizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-  sizes[2].descriptorCount = 3;
+  sizes[2].descriptorCount = 6;
   VkDescriptorPoolCreateInfo dpi{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   dpi.poolSizeCount = 3;

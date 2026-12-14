@@ -21,6 +21,8 @@ enum class ChainPassClass {
     kHdrComposite,  // float intermediate with an additional scalar buffer
     kProduce,       // the upstream HDR producer (three epoch image
                     // bindings + two scalar buffers; feeds kHdrComposite)
+    kMenuProducer,  // #11: branching HDR atlas producer
+    kAtlasHdr,      // atlas sampling a previously rendered HDR target
     kAtlas,         // the UI-atlas quad (samples a BC1/BC3 texture)
 };
 

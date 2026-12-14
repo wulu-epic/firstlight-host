@@ -136,8 +136,26 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   const int h = job_.height;
   const auto& route = job_.route;
   job_.failureStage = nullptr;
-  const auto fail = [&](const char* stage) {
+  // Value-carrying failures (skill 7.4): every Vulkan-call failure
+  // carries its VkResult so the G12-186 class (a queue wait that
+  // failed without naming the result) is one trip, not two.
+  constexpr VkResult kNoVkResult = VK_RESULT_MAX_ENUM;
+  const auto fail = [&](const char* stage,
+                        VkResult rc = kNoVkResult) {
     if (job_.failureStage == nullptr) job_.failureStage = stage;
+    if (route.cls == ChainPassClass::kMenuProducer) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        if (rc == kNoVkResult) {
+          FL_LOG("[g12-menu11] failure stage=%s", job_.failureStage);
+        } else {
+          FL_LOG("[g12-menu11] failure stage=%s vkrc=%d (%s)",
+                 job_.failureStage, static_cast<int>(rc),
+                 VkResultString(rc));
+        }
+      }
+    }
     LogAtlasFailureOnce(job_.plan, route, job_.failureStage, chainCount_,
                         kChainTargets, stageBytes());
     return false;
@@ -146,7 +164,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // at the same geometry - the shared upload buffer is the point).
   const VkFormat targetFormat =
       route.cls == ChainPassClass::kHdrComposite ||
-              route.cls == ChainPassClass::kProduce
+              route.cls == ChainPassClass::kProduce ||
+              route.cls == ChainPassClass::kMenuProducer ||
+              route.cls == ChainPassClass::kAtlasHdr
           ? VK_FORMAT_R16G16B16A16_SFLOAT : kChainFormat;
   if (!EnsureObjects(w, h, targetFormat)) return fail("ensure render objects");
   // ADR-023: the first pipeline compile runs in the canary child; a
@@ -178,17 +198,19 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     inputView = entryView;
   } else if (route.cls == ChainPassClass::kComposite ||
-      route.cls == ChainPassClass::kHdrComposite) {
+      route.cls == ChainPassClass::kHdrComposite || route.cls == ChainPassClass::kAtlasHdr) {
     auto* in = FindChainTarget(route.inputPage);
-    if (in == nullptr || !in->valid || (route.cls == ChainPassClass::kHdrComposite &&
+    const bool hdrInput = route.cls == ChainPassClass::kHdrComposite ||
+                          route.cls == ChainPassClass::kAtlasHdr;
+    if (in == nullptr || !in->valid || (hdrInput &&
                           in->format != VK_FORMAT_R16G16B16A16_SFLOAT))
       return fail("composite input target missing or incompatible");
-    if (route.cls == ChainPassClass::kHdrComposite &&
+    if (hdrInput &&
         (in->w != static_cast<int>(route.texWidth) ||
          in->h != static_cast<int>(route.texHeight)))
       return fail("composite input extent mismatch");
     inputView = in->view;
-    if (route.cls == ChainPassClass::kHdrComposite && route.texSwapRedBlue) {
+    if (hdrInput && route.texSwapRedBlue) {
       if (in->swapView == VK_NULL_HANDLE) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = in->img;
@@ -227,13 +249,40 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
   }
+  if (route.cls == ChainPassClass::kAtlasHdr) {
+    if (menu11Linear_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+      si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+      si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      si.maxLod = 15.99609375f;
+      si.maxAnisotropy = 1.0f;
+      if (rt_.vkCreateSampler(device_, &si, nullptr, &menu11Linear_) != VK_SUCCESS)
+        return fail("HDR atlas sampler");
+    }
+    VkDescriptorImageInfo info{};
+    info.sampler = menu11Linear_;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = dset_;
+    write.dstBinding = 1;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    write.pImageInfo = &info;
+    rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+  }
+  if (route.cls == ChainPassClass::kMenuProducer &&
+      !EnsureMenu11Inputs(job_.plan, route)) {
+    return fail(job_.failureStage ? job_.failureStage : "menu11 inputs");
+  }
 
-  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) {
-    return fail("reset command buffer");
+  const VkResult resetRc = rt_.vkResetCommandBuffer(cmd_, 0);
+  if (resetRc != VK_SUCCESS) {
+    return fail("reset command buffer", resetRc);
   }
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) {
-    return fail("begin command buffer");
+  const VkResult beginRc = rt_.vkBeginCommandBuffer(cmd_, &bi);
+  if (beginRc != VK_SUCCESS) {
+    return fail("begin command buffer", beginRc);
   }
   // The video-present plane uploads: the Y plane into its R8 image,
   // the UV plane into its R8G8 image. The stage buffer holds Y at 0
@@ -308,12 +357,15 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
   }
+  if (route.cls == ChainPassClass::kMenuProducer && !RecordMenu11Uploads())
+    return fail("menu11 upload");
   if (route.cls == ChainPassClass::kProduce &&
       !RecordProduceUploads(route)) {
     return fail("producer upload record");
   }
   if ((route.cls == ChainPassClass::kComposite ||
-       route.cls == ChainPassClass::kHdrComposite) && sampleBarrier) {
+       route.cls == ChainPassClass::kHdrComposite ||
+       route.cls == ChainPassClass::kAtlasHdr) && sampleBarrier) {
     Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -365,13 +417,24 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd_;
-  if (rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
-    return fail("submit command buffer");
+  const VkResult submitRc =
+      rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+  if (submitRc != VK_SUCCESS) {
+    return fail("submit command buffer", submitRc);
   }
-  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) {
-    return fail("wait for render queue");
+  const VkResult waitRc = rt_.vkQueueWaitIdle(queue_);
+  if (waitRc != VK_SUCCESS) {
+    return fail("wait for render queue", waitRc);
   }
   target->valid = true;
+  if (route.cls == ChainPassClass::kMenuProducer) {
+    if (auto* prior = FindChainTarget(menu11PriorPage_))
+      prior->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    for (const uint64_t page : menu11HostPages_) {
+      if (page) if (auto* host = FindChainTarget(page))
+        host->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+  }
   if (route.cls == ChainPassClass::kProduce) {
     static bool producedLogged = false;
     if (!producedLogged) {
@@ -435,14 +498,26 @@ bool VulkanDrawRenderer::ReadChainOnGpu() {
   rt_.vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost, 0,
                            nullptr, 0, nullptr);
-  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
+  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
+    FL_LOG("[g12-readback] end command buffer failed");
+    return false;
+  }
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd_;
-  if (rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+  const VkResult submitRc =
+      rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+  if (submitRc != VK_SUCCESS) {
+    FL_LOG("[g12-readback] submit rc=%d (%s)", static_cast<int>(submitRc),
+           VkResultString(submitRc));
     return false;
   }
-  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
+  const VkResult waitRc = rt_.vkQueueWaitIdle(queue_);
+  if (waitRc != VK_SUCCESS) {
+    FL_LOG("[g12-readback] queue wait rc=%d (%s)", static_cast<int>(waitRc),
+           VkResultString(waitRc));
+    return false;
+  }
   std::memcpy(job_.outBgra, readMap_, job_.outBytes);
   return true;
 }

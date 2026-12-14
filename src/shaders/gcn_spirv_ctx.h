@@ -167,7 +167,8 @@ struct GcnSpirvCtx {
         kUserData,
     };
     std::vector<Global> globals;
-    uint32_t vVars[32] = {};
+    uint32_t vVars[256] = {};
+    uint32_t vRegCount = 32;
     uint32_t sLoaded[104] = {};  // SPIR-V uint values from scalar loads
     uint32_t sPredicates[104] = {};  // per-lane view of scalar compare masks
     uint32_t sConst[104] = {};   // tracked scalar constants (raw bits)
@@ -214,6 +215,7 @@ struct GcnSpirvCtx {
     void BeginPrelude();  // capability/ext import/types/memory model/
                           // entry point/execution mode
     void EmitGlobals();   // names + decorations + variables
+    bool ConfigureVectorRegisters(const GcnInst* insts, uint32_t count);
     void BeginFunction();
     void Finish(std::vector<uint32_t>* out);
 

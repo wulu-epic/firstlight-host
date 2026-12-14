@@ -294,6 +294,45 @@ void GcnSpirvCtx::EmitGlobals() {
     }
 }
 
+bool GcnSpirvCtx::ConfigureVectorRegisters(const GcnInst* insts, uint32_t count) {
+    // Preserve the old 32-register module shape where possible. Inspect
+    // only operands actually used by the encoding; optional operand slots
+    // in synthetic instructions are not necessarily initialized.
+    const auto check = [&](const Operand& operand) {
+        if (operand.field != OperandField::VectorGpr) return true;
+        if (operand.code >= 256) return false;
+        if (operand.code >= 29) vRegCount = 256; // room for packed/multi-register accesses
+        return true;
+    };
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& inst = insts[i];
+        uint32_t sources = 0;
+        bool vectorDest = false;
+        switch (inst.encoding) {
+        case InstEncoding::VOP1: sources = 1; vectorDest = true; break;
+        case InstEncoding::VOP2: sources = 2; vectorDest = true; break;
+        case InstEncoding::VOPC: sources = 2; break;
+        case InstEncoding::VOP3:
+        case InstEncoding::VOP3P:
+            sources = inst.opcode < 256 ? 2 : 3;
+            vectorDest = inst.opcode >= 256;
+            break;
+        case InstEncoding::VINTRP: vectorDest = true; break;
+        case InstEncoding::MIMG:
+        case InstEncoding::MTBUF: sources = 1; vectorDest = true; break;
+        case InstEncoding::EXP:
+            for (uint32_t j = 0; j < 4; ++j)
+                if ((inst.expEn & (1u << j)) && !check(inst.src[j])) return false;
+            break;
+        default: break;
+        }
+        for (uint32_t j = 0; j < sources; ++j)
+            if (!check(inst.src[j])) return false;
+        if (vectorDest && !check(inst.dst[0])) return false;
+    }
+    return true;
+}
+
 void GcnSpirvCtx::BeginFunction() {
     // The void() function type was declared in the prelude's type
     // section (see BeginPrelude) - the globals must close before the
@@ -313,7 +352,7 @@ void GcnSpirvCtx::BeginFunction() {
     // variables are legal; the pre-allocation also keeps ids stable.
     {
         const uint32_t st[1] = {kStorageFunction};
-        for (uint32_t idx = 0; idx < 32; ++idx) {
+        for (uint32_t idx = 0; idx < vRegCount; ++idx) {
             vVars[idx] = w.EmitOp(ptrF32Fn, kOpVariable, st, 1);
         }
     }
@@ -350,6 +389,9 @@ void GcnSpirvCtx::BeginFunction() {
         // exec starts all-ones (every lane active); vcc/scc start
         // zero/false (the compares define them before any read).
         const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
+        const uint32_t zeroVcc = w.ConstU32(tU32, 0);
+        w.OpStore(vccLoVar, zeroVcc);
+        w.OpStore(vccHiVar, zeroVcc);
         w.OpStore(execLoVar, ones);
         w.OpStore(execHiVar, ones);
         const uint32_t cf = w.EmitOp(tBool, kOpOpConstantFalse, nullptr, 0);

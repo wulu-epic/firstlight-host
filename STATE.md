@@ -13,9 +13,9 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-153: translator structured control
-  flow - the full #11 menu-shader stream translates and passes
-  spirv-val Vulkan 1.1)
+- **Last synced:** 2026-12-14 (G12-180: guarded HDR atlas route and
+  sampler validation; G12-178 executed #11 but readback was all-zero
+  using a binary predating the EXEC/VGPR fixes)
 - **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (604), MSVC
   CTest 5/5 (603; the delta is the intentional clang-cl-only
   variadic-capture test) (2026-12-14)
@@ -26,20 +26,24 @@ grep anchors, commits, and log names only.
 
 Phase 3 in progress. G7's 600s zero-crash gate passed; interactive-menu
 acceptance is open. The park is FIXED (G12-152, closed - grep the
-G12-152 ledger row). The translator now handles structured control flow
-(G12-153): #11's full stream produces a spirv-val-clean module.
-Remaining route to real producer pixels: #14's {12->2} scalar binding,
-#22 packed-half edges, #11's host resource interface + routing, the
-atlas reader (format 12/7 tile14).
+G12-152 ledger row). The translator handles structured control flow and
+#11 has a spirv-val-clean module (G12-153). G12-178 submitted #11 to
+Vulkan, but its readback was all-zero; that binary predates later EXEC/
+VGPR fixes. G12-180 adds a guarded HDR atlas route with sampler
+validation; its execution is not yet verified. #14 still needs real
+scalar binding and a valid input target; #13 bindings and #22 packed-half
+edges remain open.
 
 ## Boundary (next arc's door - the honest state of "menu renders")
 
-Not claimable: no producer pixel content exists. #11's module is
-structurally valid ONLY - it has no host resource interface, no route,
-and has never executed on the GPU. #14 still needs its scalar binding;
-#22 its packed-half edges; the atlas reader fails format 12/7 tile14.
+Not claimable: no nonzero producer pixel content exists. G12-178
+submitted #11 and read back zero nonzero halfwords, finite-nonzero RGB,
+and RGB NaNs; however that binary predates G12-173/175 EXEC and VGPR
+fixes. G12-180 adds a guarded #12 HDR route but has no live execution
+result. #14 scalar mapping and input target remain unverified; #13
+resource payloads and #22 packed-half edges remain open.
 
-## Current producer-path progress (G12-97..153)
+## Current producer-path progress (G12-97..180)
 
 Plan #9 writes HDR page 184b100, #10 consumes it and writes HDR page
 17ec300; the chain runs end to end with zero-content output (G12-140,
@@ -82,7 +86,7 @@ G12-153 ledger row. The straight-line path is preserved bit-for-bit.
   and fail closed on unparseable descriptors. Coverage is partial: G12 producer
   plans #14/#22 remain `kUnknown`; #11's shader translates but its plan is
   still `kUnknown` (no runtime resource interface, no routing). Atlas page
-  storage is not validated; the atlas reader rejects format 12/7 tile14.
+  storage is not generally validated; G12-180 adds the guarded #12 HDR route for format 12/7 tile14, pending live execution.
 - **Layout law:** chain targets track TRANSFER_SRC/SHADER_READ_ONLY
   with barriers both ways (the composite failed on exact-layout checks
   before this).
@@ -97,21 +101,20 @@ NaN/-0.0, G12-140/142); #14/#22 remain `kUnknown`: #14's captured PS
 translates only with synthetic scalar binding `{12 -> 2}` (its runtime
 mapping and input page `17e9b00` availability are unproven), #22 needs
 packed-half edges. The atlas rejects format 12/7 tile14; keep detiling
-blocked until producer pixels exist. Scalar-block rotation is open.
+blocked until producer pixels exist. G12-180 supplies a guarded HDR
+route for the atlas, but live execution is unverified. Scalar-block
+rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. #14's {12->2} scalar binding (TDD, synthetic streams) - the next
-   translator gap on the route to producer pixels.
-2. #22 packed-half edges (V_CVT_PKRTZ_F16_F32 exports exist; the edge
-   cases need pinning).
-3. #11's host resource interface + routing: turn the epoch-derived
-   synthetic interface (images/samplers/scalarBuffers, see the
-   G12-153 row) into a runtime-verified chain_route class so the
-   translated #11 module EXECUTES - the first real producer pixels.
-4. Atlas reader format 12/7 tile14 remains blocked until producer
-   pixels exist; if a new stall appears, the G12-152 park counters
-   (obj+0x1b88/0x1b8c via r12) are the dump targets.
+1. Re-run #11 with the post-G12-173/175 binary, then inspect output;
+   the last live run used stale flow/VGPR semantics and read back zero.
+2. #14 scalar binding {12->2}: validate descriptor bounds (96 B,
+   dword offset 18 x2) and prove a compatible 17e9b00 host target.
+3. Capture #13 PS user data and SMRD payloads before routing; decode
+   image-group epochs and V# bounds. #22 packed-half edges remain open.
+4. The #12 HDR route from G12-180 needs a supervised live run; retain
+   format 12/7 tile14 checks and fail-closed behavior.
 
 ## Retrieval map (read PROGRESS.md selectively)
 

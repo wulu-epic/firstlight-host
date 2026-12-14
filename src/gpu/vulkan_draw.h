@@ -230,7 +230,7 @@ class VulkanDrawRenderer {
   // inputView != null binds it as the PS image (binding 0) instead of
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
-  static constexpr int kChainTargets = 12;
+  static constexpr int kChainTargets = 16;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
   VkImage chainYImage_ = VK_NULL_HANDLE;
@@ -277,6 +277,23 @@ class VulkanDrawRenderer {
   ProduceImage produceEntry_;
   ProduceImage produceEpoch1_;
   ProduceImage produceGroup3_;
+  struct Menu11Buffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkBufferView view = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+  };
+  ProduceImage menu11Entry_;
+  ProduceImage menu11History_;
+  Menu11Buffer menu11Scalars_[3];
+  VkSampler menu11Point_ = VK_NULL_HANDLE;
+  VkSampler menu11Linear_ = VK_NULL_HANDLE;
+  uint64_t menu11PriorPage_ = 0;
+  uint64_t menu11HostPages_[2] = {};
+  size_t menu11StorageBytes_[2] = {};
+  bool EnsureMenu11Inputs(const DrawPlan& plan, const ChainRoute& route);
+  bool RecordMenu11Uploads();
+  void DestroyMenu11Inputs();
   VkBuffer produceStage_ = VK_NULL_HANDLE;
   VkDeviceMemory produceStageMem_ = VK_NULL_HANDLE;
   void* produceStageMap_ = nullptr;

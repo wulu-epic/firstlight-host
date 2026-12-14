@@ -176,9 +176,13 @@ MRT writers and address-filtered producer shader dumps. For writer #11,
 it also reads a single bounded 256-byte block at the captured `s12:s13`
 user-data pointer, after a readable-range check. The option does not change
 route, shader, detile, or ring behavior. Current findings and logs are in
-PROGRESS.md G12-49..95. The captured #14 shader translation test uses a
-synthetic scalar binding; live runtime mapping and input-target availability
-remain unverified.
+PROGRESS.md G12-49..180. The #14 PS translation test still uses synthetic
+scalar binding `{12 -> 2}`; its captured V# fits the dword-offset-18 x2
+read, but the live scalar contents and compatible input-target availability
+remain unverified. G12-178 submitted #11 and read back zero pixels using a
+binary predating the later EXEC/VGPR fixes. G12-180 adds a guarded #12 HDR
+route and linear-XY clamp sampler check; live #12 execution remains
+unverified.
 
 ### Investigation 12 fios2 diagnostics (always-on, bounded)
 
@@ -197,9 +201,11 @@ PROGRESS.md G12-143..149.
 classes by PS program (video-present, buffer-fill, composite, hdr-
 composite, produce, atlas) with the measured descriptor words, and the
 fail-closed behavior on unparseable descriptors. The tests also pin
-atlas number format/tile mode and retention of the original guest MRT
-page across scratch-plan substitution. Recognition does not mean every
-guest draw is supported: producer plans #11/#14/#22 are currently
-`kUnknown` and skipped (#9 routes as `kProduce` and runs end to end,
-G12-140). `chain_route` has no Vulkan dependency and runs on both
-toolchains.
+atlas number format/tile mode, the captured sampler state and retention
+of the original guest MRT page across scratch-plan substitution. Recognition
+does not establish live output: #11 has a guarded HDR producer route and
+was submitted in G12-178, but that run read back zero with stale
+EXEC/VGPR behavior; #12 has a guarded HDR atlas route from G12-180 with
+no live execution result. Plans #13/#14/#22 remain unverified, and #14/#22
+are still unknown routes (#9 routes as `kProduce` and runs end to end,
+G12-140). `chain_route` has no Vulkan dependency and runs on both toolchains.
