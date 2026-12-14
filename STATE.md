@@ -13,9 +13,9 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-13 (G12-139..149: worker TCB/pump/present-gate
-  fixes; park-time thread dump + symbolization anchors in)
-- **HEAD:** `c551c42` (clean) - **Tests:** clang-cl and MSVC CTest 5/5, 599 unit tests (2026-12-13)
+- **Last synced:** 2026-12-14 (G12-150..151: park thread dump LANDED -
+  main spins in guest code on an unwritten GPU counter table)
+- **HEAD:** `7d0b9c7` (clean) - **Tests:** clang-cl and MSVC CTest 5/5, 599 unit tests (2026-12-14)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'`
 
 ## Milestone
@@ -51,46 +51,21 @@ display readback. CTest 5/5; tiled nonzero inputs fail closed.
 
 ## Active investigation: INVESTIGATION 12 (post-video transition)
 
-Park baseline (G12-136/139/141/142): 10 runs / 1 resume; HEAD parks
-identically (stash-run-pop). Park verdicts cost 90s runs (the stall
-always happens by ~35s). The discriminators: the fios2 worker ALIVE,
-queue EMPTY, pump guard never held; the delivery-log timing lead
-(2/2 non-parked with logs vs 1/10 without).
-
-G12-143/144: the fios2 completion worker was running as a HOST thread
-(no recorded TCB - guest callbacks read/wrote the Windows TEB as guest
-TLS). FIXED (worker builds its own TLS block + SetThreadPointer;
-GetTlsTemplate + Fios2CompletionStopWorkerForTest added). G12-144
-FIXED the cadence: WorkerPumpTick drives the pump from the worker
-(legal TCB, frame-gated, guarded, throttled) - proven live: 29
-[archive-ops] lines after the last present in g12_pumpprobe_run1
-(previously zero). G12-145: the terminal state is NOT a full park -
-after the last present (#360) the tick probe keeps firing, the GPU
-keeps executing (gnm counters, fences, yuv-class draws 120x67) but
-ZERO presents and ZERO fios2 reads for ~56s. Ghidra (g126/g127):
-state 8 IS "done" (predicate FUN_002f5cb0: state>7); case 8 notifies
-only a refcount decrement (FUN_002fb940 -> registry+0x4b0, NO condvar
-signal); the join FUN_00532df0 submits an UNBLESSED fios2 op
-(cb=LAB_00532f10, the loader-cascade dispatch - the L54 blessing
-contract). G12-146/147: the gate now tracks PRESENTS (NotePresentTick
-from PresentFrame) so the worker's pump + dump fire in gaps and at the
-terminal state; the worker pumps only after the first present (early-
-boot race fixed after run2's segfault). 599 tests both toolchains.
-Runs: presentgate_run1 NON-PARKED (720 presents/84s, producer readbacks
-bit-identical) but runs 3/4 parked at the classic signature - not yet
-reproduced (1/4 vs ~1/10 baseline). The join-op slot capture reads
-REUSED memory (floats) at the park - dead end. G12-148: the park-time
-thread dump is IN (joinpark hook calls DumpThreadsNow once per park
-episode; g12_thdump_run1): every thread kernel-waits except the fios2
-worker (mid-pump, guest+0x938f5f on its stack - by design). G12-149:
-symbolization anchors (boot line logs main tid + exe base; the dump
-prints it too) - resolve rips offline as rip - base = flboot.map Rva.
-All parked tids sit in TWO cond families (0x1f51170 quiet, 0x1f70d88
-= registry+0x78 churn); the main thread's wait is NOT in the guest-
-cond trace - it blocks on a HOST primitive inside some HLE call.
-
-The nested probe shows only expected HLE fence/NOP self-consumption.
-Mode-14 tiling math is source-derived, not guest-byte proof.
+G12-151 DUMPED THE TERMINAL PARK (g12_thdump2_run1): the main thread
+SPINS IN GUEST CODE (rip 0x61bbd2, the decoded rdtsc-backoff wait,
+rbx=0x32) polling the GPU-visible counter table at 0xed558000 (r14=446
+= the next frame; 445 presents completed). The table stays zero: the
+GPU completion counter for frame 446 is never written. The ring tail
+holds frame 446's work unconsumed - the last kick executed 0 fences -
+and the counter-write packet families in that tail (0xc0055800,
+0xc01e1000, 0xc0053c00, 0xc0027602, 0xd8a8xxxx) are exactly the ones
+ADR-019 does not execute (layout unverified). This DISPROVES the prior
+lead (main blocked on a host primitive in an HLE call) and replaces it
+with a concrete packet-decode task. The producer chain #9->#10 again
+executed bit-identically; the run also passed the fh=13 wall (fh=14
+reads, 445 presents). The park's once-per-episode dump flag spent
+itself on spurious gaps; the dump now fires on a schedule (0.5s, then
+every 10s of present silence) from the worker-driven hook.
 
 ## Verified laws that outlive investigation 11
 
@@ -124,9 +99,11 @@ frequency (2/4 parked) is the main thread's host-side wait (G12-148).
 
 ## Next actions (ordered)
 
-1. Resolve the parked threads' host rips against flboot.map with the
-   logged exe base (G12-149), name the main thread's blocking HLE
-   call, and signal/serve that cond. Park verdicts cost 90s runs.
+1. Decode the park ring-tail packet families (0xc0055800/0xc01e1000/
+   0xc0053c00/0xc0027602/0xd8a8xxxx) from the captured RING dump
+   (g12_thdump2_run1 lines 38374-38380), TDD the counter-write family
+   per ADR-019 (or prove none writes 0xed558000 and find the writer),
+   then verify the frame-446 spin exits in a 90s run.
 2. #11 branch control flow in the translator (TDD, synthetic streams) -
    it needs NO input target, so it can produce the first real producer
    pixels without the 3D scene.
