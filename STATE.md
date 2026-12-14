@@ -13,9 +13,9 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-180: guarded HDR atlas route and
-  sampler validation; G12-178 executed #11 but readback was all-zero
-  using a binary predating the EXEC/VGPR fixes)
+- **Last synced:** 2026-12-14 (G12-187: value-carrying chain-failure
+  diagnostics committed - the G12-186 queue-wait VkResult gap closed;
+  supervised #11 re-run is the next live step)
 - **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (604), MSVC
   CTest 5/5 (603; the delta is the intentional clang-cl-only
   variadic-capture test) (2026-12-14)
@@ -107,8 +107,8 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. Re-run #11 with the post-G12-173/175 binary, then inspect output;
-   the last live run used stale flow/VGPR semantics and read back zero.
+1. Re-run #11 with the post-G12-173/175 binary under FL_G5_VALIDATE=1;
+   the G12-187 diagnostics now name every chain failure's VkResult.
 2. #14 scalar binding {12->2}: validate descriptor bounds (96 B,
    dword offset 18 x2) and prove a compatible 17e9b00 host target.
 3. Capture #13 PS user data and SMRD payloads before routing; decode
