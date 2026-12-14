@@ -116,6 +116,21 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
   return PostJob();
 }
 
+bool VulkanDrawRenderer::ChainUploadTarget(uint64_t page, int w, int h,
+                                           const void* bgra, size_t bytes) {
+  if (!alive() || dormant() || bgra == nullptr || bytes == 0) return false;
+  {
+    std::unique_lock<std::mutex> lk(jobM_);
+    job_ = Job{};
+    job_.kind = InputKind::ChainUpload;
+    job_.chainTargetPage = page;
+    job_.width = w;
+    job_.height = h;
+    job_.pixels = bgra;
+  }
+  return PostJob();
+}
+
 bool VulkanDrawRenderer::PostJob() {
   {
     std::unique_lock<std::mutex> lk(jobM_);
@@ -473,6 +488,58 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
   }
   return true;
+}
+
+// G12-207: the movie quad's decoded-frame upload - the caller's BGRA
+// bytes land in the chain target keyed by the surface's page, so the
+// composite pass that samples the movie surface renders through the
+// normal chain route (the display writeback then carries it).
+bool VulkanDrawRenderer::UploadChainOnGpu() {
+  const int w = job_.width;
+  const int h = job_.height;
+  if (w <= 0 || h <= 0 || job_.pixels == nullptr) return false;
+  const size_t bytes = static_cast<size_t>(w) * h * 4;
+  if (bytes > stageBytes()) return false;
+  if (!EnsureObjects(w, h, kChainFormat)) return false;
+  auto* target =
+      EnsureChainTarget(job_.chainTargetPage, w, h, kChainFormat);
+  if (target == nullptr) return false;
+  std::memcpy(stageMap_, job_.pixels, bytes);
+  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
+  Barrier(rt_, cmd_, target->img, target->layout,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          VK_ACCESS_SHADER_READ_BIT |
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+          VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT);
+  VkBufferImageCopy copy{};
+  copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.imageExtent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
+  rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, target->img,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                             &copy);
+  Barrier(rt_, cmd_, target->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  target->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd_;
+  const VkResult submitRc =
+      rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+  if (submitRc != VK_SUCCESS) {
+    FL_LOG("[g12-movie] upload submit rc=%d (%s)",
+           static_cast<int>(submitRc), VkResultString(submitRc));
+    return false;
+  }
+  return rt_.vkQueueWaitIdle(queue_) == VK_SUCCESS;
 }
 
 bool VulkanDrawRenderer::ReadChainOnGpu() {

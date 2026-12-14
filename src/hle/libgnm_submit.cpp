@@ -166,6 +166,24 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
         constexpr int kYuvH = 1080;
         if (!image || image->width != kYuvW || image->height != kYuvH ||
             !IsDecodedMovieSurface(image->baseAddress, kYuvW, kYuvH)) {
+            // G12-206: the movie quad's skip census - which gate
+            // rejects the plan that samples the decoded surface
+            // (yuv=d10000-class)? Bounded to the first eight.
+            static unsigned skipLogged = 0;
+            if (skipLogged++ < 8 && plan.sampledSurfacePage >= 0xd00000ull &&
+                plan.sampledSurfacePage < 0xe00000ull) {
+                FL_LOG("[g12-movie-skip] yuv=%x img=%d w=%d h=%d "
+                       "isSurface=%d vs=%llx",
+                       plan.sampledSurfacePage, image ? 1 : 0,
+                       image ? static_cast<int>(image->width) : -1,
+                       image ? static_cast<int>(image->height) : -1,
+                       image && IsDecodedMovieSurface(image->baseAddress,
+                                                      kYuvW, kYuvH)
+                           ? 1
+                           : 0,
+                       static_cast<unsigned long long>(
+                           plan.vsProgramAddress));
+            }
             continue;
         }
         const uint64_t yuvAddr = image->baseAddress;

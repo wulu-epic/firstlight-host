@@ -130,7 +130,11 @@ namespace {
 // diagnostic that pinned the AuInfo layout).
 void TraceDecode(const char* step, unsigned long long a, unsigned long long b) {
     static std::atomic<uint32_t> n{0};
-    if (n.fetch_add(1) >= 24) return;
+    const uint32_t k = n.fetch_add(1);
+    // G12-207: the first 24 entries name the shape; the every-100th
+    // sample after that keeps the stall census honest (the 24 cap
+    // made a continuing decoder LOOK stopped).
+    if (k >= 24 && (k % 100) != 0) return;
     std::fprintf(stderr, "fl: [videodec] %s a=%llx b=%llx\n", step, a, b);
 }
 }  // namespace

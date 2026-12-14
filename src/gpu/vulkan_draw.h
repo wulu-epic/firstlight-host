@@ -93,6 +93,13 @@ class VulkanDrawRenderer {
   // surface; |route.uvAddr| is resolved by the caller (it reads the
   // guest's ud12 block).
   bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route);
+  // G12-207: the movie quad joins the chain - the decoded I420
+  // surface converts to BGRA on the caller's side and uploads into a
+  // chain target keyed by the surface's page, so the composite that
+  // samples it renders the movie through the normal chain route
+  // (and the display writeback carries it).
+  bool ChainUploadTarget(uint64_t page, int w, int h, const void* bgra,
+                         size_t bytes);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
                      uint32_t w = 1920, uint32_t h = 1080);
@@ -110,7 +117,8 @@ class VulkanDrawRenderer {
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
   bool EnsureObjects(int width, int height, VkFormat format);
   bool EnsureRenderPass(VkFormat format);
-  enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead };
+  enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead,
+                         ChainUpload };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind,
                      uint32_t vsRsrc1 = 0, uint32_t psRsrc1 = 0);
   bool UpdateScalarBuffer(const DrawPlan& plan);
@@ -305,6 +313,7 @@ class VulkanDrawRenderer {
   void* produceS2Map_ = nullptr;
   bool RenderChainOnGpu();
   bool ReadChainOnGpu();
+  bool UploadChainOnGpu();
   std::thread worker_;
   std::mutex jobM_;
   std::condition_variable jobCv_;

@@ -24,6 +24,8 @@ void VulkanDrawRenderer::WorkerLoop() {
       job_.ok = RenderChainOnGpu();
     } else if (job_.kind == InputKind::ChainRead) {
       job_.ok = ReadChainOnGpu();
+    } else if (job_.kind == InputKind::ChainUpload) {
+      job_.ok = UploadChainOnGpu();
     } else {
       job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
                                 job_.kind, job_.pixels, job_.width,

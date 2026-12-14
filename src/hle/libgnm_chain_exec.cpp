@@ -10,6 +10,7 @@
 #include "../gpu/gnm_image_descriptor.h"
 #include "../gpu/menu11_resources.h"
 #include "../gpu/vulkan_draw.h"
+#include "../media/yuv_to_bgra.h"
 #include "libgnm_queue.h"
 #include "libgnm_shblob.h"
 #include "libvideodec.h"
@@ -196,9 +197,53 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             const auto img = fl::gpu::DecodeGnmImageDescriptor(
                 std::span(plan.userDataPs).first<8>());
             if (img && IsDecodedMovieSurface(img->baseAddress, 1920, 1080)) {
-                continue;
-            }
-            if (!img || !renderer.HasChainTarget(route.inputPage)) {
+                // G12-207: the movie quad JOINS the chain (the old
+                // flip-direct render let the chain's later passes
+                // overwrite the movie with the black fill). The
+                // decoded I420 surface converts to BGRA and uploads
+                // into a chain target keyed by the surface's page;
+                // the composite renders it into its MRT through the
+                // normal route, and the display writeback carries it.
+                constexpr size_t kMovieW = 1920;
+                constexpr size_t kMovieH = 1080;
+                constexpr size_t kMovieBytes = kMovieW * kMovieH * 4;
+                static std::vector<uint8_t> bgra(kMovieBytes);
+                const auto* y =
+                    reinterpret_cast<const uint8_t*>(img->baseAddress);
+                const auto* u = y + kMovieW * kMovieH;
+                const auto* v = u + (kMovieW / 2) * (kMovieH / 2);
+                if (!ReadableRange(img->baseAddress,
+                                   kMovieW * kMovieH * 3 / 2)) {
+                    static bool rangeLogged = false;
+                    if (!rangeLogged) {
+                        FL_LOG("[g12-movie] surface unreadable addr=%llx",
+                               static_cast<unsigned long long>(
+                                   img->baseAddress));
+                        rangeLogged = true;
+                    }
+                    continue;
+                }
+                fl::media::I420ToBgra(y, static_cast<int>(kMovieW), u,
+                                      static_cast<int>(kMovieW / 2), v,
+                                      static_cast<int>(kMovieW / 2),
+                                      static_cast<int>(kMovieW),
+                                      static_cast<int>(kMovieH),
+                                      bgra.data(),
+                                      static_cast<int>(kMovieW * 4));
+                if (!renderer.ChainUploadTarget(img->baseAddress >> 8,
+                                                static_cast<int>(kMovieW),
+                                                static_cast<int>(kMovieH),
+                                                bgra.data(), kMovieBytes)) {
+                    static bool upLogged = false;
+                    if (!upLogged) {
+                        FL_LOG("[g12-movie] surface upload failed page=%llx",
+                               static_cast<unsigned long long>(
+                                   img->baseAddress >> 8));
+                        upLogged = true;
+                    }
+                    continue;
+                }
+            } else if (!img || !renderer.HasChainTarget(route.inputPage)) {
                 // The input target does not exist (a pass-order or
                 // routing gap) - fail closed, logged once.
                 static bool missingLogged = false;
