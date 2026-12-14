@@ -969,85 +969,93 @@ void PlantSceneProbes(uint64_t loadBias) {
         // completion dispatch never ran".
         {
             static unsigned tick = 0;
-            static bool dumped = false;
             if (fl::hle::FramesFlowingRecently()) {
                 tick = 0;
-                dumped = false;
                 return;
             }
-            if (dumped || ++tick < 250) return;  // ~0.5s into the park
-            dumped = true;
+            // G12-151: dump on a SCHEDULE, not once per episode. G12-150
+            // showed the once-per-episode flag spent itself on a spurious
+            // mid-run present gap, so the terminal park was never dumped.
+            // The hook runs on the fios2 worker (survives the park): dump
+            // at ~0.5s into the silence, then every ~10s while it lasts.
+            ++tick;
+            const bool firstAt = tick == 250;
+            const bool due =
+                firstAt || (tick > 250 && ((tick - 250) % 5000) == 0);
+            if (!due) return;
             using fl::opdeliver::ReadU32;
             using fl::opdeliver::ReadU64;
-            const uint64_t joinOp = s_joinOpAddr != 0
-                                        ? s_joinOpAddr
-                                        : 0x806db90ull + s_bias + 0x10;
-            uint32_t opState = 0, bless = 0, bless2 = 0;
-            uint64_t sub = 0;
-            ReadU32(joinOp + 0xc0, &opState);
-            ReadU32(joinOp + 0xc4, &bless);
-            ReadU32(joinOp + 0xc5, &bless2);
-            ReadU64(joinOp + 0x60, &sub);
-            std::fprintf(stderr,
-                         "fl: [g12-joinpark] OP op=0x%llx state=%u "
-                         "c4=0x%x c5=0x%x sub=0x%llx\n",
-                         (unsigned long long)joinOp, opState, bless, bless2,
-                         (unsigned long long)sub);
-            if (sub > 0x10000ull) {
-                uint32_t res = 0, phase = 0, cnt = 0, gen = 0;
-                uint64_t bank = 0, head = 0, limit = 0;
-                ReadU32(sub + 0x7c, &res);
-                ReadU32(sub + 0x80, &phase);
-                ReadU32(sub + 0x38, &cnt);
-                ReadU32(sub + 0x3c, &gen);
-                // the (B)-op's window/bank: work+0x28 family - the
-                // sub's own +0x50 link (L65: the flavor-2 bank link)
-                ReadU64(sub + 0x50, &bank);
-                char url[65] = {};
-                for (int k = 0; k < 64; k += 8) {
-                    uint64_t w = 0;
-                    if (!ReadU64(sub + 0xf1 + k, &w)) break;
-                    std::memcpy(url + k, &w, 8);
-                }
-                url[63] = 0;
+            if (firstAt) {
+                // The one-time join-op/registry snapshot (G12-145).
+                const uint64_t joinOp = s_joinOpAddr != 0
+                                            ? s_joinOpAddr
+                                            : 0x806db90ull + s_bias + 0x10;
+                uint32_t opState = 0, bless = 0, bless2 = 0;
+                uint64_t sub = 0;
+                ReadU32(joinOp + 0xc0, &opState);
+                ReadU32(joinOp + 0xc4, &bless);
+                ReadU32(joinOp + 0xc5, &bless2);
+                ReadU64(joinOp + 0x60, &sub);
                 std::fprintf(stderr,
-                             "fl: [g12-joinpark] SUB sub=0x%llx res=0x%x "
-                             "phase=%u cnt=%u gen=0x%x bank=0x%llx url='%s'\n",
-                             (unsigned long long)sub, res, phase, cnt, gen,
-                             (unsigned long long)bank, url);
-                if (bank > 0x10000ull) {
-                    ReadU64(bank + 0x68, &head);
-                    ReadU64(bank + 0x70, &limit);
+                             "fl: [g12-joinpark] OP op=0x%llx state=%u "
+                             "c4=0x%x c5=0x%x sub=0x%llx\n",
+                             (unsigned long long)joinOp, opState, bless, bless2,
+                             (unsigned long long)sub);
+                if (sub > 0x10000ull) {
+                    uint32_t res = 0, phase = 0, cnt = 0, gen = 0;
+                    uint64_t bank = 0, head = 0, limit = 0;
+                    ReadU32(sub + 0x7c, &res);
+                    ReadU32(sub + 0x80, &phase);
+                    ReadU32(sub + 0x38, &cnt);
+                    ReadU32(sub + 0x3c, &gen);
+                    // the (B)-op's window/bank: work+0x28 family - the
+                    // sub's own +0x50 link (L65: the flavor-2 bank link)
+                    ReadU64(sub + 0x50, &bank);
+                    char url[65] = {};
+                    for (int k = 0; k < 64; k += 8) {
+                        uint64_t w = 0;
+                        if (!ReadU64(sub + 0xf1 + k, &w)) break;
+                        std::memcpy(url + k, &w, 8);
+                    }
+                    url[63] = 0;
                     std::fprintf(stderr,
-                                 "fl: [g12-joinpark] BANK head=%llu "
-                                 "limit=%llu (delivered vs needed - the "
-                                 "backpressure pair)\n",
-                                 (unsigned long long)head,
-                                 (unsigned long long)limit);
+                                 "fl: [g12-joinpark] SUB sub=0x%llx res=0x%x "
+                                 "phase=%u cnt=%u gen=0x%x bank=0x%llx url='%s'\n",
+                                 (unsigned long long)sub, res, phase, cnt, gen,
+                                 (unsigned long long)bank, url);
+                    if (bank > 0x10000ull) {
+                        ReadU64(bank + 0x68, &head);
+                        ReadU64(bank + 0x70, &limit);
+                        std::fprintf(stderr,
+                                     "fl: [g12-joinpark] BANK head=%llu "
+                                     "limit=%llu (delivered vs needed - the "
+                                     "backpressure pair)\n",
+                                     (unsigned long long)head,
+                                     (unsigned long long)limit);
+                    }
                 }
-            }
-            // the registry's current-request slot (the pump head's
-            // auto-create refcounts)
-            uint64_t cur = 0;
-            int32_t rc = 0;
-            ReadU64(registryHost + 0x4a8, &cur);
-            ReadU32(registryHost + 0x4b0, (uint32_t*)&rc);
-            std::fprintf(stderr,
-                         "fl: [g12-joinpark] REG cur=0x%llx refcnt=%d\n",
-                         (unsigned long long)cur, rc);
-            // G12-148: the direct answer - WHO waits on WHAT at the
-            // terminal state. One full thread dump per park episode
-            // (RIP/RSP + stack slots per thread, suspended-sample style
-            // per thread_dump.cpp). The join-op slot capture was reused
-            // memory; this samples the live wait state instead.
-            {
+                // the registry's current-request slot (the pump head's
+                // auto-create refcounts)
+                uint64_t cur = 0;
+                int32_t rc = 0;
+                ReadU64(registryHost + 0x4a8, &cur);
+                ReadU32(registryHost + 0x4b0, (uint32_t*)&rc);
+                std::fprintf(stderr,
+                             "fl: [g12-joinpark] REG cur=0x%llx refcnt=%d\n",
+                             (unsigned long long)cur, rc);
                 // G12-149: the symbolization anchor - the ASLR'd exe
-                // base + image size, so the dumped host rips resolve
-                // against flboot.map offline (rip - base = the map Rva).
+                // base, so the dumped host rips resolve against
+                // flboot.map offline (rip - base = the map Rva).
                 HMODULE exe = GetModuleHandleW(nullptr);
                 std::fprintf(stderr, "fl: [g12-joinpark] EXEBASE base=0x%p\n",
                              static_cast<void*>(exe));
+            } else {
+                std::fprintf(stderr,
+                             "fl: [g12-joinpark] RESAMPLE tick=%u\n", tick);
             }
+            // G12-148/151: WHO waits on WHAT at the terminal state.
+            // Sampled on the schedule above (0.5s, then every 10s while
+            // the present silence lasts), from the worker thread.
             fl::bootdiag::DumpThreadsNow();
             std::fflush(stderr);
         }

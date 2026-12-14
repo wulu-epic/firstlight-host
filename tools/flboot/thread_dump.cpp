@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
@@ -35,6 +36,14 @@ std::string StubAt(const fl::nids::Registry* reg, uint64_t addr) {
 // copy killed the process when the read fault nested inside exception
 // dispatch (g6_pump9).
 
+// G12-151: stack capture depth. 96 slots (768 bytes) never reached the
+// flboot caller frames in the g12_thdump_run1 park dump (the main thread
+// sat deep in vendor DLLs); 512 slots (4 KiB) covers the deep-call case.
+// Prefix-tolerant: a guard page at the stack's committed end stops the
+// walk without losing the earlier slots (SafeReadSlots is all-or-nothing).
+constexpr int kStackSlots = 512;
+constexpr DWORD kuPathMax = 1024;
+
 // Guest code range (non-PIE image at kLoadBias=0x10000 + entry code).
 constexpr uint64_t kGuestLo = 0x11000;
 constexpr uint64_t kGuestHi = 0x11000 + 0x1000000;
@@ -56,6 +65,59 @@ constexpr uint64_t kNalScanHi = 0x30f680;
 
 // G6-24: moved to tools/flboot/safe_read.h.
 
+// G12-151: name the file/pipe a blocked-in-syscall thread is writing.
+// The Zw* stub moves rcx (the first syscall argument - the HANDLE) into
+// r10 before the syscall, so a thread blocked inside ZwWriteFile/
+// ZwReadFile carries the target handle in r10. Resolve it read-only:
+// duplicate our own process's handle and ask for its type/name. Any
+// failure (not a handle, not a file/pipe) degrades to a short type code.
+std::string DescribeHandle(uint64_t raw) {
+    if (raw == 0 || raw == ~0ull) return {};
+    const HANDLE h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(raw));
+    HANDLE dup = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup,
+                         0, FALSE, DUPLICATE_SAME_ACCESS))
+        return {};
+    std::string out;
+    switch (GetFileType(dup) & 0xf) {
+        case FILE_TYPE_DISK: out = "disk"; break;
+        case FILE_TYPE_CHAR: out = "char"; break;
+        case FILE_TYPE_PIPE: out = "pipe"; break;
+        default: out = "unknown"; break;
+    }
+    wchar_t path[kuPathMax]{};
+    const DWORD n = GetFinalPathNameByHandleW(dup, path, kuPathMax, 0);
+    if (n > 0 && n < kuPathMax) {
+        char narrow[kuPathMax]{};
+        const int m = WideCharToMultiByte(CP_UTF8, 0, path, -1, narrow,
+                                          sizeof(narrow), nullptr, nullptr);
+        if (m > 0) out += std::string(" ") + narrow;
+    }
+    CloseHandle(dup);
+    return out;
+}
+
+// G12-151: print the loaded module list once per process, so dumped
+// stack slots that point into non-system DLLs (the 0x7ffb5xxxxxxxx
+// vendor frames) classify exactly, offline.
+void DumpModuleList() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    if (Module32FirstW(snap, &me)) {
+        do {
+            char name[512]{};
+            WideCharToMultiByte(CP_UTF8, 0, me.szModule, -1, name,
+                                sizeof(name), nullptr, nullptr);
+            std::fprintf(stderr, "watchdog: module base=0x%p size=0x%lx %s\n",
+                         static_cast<void*>(me.modBaseAddr),
+                         static_cast<unsigned long>(me.modBaseSize), name);
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+}
+
 void DumpThread(HANDLE th, DWORD tid) {
     if (tid == GetCurrentThreadId()) {
         std::fprintf(stderr, "watchdog:   tid %lu = the calling thread (not suspended)\n",
@@ -74,8 +136,14 @@ void DumpThread(HANDLE th, DWORD tid) {
     // Capture only the context and raw stack while suspended. Formatting,
     // symbol lookup, and stderr output must happen after resume: the target
     // may own a CRT/heap lock that the watchdog would otherwise wait on.
-    uint64_t slots[96]{};
-    const bool haveSlots = SafeReadSlots(rsp, slots, 96);
+    // G12-151: prefix-tolerant deep capture (see kStackSlots).
+    static std::vector<uint64_t> slots(static_cast<size_t>(kStackSlots), 0);
+    int haveCount = 0;
+    while (haveCount < kStackSlots &&
+           SafeReadU64(rsp + static_cast<uint64_t>(haveCount) * sizeof(uint64_t),
+                       &slots[static_cast<size_t>(haveCount)])) {
+        ++haveCount;
+    }
     ResumeThread(th);
     // Wait-state introspection (frame-loop stall analysis): when the
     // thread is in the decoded wait spin, dump slot/target + the
@@ -237,18 +305,54 @@ void DumpThread(HANDLE th, DWORD tid) {
                   static_cast<unsigned long long>(rsp),
                   stub.empty() ? "" : ("stub=" + stub).c_str());
     std::fprintf(stderr, "%s\n", line);
+    // G12-151: the full integer context. For a thread blocked inside a
+    // Zw* syscall stub, r10 holds the stub's first argument (the HANDLE
+    // for ZwWriteFile/ZwReadFile) - DescribeHandle names it.
+    std::fprintf(stderr,
+                 "watchdog:   ctx rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx "
+                 "r8=%016llx r9=%016llx r10=%016llx r11=%016llx\n",
+                 static_cast<unsigned long long>(ctx.Rax),
+                 static_cast<unsigned long long>(ctx.Rbx),
+                 static_cast<unsigned long long>(ctx.Rcx),
+                 static_cast<unsigned long long>(ctx.Rdx),
+                 static_cast<unsigned long long>(ctx.R8),
+                 static_cast<unsigned long long>(ctx.R9),
+                 static_cast<unsigned long long>(ctx.R10),
+                 static_cast<unsigned long long>(ctx.R11));
+    std::fprintf(stderr,
+                 "watchdog:   ctx rdi=%016llx rsi=%016llx rbp=%016llx r12=%016llx "
+                 "r13=%016llx r14=%016llx r15=%016llx\n",
+                 static_cast<unsigned long long>(ctx.Rdi),
+                 static_cast<unsigned long long>(ctx.Rsi),
+                 static_cast<unsigned long long>(ctx.Rbp),
+                 static_cast<unsigned long long>(ctx.R12),
+                 static_cast<unsigned long long>(ctx.R13),
+                 static_cast<unsigned long long>(ctx.R14),
+                 static_cast<unsigned long long>(ctx.R15));
+    {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll != nullptr) {
+            const uint64_t nbase = reinterpret_cast<uint64_t>(ntdll);
+            if (rip >= nbase && rip < nbase + 0x200000) {
+                const std::string desc = DescribeHandle(ctx.R10);
+                if (!desc.empty()) {
+                    std::fprintf(stderr, "watchdog:   sysobj r10->%s\n", desc.c_str());
+                }
+            }
+        }
+    }
     // Stack-slot scan for stub / guest return addresses (guarded reads).
     // L74: raw slot block first (identifies HLE-internal waits that carry no
     // stub symbol - the registry-consumer hunt needed this).
-    if (haveSlots) {
-        for (int i = 0; i < 96; i += 8) {
+    if (haveCount > 0) {
+        for (int i = 0; i < haveCount; i += 8) {
             std::fprintf(stderr, "watchdog:     raw[%02d]:", i);
-            for (int j = 0; j < 8 && i + j < 96; ++j)
+            for (int j = 0; j < 8 && i + j < haveCount; ++j)
                 std::fprintf(stderr, " %016llx",
-                             static_cast<unsigned long long>(slots[i + j]));
+                             static_cast<unsigned long long>(slots[static_cast<size_t>(i + j)]));
             std::fprintf(stderr, "\n");
         }
-        for (int i = 0; i < 96; ++i) {
+        for (int i = 0; i < haveCount; ++i) {
             const std::string at = StubAt(g_reg, slots[i]);
             if (!at.empty()) {
                 std::fprintf(stderr, "watchdog:   stack[%d]=0x%llx -> %s\n", i,
@@ -260,7 +364,7 @@ void DumpThread(HANDLE th, DWORD tid) {
             }
         }
     } else {
-        std::fprintf(stderr, "watchdog:   stack scan faulted\n");
+        std::fprintf(stderr, "watchdog:   stack scan empty (first slot unreadable)\n");
     }
 }
 
@@ -275,6 +379,11 @@ void DumpAllThreads() {
                      reinterpret_cast<unsigned long long>(
                          GetModuleHandleW(nullptr)));
     }
+    // G12-151: every module (base + size + name) so vendor-DLL stack
+    // frames classify exactly offline. EVERY dump: the GPU driver DLLs
+    // load lazily at first present, so the first dump's list missed them
+    // (g12_thdump2_run1: 47 modules, no nv*/vulkan-1).
+    DumpModuleList();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     THREADENTRY32 te{};
