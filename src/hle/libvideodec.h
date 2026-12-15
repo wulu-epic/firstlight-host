@@ -45,6 +45,13 @@ namespace fl::hle {
 using VideodecDecoderFactory = media::VideoDecoder* (*)();
 void SetVideodecDecoderFactory(VideodecDecoderFactory factory);
 
+// G12-209 (Investigation 13): the uncapped decode census - per
+// sceVideodecDecode call, the first 48 log fully (all 4 guest args,
+// the guest caller PC window through the tp_shim, the AuInfo fields,
+// the emit outcome, the return), then every 25th.  Off by default so
+// tests stay silent; flboot turns it on for the live stall runs.
+void SetVideodecCallCensus(bool on);
+
 // Entry points (guest contracts described above).
 int32_t FL_SYSV_ABI VideodecQueryResourceInfo(int64_t in, int64_t resOut);
 int32_t FL_SYSV_ABI VideodecCreateDecoder(int64_t in, int64_t resInfo,

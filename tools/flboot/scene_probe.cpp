@@ -15,6 +15,7 @@
 #include "thread_dump.h"
 #include "hle/fios2_completion.h"
 #include "hle/guest_sync.h"
+#include "hle/libvideodec.h"
 #include <string>
 #include <mutex>
 #include <condition_variable>
@@ -248,6 +249,25 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                                      (unsigned long long)buf0,
                                      (unsigned long long)bufMid,
                                      (unsigned long long)d8);
+                    }
+                    // G12-209 (Investigation 13): UNCONDITIONAL periodic
+                    // AU-ring line - the log-on-change PUMPSTATE goes
+                    // blind exactly when a stall freezes the fields it
+                    // hashes. Every 250th tick: the ring fields, the AU
+                    // feed triplet, and the decoder's cumulative emit
+                    // count, changed or not.
+                    if ((g_tickHits % 250) == 0) {
+                        std::fprintf(
+                            stderr,
+                            "fl: [auring] tick=%d emit=%u r2660=0x%x "
+                            "r2668=0x%x r266c=0x%x r2670=0x%x p2620=0x%llx "
+                            "p2628=0x%llx p2630=0x%llx req=0x%llx\n",
+                            g_tickHits, fl::hle::VideodecEmitCount(), r2660,
+                            r2668, r266c, r2670,
+                            (unsigned long long)p2620,
+                            (unsigned long long)p2628,
+                            (unsigned long long)p2630,
+                            (unsigned long long)req);
                     }
                 }
                 uint64_t work = 0;

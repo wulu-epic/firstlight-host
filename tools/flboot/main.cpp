@@ -124,6 +124,9 @@ void InstallAll(fl::nids::Registry* reg) {
     fl::hle::SetVideodecDecoderFactory([]() -> fl::media::VideoDecoder* {
         return new fl::media::FFmpegDecoder();
     });
+    // G12-209 (Investigation 13): the uncapped decode census on live
+    // runs - the capped TraceDecode counters cannot see the stall shape.
+    fl::hle::SetVideodecCallCensus(true);
 #endif
     fl::hle::InstallPad(reg);
     fl::hle::InstallVideoOut(reg);

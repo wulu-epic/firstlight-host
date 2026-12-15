@@ -146,6 +146,14 @@ bool VulkanDrawRenderer::PostJob() {
   }
 }
 
+// Value-carrying failures (skill 7.4): every Vulkan-call failure
+// carries its VkResult so the G12-186 class (a queue wait that
+// failed without naming the result) is one trip, not two.
+// File-scope: MSVC C2587 forbids a local variable as a default argument.
+namespace {
+constexpr VkResult kNoVkResult = VK_RESULT_MAX_ENUM;
+}  // namespace
+
 bool VulkanDrawRenderer::RenderChainOnGpu() {
   const int w = job_.width;
   const int h = job_.height;
@@ -154,7 +162,6 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // Value-carrying failures (skill 7.4): every Vulkan-call failure
   // carries its VkResult so the G12-186 class (a queue wait that
   // failed without naming the result) is one trip, not two.
-  constexpr VkResult kNoVkResult = VK_RESULT_MAX_ENUM;
   const auto fail = [&](const char* stage,
                         VkResult rc = kNoVkResult) {
     if (job_.failureStage == nullptr) job_.failureStage = stage;

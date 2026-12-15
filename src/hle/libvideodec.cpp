@@ -7,6 +7,7 @@
 #include <mutex>
 
 #include "../base/log.h"
+#include "../base/sysv.h"
 #include "../host/tp.h"
 #include "hle/kernel_errors.h"
 #include "hle/libkernel_memory.h"
@@ -61,6 +62,29 @@ void CopyTightI420(const media::VideoFrame& f, uint8_t* dst) {
 // G3: cross-module read of the movie decode progress (file-scope so
 // other modules can gate post-decode diagnostics on it).
 std::atomic<unsigned> g_decodeEmits{0};
+
+// G12-209 (Investigation 13): the uncapped decode census. The capped
+// TraceDecode counters cannot see the stall shape (G12-208: decode
+// CALLS continue all run - what stops is unknown). When enabled
+// (flboot only; tests stay silent), per call: the first 48 calls log
+// fully, then every 25th. Value-carrying: all four guest args, the
+// guest caller PC window (through the tp_shim: [retSlot] = the shim's
+// return, [retSlot+8] = the shim's saved rax, [retSlot+0x10] = the
+// game's return address - E68/ADR-013 layout), the AuInfo fields, the
+// emit outcome, and the return value.
+std::atomic<bool> g_callCensus{false};
+std::atomic<uint64_t> g_decCalls{0};
+constexpr uint64_t kCensusFull = 48;   // every call up to here
+constexpr uint64_t kCensusMod = 25;    // then every Nth
+bool CensusOn(uint64_t n) {
+    return g_callCensus.load() && (n < kCensusFull || (n % kCensusMod) == 0);
+}
+
+}  // namespace
+
+void SetVideodecCallCensus(bool on) { g_callCensus.store(on); }
+
+namespace {
 
 // Emits at most one frame through the pump's out/info contract.
 int32_t EmitFrame(media::VideoDecoder* dec, int64_t output, int64_t info) {
@@ -175,6 +199,23 @@ int32_t FL_SYSV_ABI VideodecReset(int64_t decoder) {
 
 int32_t FL_SYSV_ABI VideodecDecode(int64_t decoder, int64_t input,
                                    int64_t output, int64_t info) {
+    // G12-209: census first - the entry line carries all four args and
+    // the guest caller PC window (Investigation 13).
+    const uint64_t decN = g_decCalls.fetch_add(1);
+    const bool census = CensusOn(decN);
+    if (census) {
+        const auto* slots = reinterpret_cast<const uint64_t*>(FL_RET_SLOT());
+        std::fprintf(stderr,
+                     "fl: [g12-decensus] n=%llu ENTRY dec=%llx in=%llx "
+                     "out=%llx info=%llx caller=0x%llx/0x%llx/0x%llx/0x%llx\n",
+                     (unsigned long long)decN,
+                     (unsigned long long)decoder, (unsigned long long)input,
+                     (unsigned long long)output, (unsigned long long)info,
+                     (unsigned long long)(slots[2] - 0x10000),
+                     (unsigned long long)(slots[3] - 0x10000),
+                     (unsigned long long)(slots[4] - 0x10000),
+                     (unsigned long long)(slots[5] - 0x10000));
+    }
     // L141: FIRST statement, no local static, no deref - the entry tracer
     // must print even if every later step faults. fsNow = the live FS base
     // (the guest TCB when the shim swap failed, the real TEB when it held).
@@ -182,6 +223,17 @@ int32_t FL_SYSV_ABI VideodecDecode(int64_t decoder, int64_t input,
                 static_cast<unsigned long long>(input));
     fl::host::HostFsScope flHostFsScope;
     if (decoder == 0 || input == 0 || output == 0 || info == 0) {
+        // G12-209: the rejection carries its values (skill 7.4) - a
+        // silent kErrorEinval here is invisible to every cap.
+        if (census)
+            std::fprintf(stderr,
+                         "fl: [g12-decensus] n=%llu REJECT-NULL dec=%llx "
+                         "in=%llx out=%llx info=%llx\n",
+                         (unsigned long long)decN,
+                         (unsigned long long)decoder,
+                         (unsigned long long)input,
+                         (unsigned long long)output,
+                         (unsigned long long)info);
         return kErrorEinval;
     }
     media::VideoDecoder* dec = Slot(decoder);
@@ -239,12 +291,23 @@ int32_t FL_SYSV_ABI VideodecDecode(int64_t decoder, int64_t input,
                      auSize > 4 ? au[4] : 0, auSize > 5 ? au[5] : 0,
                      auSize > 6 ? au[6] : 0, auSize > 7 ? au[7] : 0);
     }
+    const uint64_t emitBefore = g_decodeEmits.load();
     if (auSize > 0 && au != nullptr) {
         dec->Feed(au, auSize);
         TraceDecode("S3-fed", auSize, 0);
     }
-    EmitFrame(dec, output, info);
+    const int32_t got = EmitFrame(dec, output, info);
     TraceDecode("S4-emit", auSize, 0);
+    if (census)
+        std::fprintf(stderr,
+                     "fl: [g12-decensus] n=%llu DONE au=%llx ausz=%u "
+                     "got=%d emit=%u->%u\n",
+                     (unsigned long long)decN,
+                     (unsigned long long)(au != nullptr
+                                              ? *reinterpret_cast<const uint64_t*>(input + 8)
+                                              : 0),
+                     auSize, got, (unsigned)emitBefore,
+                     (unsigned)g_decodeEmits.load());
     return 0;
 }
 

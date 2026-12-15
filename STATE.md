@@ -111,17 +111,21 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. INVESTIGATION 13 (the movie stall, G12-208 onward): the census
-   re-read shows decode calls CONTINUE all run (the input ring wraps) -
-   the "~9 AUs then stop" claim was a cap artifact. THE MOVIE-PLAYER
-   STALL (the sole named blocker) is unresolved: run the uncapped
-   per-call census (all 4 args + auSize + emit outcome + return value,
-   first 48 then every 25th) + the caller PC per sceVideodecDecode
-   (retSlot[2] through the tp_shim) -> Ghidra names the guest function
-   gating the splash. The movie-through-chain route is BUILT (G12-206:
-   ChainUploadTarget, the composite renders the decoded frame through
-   the normal route) - unblocking the stall puts the movie on screen
-   through the working display pipeline.
+1. INVESTIGATION 13 RESOLVED to mechanism (G12-208..213): the splash
+   video RENDERS (348 frames through the chain, G12-210). The remaining
+   stall is the POST-MOVIE TRANSITION: the completion predicate
+   FUN_002f58c0 needs the video request's counterpart marker +0x5a,
+   set ONLY by FUN_002fc270 when a DIFFERENT-kind request registers.
+   The splash's AUDIO request (/in_archive/dialogue/splash_america.wem)
+   never registers because our fios2 rejects the /in_archive/... path
+   and the file exists only inside english_a.psarc (contents unexposed,
+   the ADR-014 gap). FIX PATH: PSARC reader (toc = u32 index + u40
+   size + u40 offset + 16-byte MD5 records, Sucker Punch variant) +
+   expose contents at the mount point + accept /in_archive/ paths in
+   fios2 Normalize(). Honest delivery: real bytes, no fabricated
+   completions. THEN: verify movCnt=2, +0x5a set, state 6, the loader
+   advances past splash=3 toward the title/menu; watch the parked
+   G12-211 crash class at the same boundary.
 2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
    first pin run that routes #11 decides (translate=0 names the PS
    rsrc1 law wrong).
