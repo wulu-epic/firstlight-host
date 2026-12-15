@@ -76,14 +76,58 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
     ctx.futexObj = 0xfae148ull + 0x1000ull;
     ctx.flag = 1;
     const uint64_t ctxArg = reinterpret_cast<uint64_t>(&ctx);
-    // G12-249: NO reset, NO machine(0). The op's request is ALREADY queued
-    // (the FSM's own earlier case-0 did that); my reset+re-queue added a
-    // SECOND request and the queue-state race made the pump wedge or skip
-    // the dispatch run to run (G12-243/245 dispatched, G12-247/248
-    // wedged/skipped). G12-233's working shape pumped the session as-is:
-    // the pump drains the op's queued mount-family requests (kinds 1/3/4 -
-    // part of the op's real flow) and then dispatches the open.
-    std::fprintf(stderr, "fl: [archive-ops] NATIVE-START thread: pump-only\n");
+    // G12-251: SURGICAL QUEUE + DISPATCH. The machine's case 0 does
+    // FUN_001fee60(queue) + FUN_001ffa20(pump) - and the pump wedges when
+    // it reaches the session's STALE MOUNT-FAMILY requests (separate mount
+    // ops; G12-239/248/250). So do exactly what case 0 does, minus the
+    // general pump: the decoded case-0 argument shape is
+    //   FUN_001fee60(session, op+0x90, kind=5, src=op+0x48, len=op+0x60,
+    //                (op+0xf0&1)?0:200000, op, op+0x88, op+0xe8, 0)
+    // then dispatch OUR request only via the pump's own switch call
+    // FUN_00202d00(session, req, genHigh, 1, ctx) - the same call the
+    // pump's switch makes for a kind-5 entry (G12-240's design, never
+    // reached because the tail pump beat it). The reset (-1) is
+    // decoded-harmless (sets op+0x80 only) and defeats the machine's
+    // phase==0 no-op guard for later machine(0) cycles.
+    reinterpret_cast<MarkFn>(0x201810ull + 0x10000ull)(session, op, 0,
+                                                       0xffffffffu, ctxArg);
+    {
+        using QueueFn = unsigned long long (FL_SYSV_ABI*)(
+            uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+            uint64_t, uint64_t, uint64_t, uint64_t);
+        uint64_t f48 = 0, f60 = 0, f88 = 0, fe8 = 0, ff0 = 0;
+        ReadU64(op + 0x48, &f48);
+        ReadU64(op + 0x60, &f60);
+        ReadU64(op + 0x88, &f88);
+        ReadU64(op + 0xe8, &fe8);
+        ReadU64(op + 0xf0, &ff0);
+        const uint64_t waitArg = (ff0 & 1) ? 0 : 200000;
+        std::fprintf(stderr,
+                     "fl: [archive-ops] NATIVE-START thread: QUEUE "
+                     "req=0x%llx kind=5 src=%llx len=%llu wait=%llu\n",
+                     static_cast<unsigned long long>(op + 0x90),
+                     static_cast<unsigned long long>(f48),
+                     static_cast<unsigned long long>(f60),
+                     static_cast<unsigned long long>(waitArg));
+        reinterpret_cast<QueueFn>(0x1fee60ull + 0x10000ull)(
+            session, op + 0x90, 5, f48, static_cast<uint32_t>(f60), waitArg,
+            op, static_cast<uint32_t>(f88), static_cast<uint32_t>(fe8), 0);
+        // Dispatch OUR request only. gen arg = the live high dword of
+        // session+0x290 (what the pump passes as param_3).
+        using OpenFn = unsigned long long (FL_SYSV_ABI*)(
+            uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+        uint64_t gen290 = 0;
+        ReadU64(session + 0x290, &gen290);
+        std::fprintf(stderr,
+                     "fl: [archive-ops] NATIVE-START thread: DISPATCH "
+                     "req=0x%llx -> FUN_00202d00(gen=%llu)\n",
+                     static_cast<unsigned long long>(op + 0x90),
+                     static_cast<unsigned long long>(gen290 >> 32));
+        reinterpret_cast<OpenFn>(0x202d00ull + 0x10000ull)(
+            session, op + 0x90, gen290 >> 32, 1, ctxArg);
+        std::fprintf(stderr,
+                     "fl: [archive-ops] NATIVE-START thread: DISPATCH returned\n");
+    }
     // The engine's own session dispatcher. The machine's tail pump
     // dispatches the open and the completion machinery advances the phases
     // on the fios2 worker; this loop only wakes the dispatcher for the
@@ -148,11 +192,22 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
             ReadU32(op + 0x90 + 0x3c, &r3c);
             ReadU32(op + 0x90 + 0x50, &r50);
             ReadU32(op + 0x90 + 0x58, &r58);
+            // G12-250: the read driver = the op's +0x50 callback (invoked by
+            // the case-2 I/O issue FUN_00202070). If it is NULL nothing will
+            // ever issue the fh reads. Dump it and the request routing
+            // fields with it.
+            uint64_t cb50 = 0, f48 = 0, f58 = 0, f60 = 0, fd0 = 0;
+            ReadU64(op + 0x50, &cb50);
+            ReadU64(op + 0x48, &f48);
+            ReadU64(op + 0x58, &f58);
+            ReadU64(op + 0x60, &f60);
+            ReadU64(op + 0xd0, &fd0);
             std::fprintf(stderr,
                          "fl: [archive-ops] NATIVE-START thread: tick=%d "
                          "phase=%u res=%u budget=0x%llx "
                          "q(cnt %u/%u/%u/%u/%u/%u h 0x%llx,0x%llx,0x%llx,"
-                         "0x%llx,0x%llx,0x%llx) req3c=%u req50=%x req58=%u\n",
+                         "0x%llx,0x%llx,0x%llx) req3c=%u req50=%x req58=%u "
+                         "cb50=%llx f48=%llx f58=%llx f60=%llu fd0=%llu\n",
                          tick, ph, rs,
                          static_cast<unsigned long long>(q290), c[0], c[1],
                          c[2], c[3], c[4], c[5],
@@ -162,7 +217,10 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
                          static_cast<unsigned long long>(h[3]),
                          static_cast<unsigned long long>(h[4]),
                          static_cast<unsigned long long>(h[5]), r3c, r50,
-                         r58);
+                         r58, static_cast<unsigned long long>(cb50),
+                         static_cast<unsigned long long>(f48),
+                         static_cast<unsigned long long>(f58), f60,
+                         static_cast<unsigned long long>(fd0));
         }
     }
     std::fprintf(stderr,
