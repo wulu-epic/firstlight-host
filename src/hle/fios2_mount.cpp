@@ -57,12 +57,17 @@ bool Fios2Mount::AddLayer(const std::string& dir) {
 
 bool Fios2Mount::AddArchiveMount(const std::string& guestMount,
                                  const std::string& hostPsarcPath, std::string* err) const {
-    if (guestMount.empty() || guestMount[0] != '/' ||
-        guestMount.find('/', 1) != std::string::npos) {
-        if (err != nullptr) *err = "fios2: archive mount must be a single root path: '" +
+    if (guestMount.empty() || guestMount[0] != '/') {
+        if (err != nullptr) *err = "fios2: archive mount must be an absolute "
+                                   "guest path: '" +
                                    guestMount + "'";
         return false;
     }
+    // G12-245: nested mount roots are legal (the engine's own volume table
+    // derives '/in_archive/scrubber' for the numeric-id scrubber wems -
+    // PsarcMountRootForManifest). The old no-inner-slash rule rejected
+    // exactly the mounts the derivation produces, so no music psarc could
+    // ever mount (G12-244: music_a/music_b both rejected).
     std::ifstream f(hostPsarcPath, std::ios::binary);
     if (!f) {
         if (err != nullptr) *err = "fios2: archive unreadable: '" + hostPsarcPath + "'";

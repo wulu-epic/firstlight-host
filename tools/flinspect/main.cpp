@@ -236,7 +236,7 @@ void ReportSelfImports(const fl::elf::Image& img, const std::vector<uint8_t>& da
                     static_cast<unsigned>(r->bind));
         return;
     }
-    for (size_t i = 0; i < recs.size() && i < 15; ++i) {
+    for (size_t i = 0; i < recs.size() && i < 1200; ++i) {
         const auto& r = recs[i];
         fl::nids::NidEntryName e;
         const bool ok = fl::nids::ParseNidEntryName(r.name, &e);

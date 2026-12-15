@@ -210,13 +210,17 @@ TEST(fios2_archive_mount_rejects_bad_input_and_misses) {
     fl::hle::Fios2Mount m;
     std::string err, resolved;
     CHECK(!m.AddArchiveMount("in_archive", psarc.string(), &err));   // no leading /
-    CHECK(!m.AddArchiveMount("/in_archive/x", psarc.string(), &err));  // two segments
+    // G12-245: nested roots are now legal (the engine's volume table
+    // derives '/in_archive/scrubber'); a two-segment mount must be ACCEPTED
+    // and must resolve its entries.
+    CHECK(m.AddArchiveMount("/in_archive/x", psarc.string(), &err));
+    CHECK(m.AddArchiveMount("/in_archive/y", psarc.string(), &err));  // second mount point, same psarc
     CHECK(!m.AddArchiveMount("/in_archive", (tmp.root / "none.psarc").string(), &err));
     CHECK(m.AddArchiveMount("/in_archive", psarc.string(), &err));
     CHECK(!m.Resolve("/in_archive/dialogue/splash_asia.wem", &resolved, &err));
     CHECK(!m.Resolve("/in_archive/../escape", &resolved, &err));
     CHECK(!m.Resolve("/elsewhere/dialogue/splash_america.wem", &resolved, &err));
-    CHECK_EQ(m.ArchiveMountCount(), (size_t)1);
+    CHECK_EQ(m.ArchiveMountCount(), (size_t)3);
 }
 
 }  // namespace

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 #include "op_delivery.h"
 #include "scene_probe.h"
@@ -34,8 +35,14 @@ struct ProbeSite {
     const char* name = "?";
     bool disarmedForStep = false;  // G13: tick probe re-arms via single-step
     int sampleHits = 0;            // G22: capped arg-logger
+    // G12-216: change-gated loggers. The FSM tier (FUN_005d1e30's stream
+    // player, FUN_00374bb0's graph state setter) fires per frame per
+    // object - a first-N cap would spend itself on the boot's early
+    // frames. These log only when (rdi, rdx) changes, with their own cap.
+    bool logOnChange = false;
+    uint64_t lastRdi = 0, lastRdx = 0;
 };
-ProbeSite g_probes[13];
+ProbeSite g_probes[48];
 uint64_t g_probeBias = 0x10000;
 bool g_stepPending = false;        // G13: a TF single-step is in flight
 int g_tickHits = 0;                // G13: tick-probe hit count (log-on-change)
@@ -43,7 +50,11 @@ uint64_t g_lastLoader = ~0ull, g_lastSplash = ~0ull, g_lastSub = ~0ull, g_lastIt
 uint64_t g_lastFeNameId = ~0ull;
 uint64_t g_lastMovCnt = ~0ull;  // L72: movie-request registry count (0x1f60d10+0x98)
 uint64_t g_lastPumpCt = ~0ull;  // L72: inline-pump wake counter (0x1f60d10+0x4b0)
+// G12-219: the main-loop pump gate floats (DAT_00f297d8 gates the only
+// per-frame caller of REQ_RegistryPump_002f97b0; raw u32 bits, 0 = shut)
+uint32_t g_lastGateD8 = 0xdeadbeef, g_lastGateA8 = 0xdeadbeef;
 uint64_t g_lastReqState = ~0ull, g_lastReqErr = ~0ull;  // L77: the request's state/error
+uint64_t g_lastReqW2840 = ~0ull, g_lastReqW5a = ~0ull;  // G12-219: the advance flags
 uint64_t g_lastReqWork = ~0ull, g_lastReqW108 = ~0ull, g_lastReqW10c = ~0ull;
 uint64_t g_lastReqWe0 = ~0ull, g_lastReqW80 = ~0ull, g_lastReqW88 = ~0ull;
 uint64_t g_lastReqWf8 = ~0ull, g_lastReqW18 = ~0ull;  // L78: work-unit stream fields
@@ -62,6 +73,9 @@ constexpr bool kNodeDriveKickEnabled = false;
 uint64_t g_lastSt54[3] = {~0ull, ~0ull, ~0ull}, g_lastSt58[3] = {~0ull, ~0ull, ~0ull};
 uint64_t g_lastQs[2] = {~0ull, ~0ull};  // L91: (B)-session's own queue-head
 int g_changeLines = 0;
+// G12-222: the sound-graph root as seen at the graph tick (log on change)
+uint64_t g_gtickRoot = 0xdeadbeef;
+int g_gtickLines = 0;
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
 
 LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
@@ -109,13 +123,77 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         if (isSample) {
             ++p.sampleHits;
+            if (std::strncmp(p.name, "s-work", 6) == 0 && p.sampleHits <= 24) {
+                uint64_t asset = 0, table = 0, op = 0;
+                uint32_t count = 0;
+                ReadU64(c->Rdi + 0x80, &asset);
+                if (asset > 0x10000ull) ReadU64(asset + 0xb8, &table);
+                if (table > 0x10000ull) ReadU32(table + 0x38, &count);
+                ReadU64(c->Rdi + 0xe8, &op);
+                std::fprintf(stderr, "fl: [work-table %s] workload=0x%llx op=0x%llx asset=0x%llx table=0x%llx entries=%u\n",
+                             p.name, (unsigned long long)c->Rdi, (unsigned long long)op,
+                             (unsigned long long)asset, (unsigned long long)table, count);
+            }
+            // G12-227: identify transitions and kind-5 dispatch for this
+            // specific stream op without flooding on unrelated I/O.
+            if (std::strncmp(p.name, "s-sndphase", 10) == 0 ||
+                std::strncmp(p.name, "s-sndopen", 9) == 0) {
+                uint64_t op = c->Rsi;
+                if (p.name[5] == 'o' && op > 0x10000ull)
+                    ReadU64(op + 0x18, &op);
+                char url[81] = {};
+                for (int k = 0; op > 0x10000ull && k < 80; k += 8) {
+                    uint64_t q = 0;
+                    if (!ReadU64(op + 0xf1 + k, &q)) break;
+                    std::memcpy(url + k, &q, 8);
+                }
+                if (std::strstr(url, "init_sound.sprig.xpps") != nullptr) {
+                    static int lines = 0;
+                    if (lines++ < 60)
+                        std::fprintf(stderr,
+                                     "fl: [sound-io %s] hit=%d op=0x%llx req=0x%llx phase=%llu url='%s'\n",
+                                     p.name, p.sampleHits, (unsigned long long)op,
+                                     (unsigned long long)c->Rsi,
+                                     (unsigned long long)c->Rcx, url);
+                }
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            // G12-222: s-gtick = the per-frame sound-graph tick FUN_005bb540.
+            // Log ONLY when the graph root *(graph+8) changes - a per-frame
+            // print would flood; a silent run means the graph NEVER populates.
+            if (std::strncmp(p.name, "s-gtick", 7) == 0) {
+                uint64_t root2 = 0, head840 = 0;
+                ReadU64(0x8185fc8ull + g_probeBias, &root2);
+                if (root2 == g_gtickRoot || g_gtickLines > 40) {
+                    std::fflush(stderr);
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+                g_gtickRoot = root2;
+                ++g_gtickLines;
+                if (root2 > 0x10000ull) ReadU64(root2 + 0x840, &head840);
+                std::fprintf(stderr,
+                             "fl: [gtick] #%d root=0x%llx head840=0x%llx\n",
+                             p.sampleHits, (unsigned long long)root2,
+                             (unsigned long long)head840);
+                std::fflush(stderr);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             // G12-146: capture the join op's address AT the s-join hit
             // (rdi=loader obj, rsi=slot index; op = rdi+rsi*8 per the
             // FUN_00532df0 decompile). The loader+0x10 guess read stale
             // floats - only the live capture is trustworthy.
             if (std::strncmp(p.name, "s-join", 6) == 0)
                 s_joinOpAddr = c->Rdi + c->Rsi * 8;
-            if (p.sampleHits <= 24) {
+            if (p.logOnChange) {
+                if (p.sampleHits > 100 ||
+                    (c->Rdi == p.lastRdi && c->Rdx == p.lastRdx)) {
+                    std::fflush(stderr);
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+                p.lastRdi = c->Rdi;
+                p.lastRdx = c->Rdx;
+            }
+            if (p.sampleHits <= 24 || p.logOnChange) {
                 uint32_t s58 = 0xdead, s54 = 0xdead;
                 if (c->Rsi != 0) {
                     ReadU32(c->Rsi + 0x58, &s58);
@@ -141,6 +219,81 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)c->Rdx, (unsigned long long)c->Rcx,
                              (unsigned long long)c->R8, s58, s54, path);
             }
+            // G12-216: the s-mv18 discriminator - WHICH guard of the
+            // state-0x18 handler bailed before the FUN_00376d60 call?
+            // Dumps the object's guard fields plus the raw sound-graph
+            // node chain (NO virtual calls in VEH - the class-id thunk
+            // ADDRESSES are read and decoded offline in Ghidra).
+            if (std::strncmp(p.name, "s-mv18", 6) == 0 && p.sampleHits <= 2) {
+                const uint64_t o = c->Rdi;
+                uint32_t fC = 0, f3e0 = 0, f3e4 = 0;
+                uint64_t f0f8 = 0, wp = 0, wanted = 0;
+                ReadU32(o + 0xc, &fC);
+                ReadU32(o + 0x3e0, &f3e0);
+                ReadU32(o + 0x3e4, &f3e4);
+                ReadU64(o + 0x30 + 0xc8, &f0f8);
+                ReadU64(o + 0x4d8, &wp);
+                if (wp > 0x10000ull) ReadU64(wp, &wanted);
+                std::fprintf(stderr,
+                             "fl: [mv18-dump] obj=0x%llx c=%u state=%u "
+                             "flags=0x%x handleF8=0x%llx wp=0x%llx "
+                             "wantedId=0x%llx\n",
+                             (unsigned long long)o, fC, f3e0, f3e4,
+                             (unsigned long long)f0f8,
+                             (unsigned long long)wp,
+                             (unsigned long long)wanted);
+                uint64_t root = 0;
+                ReadU64(0x8185fc8ull + g_probeBias, &root);
+                std::fprintf(stderr, "fl: [mv18-dump] root=0x%llx\n",
+                             (unsigned long long)root);
+                if (root > 0x10000ull) {
+                    // the list FUN_002f14d0 walks: head at root+0x840
+                    // (long* +0x108), siblings linked at node+0x58,
+                    // each filtered by vtbl+0x28() == 0x127.
+                    uint64_t node = 0;
+                    ReadU64(root + 0x840, &node);
+                    for (int d = 0; d < 8 && node > 0x10000ull; ++d) {
+                        uint64_t vtbl = 0, thunk = 0, idptr = 0, id = 0, next = 0;
+                        ReadU64(node, &vtbl);
+                        if (vtbl > 0x10000ull) ReadU64(vtbl + 0x28, &thunk);
+                        ReadU64(node + 0x28, &idptr);
+                        if (idptr > 0x10000ull) ReadU64(idptr + 0x18, &id);
+                        ReadU64(node + 0x58, &next);
+                        std::fprintf(stderr,
+                                     "fl: [mv18-dump] n%d=0x%llx vtbl=0x%llx "
+                                     "thunk28=0x%llx idptr=0x%llx id=0x%llx "
+                                     "next=0x%llx\n", d,
+                                     (unsigned long long)node,
+                                     (unsigned long long)vtbl,
+                                     (unsigned long long)thunk,
+                                     (unsigned long long)idptr,
+                                     (unsigned long long)id,
+                                     (unsigned long long)next);
+                        node = next;
+                    }
+                }
+                // G12-217: the stream object's identity - its vtable and
+                // the head/tail of its field layout. The vtable names the
+                // class; Ghidra decodes the init/bind method from it.
+                {
+                    uint64_t vtbl = 0;
+                    ReadU64(o, &vtbl);
+                    std::fprintf(stderr, "fl: [mv18-obj] vtbl=0x%llx\n",
+                                 (unsigned long long)vtbl);
+                    for (uint32_t off : {0x0u, 0x30u, 0xe0u, 0x460u}) {
+                        for (int k = 0; k < 4; ++k) {
+                            uint64_t q = 0;
+                            uint32_t a = off + (uint32_t)k * 8;
+                            if (ReadU64(o + a, &q))
+                                std::fprintf(stderr,
+                                             "fl: [mv18-obj] +%03x = 0x%016llx\n",
+                                             a, (unsigned long long)q);
+                        }
+                    }
+                    std::fflush(stderr);
+                }
+                std::fflush(stderr);
+            }
             std::fflush(stderr);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
@@ -151,6 +304,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         uint64_t movCnt = ~0ull;
         uint64_t pumpCt = ~0ull;
         uint64_t reqState = ~0ull, reqErr = ~0ull;
+        uint64_t reqW2840 = ~0ull, reqW5a = ~0ull;
         uint64_t reqWork = ~0ull, reqW108 = ~0ull, reqW10c = ~0ull, reqWe0 = ~0ull;
         uint64_t reqW80 = ~0ull, reqW88 = ~0ull, reqWf8 = ~0ull, reqW18 = ~0ull;
         uint64_t qNodeSt = 0, qNodeFlg = 0, qNodeRef = 0;
@@ -164,6 +318,11 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         movCnt = v32;
         ReadU32(0x1f60d10ull + 0x4b0 + g_probeBias, &v32);
         pumpCt = v32;
+        // G12-219: the main-loop pump gate floats (0.0 = the pump's only
+        // per-frame caller FUN_00649df0 never runs its tail)
+        uint32_t gateD8 = 0xdeadbeef, gateA8 = 0xdeadbeef;
+        ReadU32(0xf297d8ull + g_probeBias, &gateD8);
+        ReadU32(0xf297a8ull + g_probeBias, &gateA8);
         // L77/L103: the movie request handle - prefer the splash obj's own
         // cache (obj+0x38), fall back to the registry's items[0] (the
         // reliable anchor the delivery driver uses: registry 0x1f60d10+0x90
@@ -184,6 +343,10 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             if (req > 0x10000ull) {
                 ReadU32(req + 0x38, &v32); reqState = v32;
                 ReadU32(req + 0x26d8, &v32); reqErr = v32;
+                // G12-219: the state-4 advance predicate flags (FUN_002f58c0):
+                // +0x2840 track-ready, +0x2841 video-ready, +0x5a counterpart
+                ReadU32(req + 0x2840, &v32); reqW2840 = v32 & 0xffff;  // two bytes
+                ReadU32(req + 0x5a, &v32); reqW5a = v32 & 0xff;
                 // L138: pump-struct state - the pump's param_1 is either
                 // req or req+0x80 (FUN_002f4f30 adds 0x80); dump BOTH
                 // candidate bases' fields to pin which is live:
@@ -808,7 +971,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                               subState != g_lastSub || item74 != g_lastItem74 ||
                               feNameId != g_lastFeNameId || movCnt != g_lastMovCnt ||
                               pumpCt != g_lastPumpCt || reqState != g_lastReqState ||
-                              reqErr != g_lastReqErr || reqWork != g_lastReqWork ||
+                              reqErr != g_lastReqErr || reqW2840 != g_lastReqW2840 ||
+                              reqW5a != g_lastReqW5a || reqWork != g_lastReqWork ||
                               reqW108 != g_lastReqW108 || reqW10c != g_lastReqW10c ||
                               reqWe0 != g_lastReqWe0 || reqW80 != g_lastReqW80 ||
                               reqW88 != g_lastReqW88 || reqWf8 != g_lastReqWf8 ||
@@ -818,7 +982,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                               st54[0] != g_lastSt54[0] || st54[1] != g_lastSt54[1] ||
                               st54[2] != g_lastSt54[2] || st58[0] != g_lastSt58[0] ||
                               st58[1] != g_lastSt58[1] || st58[2] != g_lastSt58[2] ||
-                              qs[0] != g_lastQs[0] || qs[1] != g_lastQs[1]);
+                              qs[0] != g_lastQs[0] || qs[1] != g_lastQs[1] ||
+                              gateD8 != g_lastGateD8 || gateA8 != g_lastGateA8);
         if (isTick && !full) {
             if (changed && g_changeLines < 60) {
                 ++g_changeLines;
@@ -827,6 +992,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 g_lastMovCnt = movCnt;
                 g_lastPumpCt = pumpCt;
                 g_lastReqState = reqState; g_lastReqErr = reqErr;
+                g_lastReqW2840 = reqW2840; g_lastReqW5a = reqW5a;
                 g_lastReqWork = reqWork; g_lastReqW108 = reqW108; g_lastReqW10c = reqW10c;
                 g_lastReqWe0 = reqWe0; g_lastReqW80 = reqW80; g_lastReqW88 = reqW88;
                 g_lastReqWf8 = reqWf8; g_lastReqW18 = reqW18;
@@ -834,10 +1000,11 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 g_lastSubPtr = subPtr; g_lastSubSt = subSt;
                 for (int k = 0; k < 3; ++k) { g_lastSt54[k] = st54[k]; g_lastSt58[k] = st58[k]; }
                 g_lastQs[0] = qs[0]; g_lastQs[1] = qs[1];
+                g_lastGateD8 = gateD8; g_lastGateA8 = gateA8;
                 std::fprintf(stderr,
                              "fl: [probe tick] #%d loader=%llu splash=%llu "
-                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx f13d=0x%llx w110=%llu sub=0x%llx subTag=0x%llx subSt=%llu ch0(0x%x,0x%x) "
-                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx) qnode(st=0x%llx flg=0x%llx ref=%llu)\n",
+                             "sub=%llu item74=0x%llx feNameId=0x%llx movCnt=%llu pumpCt=%llu reqState=%llu reqErr=0x%llx f2840=0x%02llx f2841=0x%02llx f5a=0x%02llx work=0x%llx w108=%llu w10c=%llu we0=0x%llx w80=0x%llx w88=0x%llx wf8=0x%llx w18=0x%llx f13d=0x%llx w110=%llu sub=0x%llx subTag=0x%llx subSt=%llu ch0(0x%x,0x%x) "
+                             "ch1(0x%x,0x%x) ch2(0x%x,0x%x) qs(0x%llx,0x%llx) qnode(st=0x%llx flg=0x%llx ref=%llu) gate(d8=%08x a8=%08x)\n",
                              g_tickHits,
                              (unsigned long long)loaderState,
                              (unsigned long long)splashState,
@@ -848,6 +1015,9 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)pumpCt,
                              (unsigned long long)reqState,
                              (unsigned long long)reqErr,
+                             (unsigned long long)(reqW2840 & 0xff),
+                             (unsigned long long)((reqW2840 >> 8) & 0xff),
+                             (unsigned long long)reqW5a,
                              (unsigned long long)reqWork, (unsigned long long)reqW108,
                              (unsigned long long)reqW10c, (unsigned long long)reqWe0,
                              (unsigned long long)reqW80, (unsigned long long)reqW88,
@@ -860,7 +1030,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned)st54[2], (unsigned)st58[2],
                              (unsigned long long)qs[0], (unsigned long long)qs[1],
                              (unsigned long long)qNodeSt, (unsigned long long)qNodeFlg,
-                             (unsigned long long)qNodeRef);
+                             (unsigned long long)qNodeRef,
+                             gateD8, gateA8);
             }
             std::fflush(stderr);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -1102,23 +1273,94 @@ void PlantSceneProbes(uint64_t loadBias) {
         // the kind-3 request against the found source).
         {"s-audev FUN_00376d60", 0x376d60ull},
         {"s-audioreq FUN_005bc9d0", 0x5bc9d0ull},
+        // G12-216: the caller tier ABOVE s-audev - the dead-link
+        // candidates (H5/H6/H7, PROGRESS.md standing block):
+        // s-smstat = the stream-player FSM FUN_005d1e30 (edx = the state
+        // being entered; on-change), s-mv18 = its state-0x18 handler (the
+        // ONLY force=1 caller of s-audev), s-sgscan = the 0x127 sound-
+        // graph walker FUN_00376a60, s-sgset = the graph state setter
+        // FUN_00374bb0 (edx = the new state; on-change).
+        {"s-smstat FUN_005d1e30", 0x5d1e30ull},
+        {"s-mv18 FUN_005d4ba0", 0x5d4ba0ull},
+        {"s-sgscan FUN_00376a60", 0x376a60ull},
+        {"s-sgset FUN_00374bb0", 0x374bb0ull},
+        // G12-219: the pump chain - s-jobrun = the end-of-frame job runner
+        // FUN_00649df0 (the pump's only live caller, main-loop gated on
+        // DAT_00f297d8), s-pump = REQ_RegistryPump_002f97b0 itself (the
+        // per-state dispatcher that should advance the kind-3 audio
+        // request out of state 4).
+        {"s-jobrun FUN_00649df0", 0x649df0ull},
+        {"s-pump FUN_002f97b0", 0x2f97b0ull},
+        // G12-222: the counterpart-request discriminators. s-gtick = the
+        // sound-graph per-frame tick (root dump on change), s-k2make = the
+        // kind-2 creator FUN_005e5a40, s-k4make = the kind-4 creator
+        // FUN_00313390, s-abort = the scan's abort stepper FUN_002f5570
+        // (fires if a video request EXISTED and was aborted by the audio
+        // commit's counterpart scan).
+        {"s-gtick FUN_005bb540", 0x5bb540ull},
+        {"s-k2make FUN_005e5a40", 0x5e5a40ull},
+        {"s-k4make FUN_00313390", 0x313390ull},
+        {"s-abort FUN_002f5570", 0x2f5570ull},
+        // G12-224: distinguish absent graph creation from a failed resource
+        // lookup, and observe the sound-bank loader and parser independently.
+        {"s-graphinit FUN_002f0bf0", 0x2f0bf0ull},
+        {"s-graphinsert FUN_005bbe80", 0x5bbe80ull},
+        {"s-bankload FUN_0042cfd0", 0x42cfd0ull},
+        {"s-sprigparse FUN_007a5b00", 0x7a5b00ull},
+        // G12-225: vtable relocation identifies the root-node constructor
+        // and its factory; distinguish missing creation from missing activation.
+        {"s-rootfactory FUN_0033ee60", 0x33ee60ull},
+        {"s-rootctor FUN_002efed0", 0x2efed0ull},
+        {"s-sndphase FUN_00201810", 0x201810ull},
+        {"s-sndopen FUN_00202d00", 0x202d00ull},
+        // G12-231: observe the asset workload's post-read stages.
+        {"s-work8 FUN_003908e0", 0x3908e0ull},
+        {"s-work9 FUN_00390ae0", 0x390ae0ull},
+        // G12-234: the stage-9 per-entry work push (entries=2 trace) and
+        // the graph-insert ID resolver (H12: insert may run and fail).
+        {"s-push FUN_003935a0", 0x3935a0ull},
+        {"s-resolve FUN_005f9ec0", 0x5f9ec0ull},
+        // G12-238: WHERE does the init_sound request go? The pump's five
+        // kind handlers (kind byte at req+0x4e), the queue manipulator
+        // FUN_001ff180 (the dequeue-without-dispatch suspect), and the
+        // session pump entry itself.
+        {"s-k134 FUN_0009f630", 0x9f630ull},
+        {"s-k2 FUN_00205f80", 0x205f80ull},
+        {"s-k67 FUN_00204750", 0x204750ull},
+        {"s-k8 FUN_001a1780", 0x1a1780ull},
+        {"s-unq FUN_001ff180", 0x1ff180ull},
+        // s-spump (FUN_001ffa20) REMOVED G12-242: its INT3 restore/re-plant
+        // window raced the pump's concurrent callers (the pump is hit by
+        // every guest thread plus the native-start loop) and INT3'd at
+        // guest 0x1ffa21 (rax=the stub address). The pump's contract is
+        // already decoded; sampling it costs more than it says.
     };
     g_probeBias = loadBias;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter
-    for (size_t i = 0; i < 13; ++i) {
+    // Sizing law (skill section 7.4): derive the loop bound from the def
+    // lists, never a hand count - a def list longer than the array overflowed
+    // into the trampoline twice before.
+    static_assert(2 + std::size(smp) + 3 <= std::size(g_probes),
+                  "probe def list outgrew g_probes");
+    for (size_t i = 0; i < 2 + std::size(smp) + 3; ++i) {
         ProbeSite& p = g_probes[i];
+        const size_t kSampleEnd = 2 + std::size(smp);
         if (i < 2) {
             p.name = want[i].name;
             p.hostAddr = want[i].guest + loadBias;
-        } else if (i < 10) {
+        } else if (i < kSampleEnd) {
             p.name = smp[i - 2].name;
             p.hostAddr = smp[i - 2].guest + loadBias;
         } else {
             static const char* cbn[] = {"cb0 LAB_00532f00", "cb1 LAB_00532f10", "cb2 stub 0x532f50"};
             static const uint64_t cbg[] = {0x532f00ull, 0x532f10ull, 0x532f50ull};
-            p.name = cbn[i - 10];
-            p.hostAddr = cbg[i - 10] + loadBias;
+            p.name = cbn[i - kSampleEnd];
+            p.hostAddr = cbg[i - kSampleEnd] + loadBias;
         }
+        p.logOnChange = std::strncmp(p.name, "s-smstat", 8) == 0 ||
+                        std::strncmp(p.name, "s-sgset", 7) == 0 ||
+                        std::strncmp(p.name, "s-spump", 7) == 0 ||
+                        std::strncmp(p.name, "s-unq", 5) == 0;
         uint8_t* b = reinterpret_cast<uint8_t*>(p.hostAddr);
         p.original = *b;
         *b = 0xCC;

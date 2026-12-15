@@ -5,6 +5,8 @@
 // See op_delivery.h for the contract.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <chrono>
+#include <thread>
 #include <windows.h>
 #endif
 
@@ -23,9 +25,151 @@
 #include "hle/fios2_mount.h"
 #include "hle/libkernel_memory.h"
 #include "hle/psarc.h"
+#include "loader/tls_template.h"
 #include "op_delivery.h"
 
 namespace fl::opdeliver {
+
+// G12-241: the dedicated native-start thread's entry. It MUST establish
+// the guest TLS block (fsbase) before any guest call - the machine's tail
+// paths read fs:[N] (the G12-241 crash: INT3 at guest 0x3097b1 with
+// fsbase=0). MakeTlsEntry wraps this entry with the TLS setup.
+struct NativeStartArgs {
+    uint64_t session;
+    uint64_t op;
+    uint64_t loaderItem;  // the class-0x12 workload item (FUN_00386e90's arg)
+};
+
+// The .sprig.xpps stream ops owned by a native-start thread. Once an op is
+// here, ONLY its own thread drives the phase machine / comparator - the
+// delivery thread's ADVANCE branch must not run the stage dispatcher for it
+// concurrently (G12-246/247: a premature dispatcher drive re-queues the
+// request as a READ before the open ever dispatched, and the open then
+// never starts).
+bool IsNativeStartOp(uint64_t op) {
+    static std::array<uint64_t, 4> startedOps{};
+    for (uint64_t seen : startedOps)
+        if (seen == op && op != 0) return true;
+    return false;
+}
+
+bool TryClaimNativeStartOp(uint64_t op) {
+    static std::array<uint64_t, 4> startedOps{};
+    for (uint64_t seen : startedOps)
+        if (seen == op) return false;
+    for (uint64_t& seen : startedOps)
+        if (seen == 0) { seen = op; return true; }
+    return false;
+}
+
+static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
+    NativeStartArgs* a = static_cast<NativeStartArgs*>(raw);
+    const uint64_t session = a->session;
+    const uint64_t op = a->op;
+    const uint64_t a_item = a->loaderItem;
+    delete a;
+    using MarkFn = unsigned long long (FL_SYSV_ABI*)(
+        uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+    using PumpFn = unsigned long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
+    struct KickCtx { uint64_t futexObj; uint8_t flag; };
+    KickCtx ctx{};
+    ctx.futexObj = 0xfae148ull + 0x1000ull;
+    ctx.flag = 1;
+    const uint64_t ctxArg = reinterpret_cast<uint64_t>(&ctx);
+    // G12-249: NO reset, NO machine(0). The op's request is ALREADY queued
+    // (the FSM's own earlier case-0 did that); my reset+re-queue added a
+    // SECOND request and the queue-state race made the pump wedge or skip
+    // the dispatch run to run (G12-243/245 dispatched, G12-247/248
+    // wedged/skipped). G12-233's working shape pumped the session as-is:
+    // the pump drains the op's queued mount-family requests (kinds 1/3/4 -
+    // part of the op's real flow) and then dispatches the open.
+    std::fprintf(stderr, "fl: [archive-ops] NATIVE-START thread: pump-only\n");
+    // The engine's own session dispatcher. The machine's tail pump
+    // dispatches the open and the completion machinery advances the phases
+    // on the fios2 worker; this loop only wakes the dispatcher for the
+    // chunk reads the phase machine queues. Bounded by the op's own
+    // completion (phase 7) or a generous timeout.
+    for (int tick = 0; tick < 500; ++tick) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        uint32_t phase = 0, res = 0;
+        ReadU32(op + 0x80, &phase);
+        ReadU32(op + 0x84, &res);
+        if (res != 0 || phase >= 7) {
+            std::fprintf(stderr,
+                         "fl: [archive-ops] NATIVE-START thread: op settled "
+                         "phase=%u res=%u tick=%d\n",
+                         phase, res, tick);
+            return nullptr;
+        }
+        reinterpret_cast<PumpFn>(0x1ffa20ull + 0x10000ull)(session, ctxArg);
+        // G12-246/247: the workload FSM's stage-6 handler issues the op's
+        // READ cycle (FUN_002031a0 -> FUN_001ff970 re-queue -> the pump
+        // dispatches it -> the fh reads) - but ONLY once the op's open has
+        // completed (phase 2). Driving the comparator (FUN_00386e90 -> the
+        // stage dispatcher) while the op is still pre-open re-queues the
+        // request as a READ with no file handle (the G12-246 regression:
+        // the open then never dispatched at all). Drive it on the phase-2
+        // crossing and again after the settle, once per crossing - the
+        // engine's own guards make repeat calls at the same state no-ops.
+        {
+            static uint32_t lastDriven = 0xffffffffu;
+            if (a_item > 0x10000ull && phase != lastDriven &&
+                (phase == 2 || res != 0 || phase >= 7)) {
+                lastDriven = phase;
+                using AdvanceFn = void (FL_SYSV_ABI*)(uint64_t);
+                std::fprintf(stderr,
+                             "fl: [archive-ops] NATIVE-START thread: ADVANCE "
+                             "item=0x%llx at op phase=%u tick=%d\n",
+                             static_cast<unsigned long long>(a_item), phase,
+                             tick);
+                reinterpret_cast<AdvanceFn>(0x386e90ull + 0x10000ull)(a_item);
+            }
+        }
+        if ((tick % 25) == 0) {
+            // G12-244: which gate holds the chunk reads? Dump the live
+            // queue heads/counts, the in-flight/budget qword, the op's
+            // phase/result, and our request's state fields.
+            uint32_t ph = 0, rs = 0;
+            ReadU32(op + 0x80, &ph);
+            ReadU32(op + 0x84, &rs);
+            uint64_t q290 = 0;
+            ReadU64(session + 0x290, &q290);
+            uint64_t h[6] = {};
+            uint32_t c[6] = {};
+            static const uint32_t kOff[6] = {0x150, 0x160, 0x170,
+                                             0x218, 0x228, 0x238};
+            static const uint32_t kCnt[6] = {0x1b8, 0x1bc, 0x1c0,
+                                             0x280, 0x284, 0x288};
+            for (int qi = 0; qi < 6; ++qi) {
+                ReadU64(session + kOff[qi], &h[qi]);
+                ReadU32(session + kCnt[qi], &c[qi]);
+            }
+            uint32_t r3c = 0, r50 = 0, r58 = 0;
+            ReadU32(op + 0x90 + 0x3c, &r3c);
+            ReadU32(op + 0x90 + 0x50, &r50);
+            ReadU32(op + 0x90 + 0x58, &r58);
+            std::fprintf(stderr,
+                         "fl: [archive-ops] NATIVE-START thread: tick=%d "
+                         "phase=%u res=%u budget=0x%llx "
+                         "q(cnt %u/%u/%u/%u/%u/%u h 0x%llx,0x%llx,0x%llx,"
+                         "0x%llx,0x%llx,0x%llx) req3c=%u req50=%x req58=%u\n",
+                         tick, ph, rs,
+                         static_cast<unsigned long long>(q290), c[0], c[1],
+                         c[2], c[3], c[4], c[5],
+                         static_cast<unsigned long long>(h[0]),
+                         static_cast<unsigned long long>(h[1]),
+                         static_cast<unsigned long long>(h[2]),
+                         static_cast<unsigned long long>(h[3]),
+                         static_cast<unsigned long long>(h[4]),
+                         static_cast<unsigned long long>(h[5]), r3c, r50,
+                         r58);
+        }
+    }
+    std::fprintf(stderr,
+                 "fl: [archive-ops] NATIVE-START thread: TIMEOUT (op never "
+                 "settled)\n");
+    return nullptr;
+}
 
 // L141: the boot-time .bsf cache (host bytes; the tick path shallow-copies
 // into the guest's own allocation - see op_delivery.h).
@@ -256,9 +400,8 @@ void DeliverPendingOps(uint64_t loadBias) {
                 // block[+0x1c8] as a packed qword (low == 2 = drained, high =
                 // 0 = success) - the engine's own settle encoding that makes
                 // the FSM case-7 handler (FUN_00392120) walk to state 8
-                // natively. The streaming data itself is genuinely present
-                // (init_sound.sprig.xpps = 88,808 bytes, verified readable via
-                // our Fios2Mount service throughout).
+                // natively. The file is readable via Fios2Mount, but this
+                // forced drain does not itself read or deliver its bytes.
                 {
                     uint64_t node2 = 0;
                     ReadU64(workload + 0xd8, &node2);
@@ -362,23 +505,73 @@ void DeliverPendingOps(uint64_t loadBias) {
                         }
                     }
                 }
-                reinterpret_cast<AdvanceFn>(advanceHost)(loaderItem);
-                // The workload's stream-op (init_sound.sprig.xpps) waits on the
-                // engine's FUN_001ff180 consumer step; its sub-descriptor sits
-                // closed (0,-1) = the "ready to consume" state. Invoke the
-                // ENGINE's consumer: it performs the real file I/O through the
-                // fios2 HLE (our file service) and settles the op (+0x80 = 7 =
-                // delivered-success) engine-native - data-honest end to end.
+                if (wop <= 0x10000ull || !IsNativeStartOp(wop)) {
+                    reinterpret_cast<AdvanceFn>(advanceHost)(loaderItem);
+                }
                 if (wop > 0x10000ull) {
                     uint32_t wres2 = 0, wphase2 = 0;
                     ReadU32(wop + 0x7c, &wres2);
                     ReadU32(wop + 0x80, &wphase2);
-                    if (wres2 == 0 && wphase2 < 2) {
-                        // Family(B) delivered-mark: the engine's own
-                        // phase-transition entry (FUN_00201810's case 7 =
-                        // [+0x84]=3 + FUN_00202250 completion dispatch; our
-                        // op's +0x50 cb is NULL so the dispatch is a no-op and
-                        // the FUN_00201c50 query then reads settled-success).
+                    // G12-234: decide by the op's REAL URL (the 80-char field
+                    // at op+0xf1; the short +0xc5 copy can be empty).
+                    char fullurl[81] = {};
+                    for (int k = 0; k < 80; k += 8) {
+                        uint64_t w = 0;
+                        if (!ReadU64(wop + 0xf1 + k, &w)) break;
+                        std::memcpy(fullurl + k, &w, 8);
+                    }
+                    fullurl[79] = 0;
+                    const bool sprigConfig =
+                        std::strstr(fullurl, ".sprig.xpps") != nullptr;
+                    if (wres2 == 0 && wphase2 < 2 && sprigConfig) {
+                        // G12-234/241 NATIVE START (honest). The op sits at
+                        // phase 0 but its request never dispatched: nothing
+                        // pumps the engine's fios2 session dispatcher
+                        // (FUN_001ffa20) for its queue, and the forced
+                        // phase-7 shortcut left the stage-9 asset table EMPTY
+                        // (G12-231 vs G12-233's entries=2 with real reads).
+                        //
+                        // G12-239/240: running the start + pump ON THIS
+                        // (delivery) thread wedges it - the machine's tail
+                        // pump never returns on a guest-TCB thread (no
+                        // POST-START print after NATIVE-START; the fios2
+                        // helper model puts the caller into a worker wait it
+                        // never leaves). G12-233's dedicated diagnostic
+                        // thread ran the IDENTICAL guest calls (reset ->
+                        // machine(0) -> repeated FUN_001ffa20 pumps) and the
+                        // full byte path completed: open, four fh=7 preads
+                        // (88808 bytes), phases to 7, no wedge. So the start
+                        // runs on a dedicated host thread - one per op, and
+                        // this thread returns immediately. NO success is
+                        // forced: the op advances only as far as the real
+                        // I/O and the engine's own state machine carry it.
+                        if (TryClaimNativeStartOp(wop)) {
+                            const uint64_t session = 0xfae158ull + loadBias;
+                            const uint64_t op = wop;
+                            std::fprintf(stderr,
+                                         "fl: [archive-ops] NATIVE-START "
+                                         "streamop=0x%llx url='%s' -> dedicated "
+                                         "thread\n",
+                                         static_cast<unsigned long long>(wop),
+                                         fullurl);
+                            NativeStartArgs* args =
+                                new NativeStartArgs{session, op, loaderItem};
+                            fl::loader::SpawnedEntry entry = nullptr;
+                            void* entryArg = nullptr;
+                            fl::loader::MakeTlsEntry(&NativeStartEntry, args,
+                                                     &entry, &entryArg);
+                            std::thread(entry, entryArg).detach();
+                        }
+                    } else if (wres2 == 0 && wphase2 < 2) {
+                        // Family(B) delivered-mark (movie data ops keep the
+                        // established L122 content-chain behavior): the
+                        // engine's own phase-transition entry (FUN_00201810's
+                        // case 7 = [+0x84]=3 + FUN_00202250 completion
+                        // dispatch; the op's +0x50 cb is NULL so the dispatch
+                        // is a no-op and the FUN_00201c50 query then reads
+                        // settled-success). The .sprig.xpps ops above take
+                        // the native path instead - this branch no longer
+                        // serves them.
                         using MarkFn = unsigned long long (FL_SYSV_ABI*)(
                             uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
                         const auto markHost = 0x201810ull + loadBias;
