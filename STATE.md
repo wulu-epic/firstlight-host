@@ -13,16 +13,13 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-215: the splash video RENDERS (348
-  frames, G12-210); the freeze root-caused to the movie's audio-track
-  request never registering (G12-213); the PSARC reader + fios2 archive
-  mounts landed and the splash's audio .wem resolves + reads (G12-214);
-  the audio-request creation path never executes - the gate is upstream
-  in the engine's sound graph (G12-215); clang-cl + MSVC all green)
-- **HEAD:** (this commit) - **Tests:** clang-cl + MSVC all green, CTest
-  5/5 (2026-12-14)
-- **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'` (clang)
-  and `cmd //c 'C:\dev\firstlight-host\build.bat'` (MSVC)
+- **Last synced:** 2026-12-15 (G12-219..223: audio request registers,
+  +0x5a unset; graph unresolved. G12-229 queued at session+0x238 with
+  inflight=0, threshold=1; G12-231/233: real init_sound read changes
+  stage-9 entries from 0 to 2; scheduler retry dispatched, graph still
+  absent through movie submission. Temporary diag removed; menu black.)
+- **Tests:** historical clang-cl + MSVC CTest 5/5 (2026-12-14); newer clang CTest 5/5 (G12-225 run).
+- **Build:** clang `build-clang.bat`; MSVC `build.bat`.
 
 ## Milestone
 
@@ -42,12 +39,20 @@ Claimable NOW: the menu process runs its render loop and presents
 frames without device loss (G12-198, FL_G11_PEEL=1); the splash VIDEO
 plays end to end and renders on screen - 348 frames in the presented
 buffer (G12-210, gate0-flip checksum variety). NOT claimable:
-ANY visible menu content - screenshot verification is DONE and shows
-OPAQUE BLACK frames after the movie ends (G12-199; the black fill
-returns post-movie). The movie never COMPLETES: the splash's
-audio-track request never registers - its real bytes now resolve
-through the PSARC archive mounts (G12-214) but the audio-request
-creation path never executes (G12-215, zero probe hits). The #11
+ANY visible menu content - screenshots show black after movie (G12-199).
+Kind-3 request registers and splash WEM reads through PSARC, but +0x5a
+awaits kind-2/4 (G12-214, G12-219..223). Insert FUN_005bbe80 <-
+FUN_002f0bf0 requires FUN_005f9ec0; G12-224 saw zero hits. G12-225p:
+BANK+0x28 is URL storage, not code; parser/loader unproven. G12-225q:
+init_sound filename only; no fios2 open; phase-7/drain skip reads.
+G12-228 temporary phase0 caused init_sound open and callbacks completing
+preads of all 88,808 bytes, then movie submit; graph stayed empty/root
+zero, no factory/ctor/init hits, req state 0. Not a validated fix.
+G12-229: queued at session+0x238 (inflight=0, threshold=1), dispatcher unseen.
+G12-230 immediate open/read delivered 88,808 bytes and submitted movie;
+retry unexercised, no graph factory/ctor/root hits, state4 unobserved.
+Temporary FL_SOUND_OPEN_DIAG removed; not a fix.
+The #11
 target is all zeros under the peel (diagnostic workaround), and the
 producer chain still outputs zeros. #14/#13/#22 payloads remain
 unverified.
@@ -60,10 +65,22 @@ deterministic: G12-142) - details in the G12-140..153 ledger rows.
 
 ## Active arc: the movie-completion route (INVESTIGATION 13)
 
-The splash video renders through the chain (G12-210); the named blocker
-is the movie's audio-track request registration (G12-213..215). The
-PSARC archive-mount tranche is LANDED (G12-214: hle/psarc + the fios2
-namespace); next door = the audio-request creation gate (Next actions 1).
+G12-239..249 (this session): the .sprig.xpps stream op now starts
+NATIVELY on a dedicated TLS-wrapped host thread (guest calls need
+fsbase - G12-241) and the open dispatched end-to-end for the first
+time (G12-243). The pump/machine wedge on the delivery thread is
+decoded (G12-239: never pump the whole session from a guest-TCB
+thread). The archive-mount family (kinds 1/3/4 = Unmount/Mount/
+GetMountBufferSize) decoded; the self-contradicting mount validation
+FIXED (G12-245: '/in_archive/scrubber' mounts now work; music psarcs
+mount). The workload FSM chain decoded: OP_CompletionCmp_00386e90 ->
+FUN_00391a60 (stage dispatcher) -> stage-6 read loop -> FUN_002031a0
+(read issuer) -> FUN_001ff970 (request re-queue). CURRENT BLOCKER
+(G12-249): the open request is HELD BACK (req+0x50=1) - the pump
+skips held-back requests; the eligibility clears only when the op's
+mount-family dependency requests complete; the request step machine
+FUN_0009e6d0 (states 1-4 = FUN_0009f1b0/f270/f330/f3f0) is the next
+decode target. Menu black; #11 peel.
 The translator's flow work (G12-153: gcn_spirv_flow, the FlowEmitter's
 hasFlow mode, the bug harvest) is recorded in its ledger row - the
 straight-line path is preserved bit-for-bit.
@@ -110,22 +127,13 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. INVESTIGATION 13 - the audio-request registration gate (G12-213..215
-   open): the MECHANISM is proven - the completion predicate
-   FUN_002f58c0 needs the video request's counterpart marker +0x5a,
-   set ONLY by FUN_002fc270 when a DIFFERENT-kind request registers;
-   movCnt=1 (audio never registers) freezes reqState at 4. THE FIX'S
-   FIRST HALF LANDED (G12-214): the PSARC reader (hle/psarc, u16 block
-   table + per-block zlib streams + absolute offsets) + Fios2Mount
-   archive mounts + the /in_archive/... namespace - the splash's real
-   audio bytes RESOLVE and the game reads them (438860-byte RIFF/WAVE).
-   STILL OPEN: the audio request STILL never registers - probes on
-   FUN_00376d60 (s-audev) and FUN_005bc9d0 (s-audioreq) show ZERO HITS
-   (G12-215): the creation path never RUNS. NEXT: xref the callers of
-   FUN_00376d60/FUN_002f6730, arm them, find which is dead and why;
-   then verify movCnt=2, +0x5a set, state 6, the loader advancing past
-   splash=3 toward the title/menu; watch the parked G12-211 crash class
-   at the same boundary.
+1. INVESTIGATION 13: G12-233 diagnostic phase0 plus scheduler retry
+   read all 88,808 init_sound bytes and produced 2 stage-9 entries, vs
+   baseline 0 (G12-231). Graph factory/ctor/root still absent through
+   movie submit, request state0; state4 unobserved. Temporary diagnostic
+   removed, not a fix. Next implement and test a correct native phase
+   start/wake, then trace those entries to graph object construction.
+   Menu black; #11 peel.
 2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
    first pin run that routes #11 decides (translate=0 names the PS
    rsrc1 law wrong).
@@ -149,5 +157,3 @@ rotation and #13 real descriptor bindings remain open.
 - Raw evidence logs: logs/g12_presentgate_run1.log, g12_thdump_run1.log,
   park_short1/2, ghidra_g126/g127.log (the state-8 decode).
 - Tier-2 playbook: `project-skills/smart-debugging/SKILL.md` (table + ledger).
-EOF
-wc -l STATE.md
