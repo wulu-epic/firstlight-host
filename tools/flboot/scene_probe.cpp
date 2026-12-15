@@ -35,7 +35,7 @@ struct ProbeSite {
     bool disarmedForStep = false;  // G13: tick probe re-arms via single-step
     int sampleHits = 0;            // G22: capped arg-logger
 };
-ProbeSite g_probes[11];
+ProbeSite g_probes[13];
 uint64_t g_probeBias = 0x10000;
 bool g_stepPending = false;        // G13: a TF single-step is in flight
 int g_tickHits = 0;                // G13: tick-probe hit count (log-on-change)
@@ -1097,22 +1097,27 @@ void PlantSceneProbes(uint64_t loadBias) {
         {"s-step FUN_0009e6d0", 0x9e6d0ull},
         {"s-phase1 FUN_0009f1b0", 0x9f1b0ull},
         {"s-submit FUN_0009e1d0", 0x9e1d0ull},
+        // Investigation 13: the movie's AUDIO-request registration chain
+        // (FUN_00376d60 scans the sound-stream list, FUN_005bc9d0 creates
+        // the kind-3 request against the found source).
+        {"s-audev FUN_00376d60", 0x376d60ull},
+        {"s-audioreq FUN_005bc9d0", 0x5bc9d0ull},
     };
     g_probeBias = loadBias;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter
-    for (size_t i = 0; i < 11; ++i) {
+    for (size_t i = 0; i < 13; ++i) {
         ProbeSite& p = g_probes[i];
         if (i < 2) {
             p.name = want[i].name;
             p.hostAddr = want[i].guest + loadBias;
-        } else if (i < 8) {
+        } else if (i < 10) {
             p.name = smp[i - 2].name;
             p.hostAddr = smp[i - 2].guest + loadBias;
         } else {
             static const char* cbn[] = {"cb0 LAB_00532f00", "cb1 LAB_00532f10", "cb2 stub 0x532f50"};
             static const uint64_t cbg[] = {0x532f00ull, 0x532f10ull, 0x532f50ull};
-            p.name = cbn[i - 8];
-            p.hostAddr = cbg[i - 8] + loadBias;
+            p.name = cbn[i - 10];
+            p.hostAddr = cbg[i - 10] + loadBias;
         }
         uint8_t* b = reinterpret_cast<uint8_t*>(p.hostAddr);
         p.original = *b;

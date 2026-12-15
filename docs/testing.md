@@ -224,8 +224,9 @@ its loop structure was the live device-loss trigger; the body-once peel
 keeps the pass alive), the chain display route is measured working end to
 end (G12-202), and the movie quad joins the chain (G12-206). NOTE: none of
 this puts menu pixels on screen - the presented frames are opaque black
-(screenshot-verified, G12-199) because the boot videos stall at the movie
-player's AU submission (G12-207). Plans #13/#14/#22
+(screenshot-verified, G12-199) because the movie never COMPLETES: the
+splash video renders (348 frames, G12-210) but the loader freezes on the
+splash's audio-track request registration (G12-213..215). Plans #13/#14/#22
 remain unverified, and #14/#22 are still unknown routes (#9 routes as
 `kProduce` and runs end to end, G12-140). `chain_route` has no Vulkan
 dependency and runs on both toolchains.

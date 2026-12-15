@@ -159,12 +159,17 @@ between an op's submit and its callback, and inline delivery collapses
 that window (the session-26 root cause). The deferred queue also makes
 the callback delivery deterministic for tests (an explicit pump).
 
-**Consequences:** The PSARC archive layer (sceFiosArchiveMount +
-IOFilterPsarcDearchiver) stays unregistered until its call shapes are
-pinned (ADR-006); music/data-archive loads will drive that tranche. The
-deferred callback question (Rationale) is resolved by ADR-016: completion
-fires the op's callback exactly once - without it the game's workload
-state machines never advance (this was the session-19 asset stall).
+**Consequences:** The PSARC archive layer: UNREGISTERED at the ADR's
+original writing, REGISTERED since G12-214 (2026-12-14) - the PSARC
+reader (hle/psarc) + Fios2Mount::AddArchiveMount expose real entry bytes
+(extracted to host temp files) at the mount path, and
+SceFiosArchiveMount registers mounts honestly (a parse failure is an
+error, never a silent stub). The engine's own archive-op completions
+register the dialogue/scrubber psarcs by their manifest shape
+(PsarcMountRootForManifest). The deferred callback question (Rationale) is
+resolved by ADR-016: completion fires the op's callback exactly once -
+without it the game's workload state machines never advance (this was
+the session-19 asset stall).
 
 ## ADR-015: Boot-advance no-op stubs (2026-11-29)
 

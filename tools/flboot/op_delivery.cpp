@@ -22,6 +22,7 @@
 #include "hle/libc_all.h"
 #include "hle/fios2_mount.h"
 #include "hle/libkernel_memory.h"
+#include "hle/psarc.h"
 #include "op_delivery.h"
 
 namespace fl::opdeliver {
@@ -440,6 +441,30 @@ void DeliverPendingOps(uint64_t loadBias) {
                     std::fprintf(stderr, "fl: [archive-ops] GAP(unreadable) slot=%d %s\n",
                                  slot, act.relPath.c_str());
                 continue;
+            }
+            // Investigation 13: expose the archive's contents at the mount
+            // root its own manifest shape implies (the engine volume table:
+            // dialogue VO at /in_archive, the numeric scrubber wems at
+            // /in_archive/scrubber). The splash's audio track opens through
+            // exactly this namespace - real bytes or the open fails.
+            {
+                fl::hle::PsarcReader psarc;
+                const auto* bytes = reinterpret_cast<const uint8_t*>(buf.data());
+                if (psarc.Parse(bytes, buf.size())) {
+                    const std::string& manifest = psarc.Manifest();
+                    const size_t nl = manifest.find('\n');
+                    const std::string first =
+                        manifest.substr(0, nl == std::string::npos ? nl : nl);
+                    const std::string root = fl::hle::PsarcMountRootForManifest(first);
+                    if (!root.empty() &&
+                        !fl::hle::Fios2GetMount().AddArchiveMount(root, hostPath, &err)) {
+                        std::fprintf(stderr, "fl: [archive-ops] mount '%s' <- %s: %s\n",
+                                     root.c_str(), act.relPath.c_str(), err.c_str());
+                    }
+                } else {
+                    std::fprintf(stderr, "fl: [archive-ops] psarc parse failed %s\n",
+                                 act.relPath.c_str());
+                }
             }
             // ADR-013: host blocking primitives (the file read above) may have
             // destroyed the thread pointer; re-establish the guest TCB before

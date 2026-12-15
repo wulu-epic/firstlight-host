@@ -13,14 +13,14 @@ closed arc collapses to a one-line pointer; claims plus pointers, never
 evidence rows (rows live in PROGRESS.md); never cite line numbers -
 grep anchors, commits, and log names only.
 
-- **Last synced:** 2026-12-14 (G12-208: the census log re-read shows decode
-  CALLS continue all run (input ring rotates + wraps) - the "9 AUs then
-  stop" claim is unsupported; the stall shape is unresolved and
-  INVESTIGATION 13 is open with the uncapped-census probe; 627 tests)
-- **HEAD:** (this commit) - **Tests:** clang-cl 627 passed, CTest 5/5
-  (2026-12-14)
-- **HEAD:** (this commit) - **Tests:** clang-cl CTest 5/5 (620), the
-  canary child GREEN under every A/B (2026-12-14)
+- **Last synced:** 2026-12-14 (G12-215: the splash video RENDERS (348
+  frames, G12-210); the freeze root-caused to the movie's audio-track
+  request never registering (G12-213); the PSARC reader + fios2 archive
+  mounts landed and the splash's audio .wem resolves + reads (G12-214);
+  the audio-request creation path never executes - the gate is upstream
+  in the engine's sound graph (G12-215); clang-cl + MSVC all green)
+- **HEAD:** (this commit) - **Tests:** clang-cl + MSVC all green, CTest
+  5/5 (2026-12-14)
 - **Build:** `cmd //c 'C:\dev\firstlight-host\build-clang.bat'` (clang)
   and `cmd //c 'C:\dev\firstlight-host\build.bat'` (MSVC)
 
@@ -39,35 +39,34 @@ packed-half edges remain open.
 ## Boundary (next arc's door - the honest state of "menu renders")
 
 Claimable NOW: the menu process runs its render loop and presents
-frames without device loss (G12-198, FL_G11_PEEL=1). NOT claimable:
+frames without device loss (G12-198, FL_G11_PEEL=1); the splash VIDEO
+plays end to end and renders on screen - 348 frames in the presented
+buffer (G12-210, gate0-flip checksum variety). NOT claimable:
 ANY visible menu content - screenshot verification is DONE and shows
-OPAQUE BLACK frames (G12-199, menu_shot1/2/3.png; the flip checksum
-never moves). The #11 target is all zeros under the peel (diagnostic
-workaround), the boot/title videos stall at the movie player's AU
-submission (G12-207), and the producer chain still outputs zeros.
-#14/#13/#22 payloads remain unverified.
+OPAQUE BLACK frames after the movie ends (G12-199; the black fill
+returns post-movie). The movie never COMPLETES: the splash's
+audio-track request never registers - its real bytes now resolve
+through the PSARC archive mounts (G12-214) but the audio-request
+creation path never executes (G12-215, zero probe hits). The #11
+target is all zeros under the peel (diagnostic workaround), and the
+producer chain still outputs zeros. #14/#13/#22 payloads remain
+unverified.
 
 ## Current producer-path progress (G12-97..180)
 
 Plan #9 writes HDR page 184b100, #10 consumes it and writes HDR page
 17ec300; the chain runs end to end with zero-content output (G12-140,
-deterministic: G12-142). The route doctrine and the #9->#10 execution
-are unchanged by G12-153: it added translator CAPABILITY (#11's shader
-now translates) but no routing, no interface, no GPU execution.
+deterministic: G12-142) - details in the G12-140..153 ledger rows.
 
-## Active arc: the producer-pixel route (G12-153 onward)
+## Active arc: the movie-completion route (INVESTIGATION 13)
 
-G12-153 (this arc): the translator gained structured control flow -
-gcn_spirv_flow.{h,cpp} (the code-dword-domain branch/loop plan,
-fail-closed on unsupported shapes) + the FlowEmitter's hasFlow mode
-(scalars as u32 variables; private merge trampolines - one merge block
-per header; walk-arrival label emission; variables-before-stores).
-Verification: the synthetic loop/selection/SOPP-reject tests, the full
-#11 stream passing spirv-val, and the movie pair still validating. The
-bug harvest (images[] ordinal indexing, SgprF32 variable-id bitcast,
-field-based 64-bit ScalarPair, CondBool-before-SelectionMerge, an
-MSVC-masked test-fixture OOB in the G12-152 depth test) is in the
-G12-153 ledger row. The straight-line path is preserved bit-for-bit.
+The splash video renders through the chain (G12-210); the named blocker
+is the movie's audio-track request registration (G12-213..215). The
+PSARC archive-mount tranche is LANDED (G12-214: hle/psarc + the fios2
+namespace); next door = the audio-request creation gate (Next actions 1).
+The translator's flow work (G12-153: gcn_spirv_flow, the FlowEmitter's
+hasFlow mode, the bug harvest) is recorded in its ledger row - the
+straight-line path is preserved bit-for-bit.
 
 ## Verified laws that outlive investigation 12
 
@@ -111,21 +110,22 @@ rotation and #13 real descriptor bindings remain open.
 
 ## Next actions (ordered)
 
-1. INVESTIGATION 13 RESOLVED to mechanism (G12-208..213): the splash
-   video RENDERS (348 frames through the chain, G12-210). The remaining
-   stall is the POST-MOVIE TRANSITION: the completion predicate
+1. INVESTIGATION 13 - the audio-request registration gate (G12-213..215
+   open): the MECHANISM is proven - the completion predicate
    FUN_002f58c0 needs the video request's counterpart marker +0x5a,
-   set ONLY by FUN_002fc270 when a DIFFERENT-kind request registers.
-   The splash's AUDIO request (/in_archive/dialogue/splash_america.wem)
-   never registers because our fios2 rejects the /in_archive/... path
-   and the file exists only inside english_a.psarc (contents unexposed,
-   the ADR-014 gap). FIX PATH: PSARC reader (toc = u32 index + u40
-   size + u40 offset + 16-byte MD5 records, Sucker Punch variant) +
-   expose contents at the mount point + accept /in_archive/ paths in
-   fios2 Normalize(). Honest delivery: real bytes, no fabricated
-   completions. THEN: verify movCnt=2, +0x5a set, state 6, the loader
-   advances past splash=3 toward the title/menu; watch the parked
-   G12-211 crash class at the same boundary.
+   set ONLY by FUN_002fc270 when a DIFFERENT-kind request registers;
+   movCnt=1 (audio never registers) freezes reqState at 4. THE FIX'S
+   FIRST HALF LANDED (G12-214): the PSARC reader (hle/psarc, u16 block
+   table + per-block zlib streams + absolute offsets) + Fios2Mount
+   archive mounts + the /in_archive/... namespace - the splash's real
+   audio bytes RESOLVE and the game reads them (438860-byte RIFF/WAVE).
+   STILL OPEN: the audio request STILL never registers - probes on
+   FUN_00376d60 (s-audev) and FUN_005bc9d0 (s-audioreq) show ZERO HITS
+   (G12-215): the creation path never RUNS. NEXT: xref the callers of
+   FUN_00376d60/FUN_002f6730, arm them, find which is dead and why;
+   then verify movCnt=2, +0x5a set, state 6, the loader advancing past
+   splash=3 toward the title/menu; watch the parked G12-211 crash class
+   at the same boundary.
 2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
    first pin run that routes #11 decides (translate=0 names the PS
    rsrc1 law wrong).

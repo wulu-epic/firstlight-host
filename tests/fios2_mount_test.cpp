@@ -1,9 +1,10 @@
 // Tests for hle/fios2_mount.h — layered game-root path resolution over
 // synthetic temp trees (zero game data, ADR-005). Update layer wins over
 // base layer; paths resolve '/'-relative.
-#include <cstdio>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,127 @@ TEST(fios2_mount_stat_reports_size_and_existence) {
     CHECK(!m.Stat("art/none.bin", &size, &err));
     CHECK(m.Exists("art/a.bin"));
     CHECK(!m.Exists("art/none.bin"));
+}
+
+// --- Archive mounts (Investigation 13): the PSARC volumes ---
+
+// Builds a tiny synthetic psarc on disk: manifest + one zlib-block entry.
+static fs::path WriteSyntheticPsarc(const fs::path& dir, const std::string& name,
+                                    const std::string& body) {
+    auto put32 = [](std::vector<uint8_t>* v, uint32_t x) {
+        for (int i = 3; i >= 0; --i) v->push_back(uint8_t((x >> (8 * i)) & 0xff));
+    };
+    auto put40 = [](std::vector<uint8_t>* v, uint64_t x) {
+        for (int i = 4; i >= 0; --i) v->push_back(uint8_t((x >> (8 * i)) & 0xff));
+    };
+    auto deflate = [](const std::vector<uint8_t>& raw) {
+        // zlib stream with stored deflate blocks (no zlib dependency).
+        std::vector<uint8_t> out{0x78, 0x01};
+        size_t off = 0;
+        do {
+            const size_t chunk = std::min<size_t>(65535, raw.size() - off);
+            const bool final = off + chunk == raw.size();
+            out.push_back(final ? 0x01 : 0x00);
+            out.push_back(static_cast<uint8_t>(chunk & 0xff));
+            out.push_back(static_cast<uint8_t>((chunk >> 8) & 0xff));
+            out.push_back(static_cast<uint8_t>(~chunk & 0xff));
+            out.push_back(static_cast<uint8_t>((~chunk >> 8) & 0xff));
+            out.insert(out.end(), raw.begin() + static_cast<long>(off),
+                       raw.begin() + static_cast<long>(off + chunk));
+            off += chunk;
+        } while (off < raw.size());
+        uint32_t a = 1, b = 0;
+        for (const uint8_t c : raw) {
+            a = (a + c) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        const uint32_t adler = (b << 16) | a;
+        for (int i = 3; i >= 0; --i)
+            out.push_back(static_cast<uint8_t>(adler >> (8 * i)));
+        return out;
+    };
+    const std::vector<uint8_t> manifestBody(name.begin(), name.end());
+    const std::vector<uint8_t> fileBody(body.begin(), body.end());
+    const std::vector<std::vector<uint8_t>> payloads = {manifestBody, fileBody};
+
+    std::vector<uint8_t> entries, table, data;
+    struct Slot { uint32_t firstBlock; uint64_t size; uint64_t relOffset; };
+    std::vector<Slot> slots;
+    uint32_t firstBlock = 0;
+    for (const auto& p : payloads) {
+        slots.push_back({firstBlock, p.size(), data.size()});
+        const std::vector<uint8_t> comp = deflate(p);
+        table.push_back(uint8_t((comp.size() >> 8) & 0xff));
+        table.push_back(uint8_t(comp.size() & 0xff));
+        data.insert(data.end(), comp.begin(), comp.end());
+        firstBlock++;
+    }
+    const uint32_t toclen =
+        uint32_t(0x20 + payloads.size() * 30 + table.size());
+    for (const auto& s : slots) {
+        for (int k = 0; k < 16; ++k) entries.push_back(0);
+        put32(&entries, s.firstBlock);            // first block
+        put40(&entries, s.size);                  // uncompressed size
+        put40(&entries, toclen + s.relOffset);    // absolute offset
+    }
+    std::vector<uint8_t> out;
+    out.insert(out.end(), {'P', 'S', 'A', 'R'});
+    put32(&out, 0x00010004u);            // version 1.4
+    out.insert(out.end(), {'z', 'l', 'i', 'b'});
+    put32(&out, toclen);
+    put32(&out, 30);                     // entry size
+    put32(&out, static_cast<uint32_t>(payloads.size()));
+    put32(&out, 0x10000);                // block size
+    put32(&out, 3);                      // archive flags (shipped value)
+    out.insert(out.end(), entries.begin(), entries.end());
+    out.insert(out.end(), table.begin(), table.end());
+    out.insert(out.end(), data.begin(), data.end());
+    fs::create_directories(dir);
+    const fs::path p = dir / "test.psarc";
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(out.data()),
+            static_cast<std::streamsize>(out.size()));
+    return p;
+}
+
+TEST(fios2_archive_mount_resolves_entry_to_real_bytes) {
+    TempTree tmp;
+    const fs::path psarc = WriteSyntheticPsarc(
+        tmp.root, "/dialogue/splash_america.wem", "WEM-BYTES-1234");
+    fl::hle::Fios2Mount m;
+    std::string err;
+    CHECK(m.AddArchiveMount("/in_archive", psarc.string(), &err));
+    CHECK_EQ(m.ArchiveMountCount(), (size_t)1);
+    std::string resolved;
+    CHECK(m.Resolve("/in_archive/dialogue/splash_america.wem", &resolved, &err));
+    std::ifstream f(resolved, std::ios::binary);
+    std::string got((std::istreambuf_iterator<char>(f)),
+                    std::istreambuf_iterator<char>());
+    CHECK_EQ(got, "WEM-BYTES-1234");
+    uint64_t size = 0;
+    CHECK(m.Stat("/in_archive/dialogue/splash_america.wem", &size, &err));
+    CHECK_EQ(size, (uint64_t)14);
+    CHECK(m.Exists("/in_archive/dialogue/splash_america.wem"));
+    // A second resolve returns the same cached extraction.
+    std::string again;
+    CHECK(m.Resolve("/in_archive/dialogue/splash_america.wem", &again, &err));
+    CHECK_EQ(again, resolved);
+}
+
+TEST(fios2_archive_mount_rejects_bad_input_and_misses) {
+    TempTree tmp;
+    const fs::path psarc = WriteSyntheticPsarc(
+        tmp.root, "/dialogue/splash_america.wem", "x");
+    fl::hle::Fios2Mount m;
+    std::string err, resolved;
+    CHECK(!m.AddArchiveMount("in_archive", psarc.string(), &err));   // no leading /
+    CHECK(!m.AddArchiveMount("/in_archive/x", psarc.string(), &err));  // two segments
+    CHECK(!m.AddArchiveMount("/in_archive", (tmp.root / "none.psarc").string(), &err));
+    CHECK(m.AddArchiveMount("/in_archive", psarc.string(), &err));
+    CHECK(!m.Resolve("/in_archive/dialogue/splash_asia.wem", &resolved, &err));
+    CHECK(!m.Resolve("/in_archive/../escape", &resolved, &err));
+    CHECK(!m.Resolve("/elsewhere/dialogue/splash_america.wem", &resolved, &err));
+    CHECK_EQ(m.ArchiveMountCount(), (size_t)1);
 }
 
 }  // namespace

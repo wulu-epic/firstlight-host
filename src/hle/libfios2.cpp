@@ -149,9 +149,10 @@ int32_t FL_SYSV_ABI SceFiosOpCancel(Fios2Op op) {
 }
 
 // IO filters: the boot installs the psarc dearchiver filter. Our host FS
-// resolves plain paths only; the filter layer is recorded as ids and the
-// archive path (sceFiosArchiveMount) stays unregistered until call-site
-// evidence pins its shapes (ADR-006).
+// resolves plain paths AND archive mounts (hle/psarc + Fios2Mount::
+// AddArchiveMount, G12-214): a mounted psarc's entries extract to host
+// temp files so the fh layer reads real bytes. The filter layer is
+// recorded as ids - the mounts make the filter redundant for reading.
 int32_t g_nextFilter = 1;
 
 int32_t FL_SYSV_ABI SceFiosIOFilterAdd(void* outFilter, void* callback, void* context,
@@ -213,11 +214,32 @@ int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
     (void)p8;
     (void)p9;
     (void)params;
-    FL_LOG("fios2: archiveMount '%s' <- '%s' -> 0 (ADR-015 boot-advance; "
-           "psarc contents NOT yet exposed)",
-           mountPath ? mountPath : "(null)", archivePath ? archivePath : "(null)");
-    if (out != nullptr) *static_cast<int32_t*>(out) = 0;
-    return 0;
+    // Investigation 13: the archive's contents become addressable at the
+    // mount path (the splash's audio /in_archive/dialogue/*.wem lives in
+    // the dialogue psarcs). Real parse or honest failure - no silent stub.
+    int32_t rc = 0;
+    if (mountPath != nullptr && archivePath != nullptr) {
+        std::string host, err;
+        if (Fios2GetMount().Resolve(archivePath, &host, &err)) {
+            if (!Fios2GetMount().AddArchiveMount(mountPath, host, &err)) {
+                FL_LOG("fios2: archiveMount '%s' <- '%s' PARSE-FAIL %s", mountPath,
+                       archivePath, err.c_str());
+                rc = static_cast<int32_t>(0x80820005u);  // enoent class
+            } else {
+                FL_LOG("fios2: archiveMount '%s' <- '%s' -> 0 (contents exposed)",
+                       mountPath, archivePath);
+            }
+        } else {
+            FL_LOG("fios2: archiveMount '%s' <- '%s' RESOLVE-FAIL %s", mountPath,
+                   archivePath, err.c_str());
+            rc = static_cast<int32_t>(0x80820005u);
+        }
+    } else {
+        FL_LOG("fios2: archiveMount (null path) -> 0x80820006");
+        rc = static_cast<int32_t>(0x80820006u);
+    }
+    if (out != nullptr) *static_cast<int32_t*>(out) = rc;
+    return rc;
 }
 
 int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b) {

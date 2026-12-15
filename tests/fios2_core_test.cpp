@@ -164,11 +164,113 @@ TEST(archive_mount_buffer_size_is_deterministic) {
     CHECK(a >= 0x1000);
 }
 
+// Investigation 13 contract: archiveMount registers the psarc's contents
+// at the mount path (real parse) and honestly fails when the psarc does
+// not resolve. A mounted entry resolves to real bytes.
 TEST(archive_mount_returns_success) {
+    namespace fs = std::filesystem;
+    fl::hle::Fios2ResetForTest();
+    const fs::path dir = fs::temp_directory_path() / "fios2_arc_mount_test";
+    fs::create_directories(dir);
+    // Synthetic psarc: manifest + one zlib-block entry (stored deflate).
+    const std::string name = "/dialogue/splash_america.wem";
+    const std::string body = "WEM-TEST-BYTES";
+    auto put32 = [](std::vector<uint8_t>* v, uint32_t x) {
+        for (int i = 3; i >= 0; --i) v->push_back(uint8_t((x >> (8 * i)) & 0xff));
+    };
+    auto put40 = [](std::vector<uint8_t>* v, uint64_t x) {
+        for (int i = 4; i >= 0; --i) v->push_back(uint8_t((x >> (8 * i)) & 0xff));
+    };
+    auto deflate = [](const std::vector<uint8_t>& raw) {
+        std::vector<uint8_t> out{0x78, 0x01};
+        size_t off = 0;
+        do {
+            const size_t chunk = std::min<size_t>(65535, raw.size() - off);
+            const bool fin = off + chunk == raw.size();
+            out.push_back(fin ? 0x01 : 0x00);
+            out.push_back(uint8_t(chunk & 0xff));
+            out.push_back(uint8_t((chunk >> 8) & 0xff));
+            out.push_back(uint8_t(~chunk & 0xff));
+            out.push_back(uint8_t((~chunk >> 8) & 0xff));
+            out.insert(out.end(), raw.begin() + static_cast<long>(off),
+                       raw.begin() + static_cast<long>(off + chunk));
+            off += chunk;
+        } while (off < raw.size());
+        uint32_t a = 1, b = 0;
+        for (const uint8_t c : raw) {
+            a = (a + c) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        const uint32_t adler = (b << 16) | a;
+        for (int i = 3; i >= 0; --i) out.push_back(uint8_t(adler >> (8 * i)));
+        return out;
+    };
+    const std::vector<std::vector<uint8_t>> payloads = {
+        std::vector<uint8_t>(name.begin(), name.end()),
+        std::vector<uint8_t>(body.begin(), body.end())};
+    std::vector<uint8_t> entries, table, data;
+    struct Slot { uint32_t firstBlock; uint64_t size; uint64_t rel; };
+    std::vector<Slot> slots;
+    uint32_t fb = 0;
+    for (const auto& p : payloads) {
+        slots.push_back({fb, p.size(), data.size()});
+        const std::vector<uint8_t> comp = deflate(p);
+        table.push_back(uint8_t((comp.size() >> 8) & 0xff));
+        table.push_back(uint8_t(comp.size() & 0xff));
+        data.insert(data.end(), comp.begin(), comp.end());
+        fb++;
+    }
+    const uint32_t toclen = uint32_t(0x20 + payloads.size() * 30 + table.size());
+    for (const auto& s : slots) {
+        for (int k = 0; k < 16; ++k) entries.push_back(0);
+        put32(&entries, s.firstBlock);
+        put40(&entries, s.size);
+        put40(&entries, toclen + s.rel);
+    }
+    std::vector<uint8_t> blob;
+    blob.insert(blob.end(), {'P', 'S', 'A', 'R'});
+    put32(&blob, 0x00010004u);
+    blob.insert(blob.end(), {'z', 'l', 'i', 'b'});
+    put32(&blob, toclen);
+    put32(&blob, 30);
+    put32(&blob, static_cast<uint32_t>(payloads.size()));
+    put32(&blob, 0x10000);
+    put32(&blob, 3);
+    blob.insert(blob.end(), entries.begin(), entries.end());
+    blob.insert(blob.end(), table.begin(), table.end());
+    blob.insert(blob.end(), data.begin(), data.end());
+    {
+        std::ofstream f(dir / "data.psarc", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(blob.data()),
+                static_cast<std::streamsize>(blob.size()));
+    }
+    fl::hle::Fios2Mount mount;
+    CHECK(mount.AddLayer(dir.string()));
+    fl::hle::Fios2SetMount(mount);
+
     int32_t out = -1;
-    CHECK_EQ(fl::hle::SceFiosArchiveMount(&out, "/data", "/app0/data.psarc",
-                                          nullptr, 0, 0, nullptr),
+    CHECK_EQ(fl::hle::SceFiosArchiveMount(&out, "/in_archive",
+                                          "/app0/data.psarc", nullptr, 0, 0,
+                                          nullptr),
              0);
     CHECK_EQ(out, 0);
+    CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
+    std::string resolved, err;
+    CHECK(fl::hle::Fios2GetMount().Resolve(
+        "/in_archive/dialogue/splash_america.wem", &resolved, &err));
+    std::ifstream f(resolved, std::ios::binary);
+    std::string got((std::istreambuf_iterator<char>(f)),
+                    std::istreambuf_iterator<char>());
+    CHECK_EQ(got, body);
+    // A missing psarc fails honestly (enoent class), no fake mount.
+    int32_t out2 = 0;
+    const int32_t rc2 = fl::hle::SceFiosArchiveMount(
+        &out2, "/other", "/app0/missing.psarc", nullptr, 0, 0, nullptr);
+    CHECK(rc2 != 0);
+    CHECK_EQ(out2, rc2);
+    CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
     CHECK_EQ(fl::hle::SceFiosArchiveUnmount(nullptr, nullptr), 0);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fl::hle::Fios2ResetForTest();
 }
