@@ -146,6 +146,20 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
             return nullptr;
         }
         reinterpret_cast<PumpFn>(0x1ffa20ull + 0x10000ull)(session, ctxArg);
+        // G12-252: recursion test - the mount ops' state machine (cases
+        // 1/3/6) ends with ITS OWN FUN_001ffa20 call, so a pump dispatching
+        // a mount request recurses. If the pump call never returns, the
+        // after-marker will be missing for that tick.
+        {
+            static int pumpReturned = 0;
+            if (pumpReturned < 6) {
+                ++pumpReturned;
+                std::fprintf(stderr,
+                             "fl: [archive-ops] NATIVE-START thread: pump "
+                             "returned #%d (tick=%d phase=%u)\n",
+                             pumpReturned, tick, phase);
+            }
+        }
         // G12-246/247: the workload FSM's stage-6 handler issues the op's
         // READ cycle (FUN_002031a0 -> FUN_001ff970 re-queue -> the pump
         // dispatches it -> the fh reads) - but ONLY once the op's open has
