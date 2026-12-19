@@ -198,7 +198,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // EnsureObjects provides stageBuf_/readBuf_ (and the movie objects
   // at the same geometry - the shared upload buffer is the point).
   const VkFormat targetFormat =
-      route.cls == ChainPassClass::kHdrComposite ||
+      route.cls == ChainPassClass::kDisplayWriter
+          // The writer family targets differently-formatted pages
+          // (17c9d00 = 16_16_16_16 float, 17d9c00 = 8_8_8_8 BGRA) -
+          // the target's own color0.info names the pair. UNDEFINED =
+          // an unsupported pair: fail closed.
+          ? ProduceVkFormat((job_.plan.color0.info >> 2) & 31,
+                            (job_.plan.color0.info >> 8) & 7)
+      : route.cls == ChainPassClass::kHdrComposite ||
               route.cls == ChainPassClass::kProduce ||
               route.cls == ChainPassClass::kMenuProducer ||
               route.cls == ChainPassClass::kAtlasHdr ||
@@ -234,6 +241,16 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (!EnsureProduceInputs(job_.plan, route, &entryView)) {
       return fail(job_.failureStage != nullptr ? job_.failureStage
                                                : "producer inputs");
+    }
+    inputView = entryView;
+  } else if (route.cls == ChainPassClass::kDisplayWriter) {
+    // The display-writer family: up to four image slots (live chain
+    // targets or owned uploads), the 256-byte table texel, the
+    // second scalar V#, and the loaded-sampler binding.
+    VkImageView entryView = VK_NULL_HANDLE;
+    if (!EnsureDisplayWriterInputs(job_.plan, route, &entryView)) {
+      return fail(job_.failureStage != nullptr ? job_.failureStage
+                                               : "writer inputs");
     }
     inputView = entryView;
   } else if (route.cls == ChainPassClass::kComposite ||
@@ -472,6 +489,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       !RecordProduceUploads(route)) {
     return fail("producer upload record");
   }
+  if (route.cls == ChainPassClass::kDisplayWriter &&
+      !RecordDisplayWriterUploads(route)) {
+    return fail("writer upload record");
+  }
   if ((route.cls == ChainPassClass::kComposite ||
        route.cls == ChainPassClass::kHdrComposite ||
        route.cls == ChainPassClass::kAtlasHdr ||
@@ -492,6 +513,23 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     combineSecond->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  }
+  if (route.cls == ChainPassClass::kDisplayWriter) {
+    // The live-bound slots: barrier their targets to SHADER_READ and
+    // track the layout (the combineSecond pattern).
+    for (auto* live : writerLive_) {
+      if (live == nullptr ||
+          live->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        continue;
+      Barrier(rt_, cmd_, live->img,
+              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+              VK_ACCESS_SHADER_READ_BIT,
+              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+      live->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
   }
   VkClearValue clear{};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};

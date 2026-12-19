@@ -22,15 +22,6 @@ namespace {
 // The measured producer input formats (G12-112/130 + the opengnm SQ
 // data-format numbering: 1 = 8, 3 = 8_8, 4 = 32, 12 = 16_16_16_16;
 // number formats: 4 = uint, 7 = float).
-VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
-    if (dataFormat == 4 && numberFormat == 7)
-        return VK_FORMAT_R32_SFLOAT;
-    if (dataFormat == 1 && numberFormat == 4) return VK_FORMAT_R8_UINT;
-    if (dataFormat == 12 && numberFormat == 7)
-        return VK_FORMAT_R16G16B16A16_SFLOAT;
-    return VK_FORMAT_UNDEFINED;
-}
-
 // Tile modes known to carry linear bytes in practice: the display
 // linear pair. The video T#s (tile 14) carried linear decoder bytes -
 // the tile field is not authoritative for CPU-written surfaces - so a
@@ -41,16 +32,40 @@ bool TileModeLikelyLinear(uint32_t tileMode) {
 }
 
 constexpr uint32_t kMaxProduceDim = 1920;
+constexpr uint32_t kMaxWriterDim = 4096;
 constexpr size_t kProduceS2Bytes = 256;
 
 size_t RowBytes(uint32_t pitch, VkFormat format) {
     const uint32_t bpp = format == VK_FORMAT_R32_SFLOAT ? 4
         : format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8
-        : format == VK_FORMAT_R8_UINT ? 1 : 0;
+        : format == VK_FORMAT_R8_UINT ? 1
+        : format == VK_FORMAT_B8G8R8A8_UNORM ? 4
+        : format == VK_FORMAT_R16G16_SFLOAT ? 4 : 0;
     return static_cast<size_t>(pitch) * bpp;
 }
 
 }  // namespace
+
+// Declared in vulkan_draw.h: the opengnm data/number format pair ->
+// the VkFormat (UNDEFINED = unsupported).
+VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
+    if (dataFormat == 4 && numberFormat == 7)
+        return VK_FORMAT_R32_SFLOAT;
+    if (dataFormat == 1 && numberFormat == 4) return VK_FORMAT_R8_UINT;
+    if (dataFormat == 12 && numberFormat == 7)
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    // The LDR display chain (G12-331): the entry storage is 16_16_16_16
+    // with numberFormat 0, the display pages are 8_8_8_8 (BGRA-ordered
+    // - the measured swizzle [6,5,4,7] rides the format), and the
+    // writer's second texture is 16_16 float.
+    if (dataFormat == 12 && numberFormat == 0)
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (dataFormat == 10 && numberFormat == 0)
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    if (dataFormat == 5 && numberFormat == 7)
+        return VK_FORMAT_R16G16_SFLOAT;
+    return VK_FORMAT_UNDEFINED;
+}
 
 // Ensures the three producer input images (recreated when a decoded
 // descriptor changes), refreshes both scalar buffers from guest
@@ -273,9 +288,430 @@ bool VulkanDrawRenderer::RecordProduceUploads(const ChainRoute& route) {
     return true;
 }
 
+// The LDR display-writer inputs (G12-331): the producer machinery
+// generalized to the measured table shapes of the chain root
+// (16da8c000) and the shifting writer pair (16da88700/16da91000).
+//
+// Slot map (from the SMRD bases + the descriptor tables):
+//   binding 0  = the entry T# (ud[0..7])            -> outEntryView
+//   binding 4  = the table's T# at words 0..7 (t0)
+//   binding 6  = the table's T# at words 8..15 (t8)
+//   binding 7  = the root's T# at words 16..23 (t16); the writer
+//                rebinds t0 (res code s4 e1 in the writer iface)
+//   binding 8  = the s12 block: 256 bytes of the table (both
+//                families walk bases 0/8/16/20/24)
+//   binding 9  = the loaded sampler descs (s20/s24) - approximated
+//                by the host sampler (the config words differ only in
+//                LOD bits the host sampler already clamps)
+//   binding 11 = the second scalar V#: the writer's table words
+//                24..27 (c8f1b800); the root's table words 28..31
+//                (ca6d5d20, the S_BUFFER at SMRD site d065)
+//
+// Each image slot first tries a live chain target (the desc's page
+// naming a rendered target binds its view - no upload); the owned
+// fallback uploads with the producer's nonzero-tiled gate. The swap
+// law: a [6,5,4,7] desc swizzle on a channel-ordered format rides the
+// view components; for B8G8R8A8 the format itself carries the swap.
+bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
+                                                   const ChainRoute& route,
+                                                   VkImageView* outEntryView) {
+    const bool isRoot = plan.psProgramAddress == kLdrCombinePs;
+    const auto entry = DecodeGnmImageDescriptor(
+        std::span<const uint32_t, 8>(plan.userDataPs, 8));
+    if (!entry || entry->type != 9) {
+        job_.failureStage = "writer entry T#";
+        return false;
+    }
+    if (route.descPtrAddr < 0x1000000ull ||
+        !fl::hle::ReadableRange(route.descPtrAddr, 256)) {
+        job_.failureStage = "writer table unreadable";
+        return false;
+    }
+    uint32_t blocks[64] = {};
+    std::memcpy(blocks,
+                reinterpret_cast<const void*>(route.descPtrAddr),
+                sizeof(blocks));
+
+    // Slot decode. order = the stage-offset order Record uploads in.
+    struct SlotDec {
+        GnmImageDescriptor d;
+        bool present;
+    };
+    const SlotDec decs[4] = {
+        {*entry, true},
+        {GnmImageDescriptor{}, true},
+        {GnmImageDescriptor{}, true},
+        {GnmImageDescriptor{}, isRoot},
+    };
+    // t8/t0/t16 decode from the table words.
+    const auto decodeAt = [&](int wordOff, SlotDec& out) {
+        auto d = DecodeGnmImageDescriptor(
+            std::span<const uint32_t, 8>(blocks + wordOff, 8));
+        if (!d || d->type != 9) return false;
+        out.d = *d;
+        out.present = true;
+        return true;
+    };
+    SlotDec t0 = decs[2];
+    SlotDec t8 = decs[1];
+    SlotDec t16 = decs[3];
+    if (!decodeAt(0, t0) || !decodeAt(8, t8) ||
+        (isRoot && !decodeAt(16, t16))) {
+        job_.failureStage = "writer table T#";
+        return false;
+    }
+    const SlotDec slots[4] = {{*entry, true}, t8, t0, t16};
+
+    ProduceImage* owned[4] = {&produceEntry_, &produceEpoch1_,
+                              &produceGroup3_, &produceT16_};
+    std::memset(writerLive_, 0, sizeof(writerLive_));
+    size_t stageNeed = 0;
+    struct Upload {
+        VkFormat format;
+        uint32_t w;
+        uint32_t h;
+        uint32_t pitch;
+        uint64_t addr;
+        size_t stageOffset;
+        bool tiled;
+    };
+    Upload uploads[4] = {};
+    for (int i = 0; i < 4; ++i) {
+        if (!slots[i].present) {
+            // A slot the program doesn't walk: release any owned
+            // image from a previous program variant and move on.
+            if (owned[i]->img != VK_NULL_HANDLE) {
+                if (owned[i]->view != VK_NULL_HANDLE)
+                    rt_.vkDestroyImageView(device_, owned[i]->view,
+                                           nullptr);
+                rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
+                rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
+                *owned[i] = ProduceImage{};
+            }
+            continue;
+        }
+        const auto& d = slots[i].d;
+        const VkFormat format =
+            ProduceVkFormat(d.dataFormat, d.numberFormat);
+        if (format == VK_FORMAT_UNDEFINED || d.width == 0 ||
+            d.width > kMaxWriterDim || d.height == 0 ||
+            d.height > kMaxWriterDim || d.pitch < d.width) {
+            job_.failureStage = "writer slot format";
+            return false;
+        }
+        const uint64_t page = d.baseAddress >> 8;
+        auto* live = FindChainTarget(page);
+        // Never sample the pass's own output (a write-after-write
+        // hazard); such a slot falls back to the owned upload.
+        const bool liveOk = live != nullptr && live->valid &&
+                            page != job_.chainTargetPage &&
+                            live->format == format &&
+                            live->w == static_cast<int>(d.width) &&
+                            live->h == static_cast<int>(d.height);
+        if (liveOk) {
+            // Ride the live target's view (swap-view when the desc
+            // demands it - the kHdrCombine combineSecond pattern).
+            VkImageView view = live->view;
+            const auto& s = d.destinationSelect;
+            const bool swap = s[0] == 6 && s[1] == 5 && s[2] == 4 &&
+                              s[3] == 7 &&
+                              format != VK_FORMAT_B8G8R8A8_UNORM;
+            if (swap) {
+                if (live->swapView == VK_NULL_HANDLE) {
+                    VkImageViewCreateInfo vi{
+                        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                    vi.image = live->img;
+                    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                    vi.format = live->format;
+                    vi.components = {
+                        VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                        VK_COMPONENT_SWIZZLE_R,
+                        VK_COMPONENT_SWIZZLE_A};
+                    vi.subresourceRange = {
+                        VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    if (rt_.vkCreateImageView(device_, &vi, nullptr,
+                                              &live->swapView) !=
+                        VK_SUCCESS) {
+                        job_.failureStage = "writer live swap view";
+                        return false;
+                    }
+                }
+                view = live->swapView;
+            }
+            writerLive_[i] = live;
+            writerViews_[i] = view;
+            // Release any owned image this slot no longer uses.
+            if (owned[i]->img != VK_NULL_HANDLE) {
+                if (owned[i]->view != VK_NULL_HANDLE)
+                    rt_.vkDestroyImageView(device_, owned[i]->view,
+                                           nullptr);
+                rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
+                rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
+                *owned[i] = ProduceImage{};
+            }
+            continue;
+        }
+        // Owned upload slot: recreate on any descriptor change.
+        auto& slot = *owned[i];
+        if (slot.img != VK_NULL_HANDLE &&
+            (slot.addr != d.baseAddress || slot.w != d.width ||
+             slot.h != d.height || slot.pitch != d.pitch ||
+             slot.format != format)) {
+            if (slot.view != VK_NULL_HANDLE)
+                rt_.vkDestroyImageView(device_, slot.view, nullptr);
+            rt_.vkDestroyImage(device_, slot.img, nullptr);
+            rt_.vkFreeMemory(device_, slot.mem, nullptr);
+            slot = ProduceImage{};
+        }
+        if (slot.img == VK_NULL_HANDLE) {
+            if (!AllocImage(d.width, d.height, format,
+                            VK_IMAGE_USAGE_SAMPLED_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            &slot.img, &slot.mem)) {
+                job_.failureStage = "writer slot image allocation";
+                return false;
+            }
+            VkImageViewCreateInfo vi{
+                VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = slot.img;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = format;
+            // The swap law: [6,5,4,7] on a channel-ordered format
+            // rides the view; B8G8R8A8 carries the swap in the format
+            // (default components).
+            const auto& s = d.destinationSelect;
+            if (s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7 &&
+                format != VK_FORMAT_B8G8R8A8_UNORM) {
+                vi.components = {
+                    VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                    VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+            }
+            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+                                   0, 1};
+            if (rt_.vkCreateImageView(device_, &vi, nullptr,
+                                      &slot.view) != VK_SUCCESS) {
+                job_.failureStage = "writer slot image view";
+                return false;
+            }
+            slot.addr = d.baseAddress;
+            slot.w = d.width;
+            slot.h = d.height;
+            slot.pitch = d.pitch;
+            slot.format = format;
+        }
+        const size_t bytes = RowBytes(d.pitch, format) * d.height;
+        if (!fl::hle::ReadableRange(d.baseAddress, bytes)) {
+            job_.failureStage = "writer slot guest range";
+            return false;
+        }
+        uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
+                      stageNeed,
+                      !TileModeLikelyLinear(d.tileMode)};
+        stageNeed += bytes;
+        writerViews_[i] = slot.view;
+    }
+    // The staging + the nonzero gate (the producer's law): a tiled
+    // input with nonzero content would sample as garbage without a
+    // detiler - refuse it loudly.
+    if (stageNeed > 0) {
+        if (produceStage_ == VK_NULL_HANDLE ||
+            produceStageBytes_ < stageNeed) {
+            if (produceStage_ != VK_NULL_HANDLE) {
+                rt_.vkDestroyBuffer(device_, produceStage_, nullptr);
+                if (produceStageMap_ != nullptr)
+                    rt_.vkUnmapMemory(device_, produceStageMem_);
+                rt_.vkFreeMemory(device_, produceStageMem_, nullptr);
+                produceStage_ = VK_NULL_HANDLE;
+                produceStageMap_ = nullptr;
+            }
+            if (!AllocBuffer(stageNeed,
+                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             &produceStage_, &produceStageMem_,
+                             &produceStageMap_)) {
+                job_.failureStage = "writer staging allocation";
+                return false;
+            }
+            produceStageBytes_ = stageNeed;
+        }
+        for (int i = 0; i < 4; ++i) {
+            const auto& u = uploads[i];
+            if (u.addr == 0) continue;
+            std::memcpy(
+                static_cast<uint8_t*>(produceStageMap_) +
+                    u.stageOffset,
+                reinterpret_cast<const void*>(u.addr),
+                RowBytes(u.pitch, u.format) * u.h);
+            size_t nonzeroOffset = 0;
+            if (u.tiled &&
+                FirstNonZero(
+                    static_cast<uint8_t*>(produceStageMap_) +
+                        u.stageOffset,
+                    RowBytes(u.pitch, u.format) * u.h,
+                    &nonzeroOffset)) {
+                FL_LOG(
+                    "[g12-writer] tiled input NONZERO - detile "
+                    "unsupported, pass fails closed: addr=%llx "
+                    "%ux%u pitch=%u bytes-nonzero-at=%zu",
+                    static_cast<unsigned long long>(u.addr), u.w,
+                    u.h, u.pitch, nonzeroOffset);
+                job_.failureStage = "writer tiled input nonzero";
+                return false;
+            }
+        }
+    }
+    // The s12 table texel (binding 8): 256 bytes of the descriptor
+    // table (both families' SMRD bases walk 0..27).
+    if (produceS2Buf_ == VK_NULL_HANDLE) {
+        if (!AllocBuffer(kProduceS2Bytes,
+                         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                         &produceS2Buf_, &produceS2Mem_,
+                         &produceS2Map_)) {
+            job_.failureStage = "writer s2 buffer allocation";
+            return false;
+        }
+        VkBufferViewCreateInfo view{
+            VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        view.buffer = produceS2Buf_;
+        view.format = VK_FORMAT_R32_UINT;
+        view.range = kProduceS2Bytes;
+        if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                   &produceS2View_) != VK_SUCCESS) {
+            job_.failureStage = "writer s2 buffer view";
+            return false;
+        }
+    }
+    std::memcpy(produceS2Map_,
+                reinterpret_cast<const void*>(route.descPtrAddr),
+                kProduceS2Bytes);
+    // The second scalar V# (binding 11): the writer's S_BUFFER site
+    // (d064) reads the buffer descriptor at table words 24..27; the
+    // root's S_BUFFER site (d065) reads the one at words 28..31. The
+    // desc words are decoded manually (the T#-shaped words would
+    // reject DecodeGnmBufferDescriptor: 0x94e00f2e>>30 = 2).
+    const uint32_t s11Off = isRoot ? 28 : 24;
+    const uint64_t s11Addr =
+        static_cast<uint64_t>(blocks[s11Off]) |
+        (static_cast<uint64_t>(blocks[s11Off + 1] & 0xFFu) << 32);
+    if (s11Addr < 0x1000000ull ||
+        !fl::hle::ReadableRange(s11Addr, kProduceS2Bytes)) {
+        job_.failureStage = "writer s11 range";
+        return false;
+    }
+    if (writerS11_.buffer == VK_NULL_HANDLE) {
+        if (!AllocBuffer(kProduceS2Bytes,
+                         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                         &writerS11_.buffer, &writerS11_.memory,
+                         &writerS11_.mapped)) {
+            job_.failureStage = "writer s11 buffer allocation";
+            return false;
+        }
+        VkBufferViewCreateInfo view{
+            VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        view.buffer = writerS11_.buffer;
+        view.format = VK_FORMAT_R32_UINT;
+        view.range = kProduceS2Bytes;
+        if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                   &writerS11_.view) != VK_SUCCESS) {
+            job_.failureStage = "writer s11 buffer view";
+            return false;
+        }
+    }
+    std::memcpy(writerS11_.mapped,
+                reinterpret_cast<const void*>(s11Addr),
+                kProduceS2Bytes);
+
+    // The descriptor writes: the writer family (16da88700/16da91000)
+    // walks images 0/t8/t0(+t0 again at binding 7), the root walks
+    // 0/t8/t0-as-b4/t16-as-b7. Binding 0 (the entry) rides
+    // EnsureChainInputs via outEntryView.
+    VkImageView b4 = writerViews_[2];
+    VkImageView b6 = writerViews_[1];
+    VkImageView b7 = isRoot ? writerViews_[3] : writerViews_[2];
+    VkDescriptorImageInfo infos[3] = {};
+    const VkImageView views[3] = {b4, b6, b7};
+    for (int i = 0; i < 3; ++i) {
+        infos[i].imageView = views[i];
+        infos[i].imageLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkDescriptorImageInfo smpInfo{};
+    smpInfo.sampler = sampler_;
+    VkWriteDescriptorSet writes[5] = {};
+    for (int i = 0; i < 3; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = dset_;
+        writes[i].dstBinding = i == 0 ? 4 : (i == 1 ? 6 : 7);
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[i].descriptorCount = 1;
+        writes[i].pImageInfo = &infos[i];
+    }
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = dset_;
+    writes[3].dstBinding = 9;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[3].descriptorCount = 1;
+    writes[3].pImageInfo = &smpInfo;
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = dset_;
+    writes[4].dstBinding = 8;
+    writes[4].descriptorType =
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[4].descriptorCount = 1;
+    writes[4].pTexelBufferView = &produceS2View_;
+    rt_.vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
+    VkWriteDescriptorSet w11{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w11.dstSet = dset_;
+    w11.dstBinding = 11;
+    w11.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    w11.descriptorCount = 1;
+    w11.pTexelBufferView = &writerS11_.view;
+    rt_.vkUpdateDescriptorSets(device_, 1, &w11, 0, nullptr);
+    *outEntryView = writerViews_[0];
+    return true;
+}
+
+// The owned display-writer slots' uploads: the same
+// UNDEFINED -> TRANSFER_DST -> SHADER_READ barrier chain as the
+// producer, in the same slot order the ensure pass staged.
+bool VulkanDrawRenderer::RecordDisplayWriterUploads(
+    const ChainRoute& route) {
+    (void)route;
+    const ProduceImage* slots[4] = {&produceEntry_, &produceEpoch1_,
+                                    &produceGroup3_, &produceT16_};
+    size_t stageOffset = 0;
+    for (int i = 0; i < 4; ++i) {
+        const auto& s = *slots[i];
+        if (s.img == VK_NULL_HANDLE) continue;
+        const size_t bytes = RowBytes(s.pitch, s.format) * s.h;
+        Barrier(rt_, cmd_, s.img, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {s.w, s.h, 1};
+        copy.bufferRowLength = s.pitch;
+        copy.bufferOffset = static_cast<VkDeviceSize>(stageOffset);
+        rt_.vkCmdCopyBufferToImage(cmd_, produceStage_, s.img,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   1, &copy);
+        Barrier(rt_, cmd_, s.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        stageOffset += bytes;
+    }
+    return true;
+}
+
 void VulkanDrawRenderer::DestroyProduceInputs() {
     if (device_ == VK_NULL_HANDLE) return;
-    for (auto* slot : {&produceEntry_, &produceEpoch1_, &produceGroup3_}) {
+    for (auto* slot :
+         {&produceEntry_, &produceEpoch1_, &produceGroup3_,
+          &produceT16_}) {
         if (slot->view != VK_NULL_HANDLE)
             rt_.vkDestroyImageView(device_, slot->view, nullptr);
         if (slot->img != VK_NULL_HANDLE)
@@ -309,6 +745,22 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     if (produceS2Mem_ != VK_NULL_HANDLE) {
         rt_.vkFreeMemory(device_, produceS2Mem_, nullptr);
         produceS2Mem_ = VK_NULL_HANDLE;
+    }
+    if (writerS11_.view != VK_NULL_HANDLE) {
+        rt_.vkDestroyBufferView(device_, writerS11_.view, nullptr);
+        writerS11_.view = VK_NULL_HANDLE;
+    }
+    if (writerS11_.buffer != VK_NULL_HANDLE) {
+        rt_.vkDestroyBuffer(device_, writerS11_.buffer, nullptr);
+        writerS11_.buffer = VK_NULL_HANDLE;
+    }
+    if (writerS11_.mapped != nullptr) {
+        rt_.vkUnmapMemory(device_, writerS11_.memory);
+        writerS11_.mapped = nullptr;
+    }
+    if (writerS11_.memory != VK_NULL_HANDLE) {
+        rt_.vkFreeMemory(device_, writerS11_.memory, nullptr);
+        writerS11_.memory = VK_NULL_HANDLE;
     }
     produceStageBytes_ = 0;
 }

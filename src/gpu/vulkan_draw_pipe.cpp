@@ -5,6 +5,7 @@
 #include "gpu/vulkan_draw.h"
 
 #include "gpu/draw_topology.h"
+#include "gpu/chain_route.h"
 #include "gpu/gnm_image_descriptor.h"
 #include "gpu/menu11_resources.h"
 
@@ -98,6 +99,30 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {8, 3}, {12, 8}};
   static constexpr fl::shaders::PsResourceBinding kCombineImages[] = {
       {0, 0}, {8, 6}};
+  // The LDR display-chain ROOT (16da8c000, G12-331): groups s0 (the
+  // ud entry T#, epoch 0; the d059 V#-desc reload bumps epoch 1 but
+  // no MIMG samples it), s4/s16 (the table's words 0..7 = the R8
+  // entry storage, IMAGE_LOAD_MIP - unsigned), s7/s28 (words 8..15 =
+  // the 17e9b00 epoch1 target), s9/s36 (words 16..23 = the 17d9c00
+  // writer output). Scalars: the s12 table (binding 8) and the s0
+  // S_BUFFER V# (words 28..31, binding 11).
+  static constexpr fl::shaders::PsResourceBinding kLdrRootImages[] = {
+      {0, 0, 0}, {0, 0, 1}, {16, 4, 0, true}, {28, 6, 0}, {36, 7, 0}};
+  static constexpr fl::shaders::PsResourceBinding kLdrRootSamplers[] = {
+      {8, 1}, {20, 9}};
+  static constexpr fl::shaders::PsResourceBinding kLdrRootScalars[] = {
+      {12, 8}, {0, 11}};
+  // The LDR display WRITER pair (16da88700/16da91000): groups s0 (the
+  // entry), s4/s16 (epoch 0 = words 8..15 = 185ff80, epoch 1 = words
+  // 0..7 = 1855900), s8/s32 (words 0..7 again). Scalars: the s12
+  // table (binding 8) and the s16 S_BUFFER V# (words 24..27, site
+  // d064, binding 11).
+  static constexpr fl::shaders::PsResourceBinding kLdrWriterImages[] = {
+      {0, 0, 0}, {16, 6, 0}, {16, 7, 1}, {32, 4, 0}};
+  static constexpr fl::shaders::PsResourceBinding kLdrWriterSamplers[] = {
+      {8, 1}, {20, 9}, {24, 9}};
+  static constexpr fl::shaders::PsResourceBinding kLdrWriterScalars[] = {
+      {12, 8}, {16, 11}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
@@ -121,7 +146,17 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     } else if (psAddr == 0x16da8c900ull) {
       psIface.images = kProduceImages;
       psIface.scalarBuffers = kProduceScalars;
-    } else if (psAddr == 0x16da9f100ull) {
+    } else if (psAddr == kLdrCombinePs) {
+      psIface.images = kLdrRootImages;
+      psIface.samplers = kLdrRootSamplers;
+      psIface.scalarBuffers = kLdrRootScalars;
+    } else if (psAddr == kDisplayWriterPsA ||
+               psAddr == kDisplayWriterPsB) {
+      psIface.images = kLdrWriterImages;
+      psIface.samplers = kLdrWriterSamplers;
+      psIface.scalarBuffers = kLdrWriterScalars;
+    } else if (psAddr == 0x16da9f100ull ||
+               psAddr == kLdrFillPs) {
       psIface.scalarBuffers = kFillScalars;
     } else if (psAddr == 0x16da92000ull || psAddr == 0x16da98f00ull) {
       psIface.images = kCompositeImages;

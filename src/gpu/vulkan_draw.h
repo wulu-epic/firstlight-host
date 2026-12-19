@@ -282,10 +282,24 @@ class VulkanDrawRenderer {
   bool EnsureProduceInputs(const DrawPlan& plan, const ChainRoute& route,
                            VkImageView* outEntryView);
   bool RecordProduceUploads(const ChainRoute& route);
+  // The LDR display-chain writers (G12-331): the producer machinery
+  // generalized to a fourth table slot (table+16, the root only) and
+  // live-chain-target bindings (no upload when the desc's page names
+  // a rendered chain target).
+  bool EnsureDisplayWriterInputs(const DrawPlan& plan,
+                                 const ChainRoute& route,
+                                 VkImageView* outEntryView);
+  bool RecordDisplayWriterUploads(const ChainRoute& route);
   void DestroyProduceInputs();
   ProduceImage produceEntry_;
   ProduceImage produceEpoch1_;
   ProduceImage produceGroup3_;
+  ProduceImage produceT16_;   // the root's table+16 slot
+  // The display-writer's live-bound chain targets, in slot order
+  // (entry, t8, t0, t16) - the executor barriers these to SHADER_READ
+  // before the draw (the kHdrCombine combineSecond pattern).
+  ChainTarget* writerLive_[4] = {};
+  VkImageView writerViews_[4] = {};
   struct Menu11Buffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -295,6 +309,7 @@ class VulkanDrawRenderer {
   ProduceImage menu11Entry_;
   ProduceImage menu11History_;
   Menu11Buffer menu11Scalars_[3];
+  Menu11Buffer writerS11_;    // the writer family's second scalar V#
   VkSampler menu11Point_ = VK_NULL_HANDLE;
   VkSampler menu11Linear_ = VK_NULL_HANDLE;
   uint64_t menu11PriorPage_ = 0;
@@ -338,5 +353,7 @@ class VulkanDrawRenderer {
 bool G12Menu11ExecCycle(VulkanRt& rt, VkDevice device, VkPhysicalDevice pd,
                         const std::vector<uint32_t>& vsWords,
                         const std::vector<uint32_t>& psWords);
+
+VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat);
 
 }  // namespace fl::gpu

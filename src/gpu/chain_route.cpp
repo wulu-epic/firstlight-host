@@ -25,11 +25,6 @@ constexpr uint64_t kAtlasPs = 0x16da98f00ull;
 // 1855900 -> 17d9c00). The writer's PS identity SHIFTS per boot
 // (G12-328: 16da91000, G12-329: 16da88700) - its route matches the
 // measured sampler signature, not the address.
-constexpr uint64_t kLdrFillPs = 0x16da9f400ull;
-constexpr uint64_t kLdrCopyPs = 0x16da80000ull;
-constexpr uint64_t kLdrCombinePs = 0x16da8c000ull;
-constexpr uint64_t kDisplayWriterPsA = 0x16da88700ull;
-constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
 // The upstream HDR producer (G12-104/112/129): reads the R32F
 // eb200000 image and two reloaded descriptors, writes the 960x540
 // float16 page #10 consumes.

@@ -254,7 +254,12 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   writes[4].descriptorCount = 1;
   writes[4].pImageInfo = &uvInfo;
-  rt_.vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
+  // The display-writer family walks its table's T# at binding 4 (the
+  // UV plane is video-present-only) - ensure runs first, so skip the
+  // UV write or it would clobber the writer's slot.
+  const int writeCount =
+      route.cls == ChainPassClass::kDisplayWriter ? 4 : 5;
+  rt_.vkUpdateDescriptorSets(device_, writeCount, writes, 0, nullptr);
   return true;
 }
 

@@ -58,4 +58,12 @@ struct ChainRoute {
 
 ChainRoute RouteChainPass(const DrawPlan& plan);
 
+// The LDR display chain's program identities (G12-329/331, shared by
+// the route and the executor's per-program binding plans).
+constexpr uint64_t kLdrFillPs = 0x16da9f400ull;
+constexpr uint64_t kLdrCopyPs = 0x16da80000ull;
+constexpr uint64_t kLdrCombinePs = 0x16da8c000ull;
+constexpr uint64_t kDisplayWriterPsA = 0x16da88700ull;
+constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
+
 }  // namespace fl::gpu
