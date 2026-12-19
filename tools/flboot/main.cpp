@@ -15,6 +15,9 @@
 #include <csetjmp>
 #include <cstdint>
 
+#include <chrono>
+#include <thread>
+
 #include "host/present.h"
 #include <cstdio>
 #include <cstdlib>
@@ -293,6 +296,198 @@ int main(int argc, char** argv) {
     // running engine-native (PROGRESS.md L68). Revert THIS line for a
     // probe-free run; the game code itself never depends on it.
     fl::sceneprobe::PlantSceneProbes(kLoadBias);
+    // G12-253: watch the guest's stack-canary global (0xe96ff0). The fios2
+    // canary checks (entry value vs exit value, fail -> __stack_chk_fail
+    // = import Ou3iL1abvng, shadPS4-confirmed NID) fail at runtime because
+    // this value CHANGES mid-run - impossible for a real canary (set once
+    // at init). The poller names the change moments and values.
+    std::thread([gva = 0xe96ff0ull + kLoadBias]() {
+        uint64_t last = 0;
+        std::memcpy(&last, reinterpret_cast<void*>(gva), 8);
+        std::fprintf(stderr, "fl: [guardwatch] initial guard=0x%016llx\n",
+                     static_cast<unsigned long long>(last));
+        for (int i = 0; i < 60000; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            uint64_t now = 0;
+            std::memcpy(&now, reinterpret_cast<void*>(gva), 8);
+            if (now != last) {
+                std::fprintf(stderr,
+                             "fl: [guardwatch] CHANGE 0x%016llx -> "
+                             "0x%016llx (poll=%d)\n",
+                             static_cast<unsigned long long>(last),
+                             static_cast<unsigned long long>(now), i);
+                last = now;
+            }
+        }
+    }).detach();
+    // G12-256: the loader-state poller - the tick probe stops after ~67
+    // ticks, so a late loader advance (splash=2 -> 3, loader 2 -> 3 -> 4)
+    // would be invisible. Poll the loader cell (0x806db90+0x114) and the
+    // splash sub-state every 50ms; log every change with the elapsed time.
+    std::thread([bias = kLoadBias]() {
+        const uint64_t loaderCell = 0x806db90ull + 0x114 + bias;
+        uint32_t lastL = 0xffffffffu, lastS = 0xffffffffu;
+        for (int i = 0; i < 12000; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            uint32_t l = 0, s = 0;
+            std::memcpy(&l, reinterpret_cast<void*>(loaderCell), 4);
+            std::memcpy(&s, reinterpret_cast<void*>(0x1f60d10ull + 0x98 +
+                        bias), 4);  // registry item count (= movCnt)
+            if (l != lastL || s != lastS) {
+                std::fprintf(stderr,
+                             "fl: [loaderwatch] t=%d.%02ds loader=%u "
+                             "regCount=%u (was %u/%u)\n",
+                             i / 20, (i % 20) * 5, l, s, lastL, lastS);
+                std::fflush(stderr);
+                lastL = l;
+                lastS = s;
+            }
+            // G12-257: every 4s, dump the three gate ops (loader+0x00/
+            // +0x10/+0x20) - their phase (+0x80) and result (+0x7c). The
+            // loader's state-2 exit needs ALL THREE done (FUN_0009e9a0==1)
+            // plus the loader+0x128 workload's +0x74 != -1.
+            if (i % 80 == 0) {
+                for (int k = 0; k < 3; ++k) {
+                    uint64_t op = 0;
+                    std::memcpy(&op, reinterpret_cast<void*>(
+                        0x806db90ull + bias + k * 0x10), 8);
+                    if (op > 0x10000ull) {
+                        uint32_t phase = 0, res = 0;
+                        std::memcpy(&phase, reinterpret_cast<void*>(
+                            op + bias + 0x80), 4);
+                        std::memcpy(&res, reinterpret_cast<void*>(
+                            op + bias + 0x7c), 4);
+                        std::fprintf(stderr,
+                            "fl: [loaderwatch] t=%d.%02ds gateOp[%d]=%llx "
+                            "phase=%d res=%d\n",
+                            i / 20, (i % 20) * 5, k,
+                            static_cast<unsigned long long>(op),
+                            static_cast<int>(phase), static_cast<int>(res));
+                    } else {
+                        std::fprintf(stderr,
+                            "fl: [loaderwatch] t=%d.%02ds gateOp[%d]=NULL\n",
+                            i / 20, (i % 20) * 5, k);
+                    }
+                }
+                uint64_t wl = 0;
+                std::memcpy(&wl, reinterpret_cast<void*>(
+                    0x806db90ull + 0x128 + bias), 8);
+                int32_t gate74 = -2;
+                if (wl > 0x10000ull)
+                    std::memcpy(&gate74, reinterpret_cast<void*>(
+                        wl + bias + 0x74), 4);
+                std::fprintf(stderr,
+                    "fl: [loaderwatch] t=%d.%02ds workload=%llx +74=%d\n",
+                    i / 20, (i % 20) * 5,
+                    static_cast<unsigned long long>(wl),
+                    static_cast<int>(gate74));
+                std::fflush(stderr);
+                // G12-259: the three gate REQUESTS' real state (+0x54 result,
+            // +0x58 step) + the main-loop pump gate float 0xf297d8 (G12-219:
+            // 0.0 = the per-frame pump FUN_00649df0 never runs).
+            if (i % 80 == 0) {
+                for (int k = 0; k < 3; ++k) {
+                    uint64_t op = 0;
+                    std::memcpy(&op, reinterpret_cast<void*>(
+                        0x806db90ull + bias + k * 0x10), 8);
+                    if (op <= 0x10000ull) continue;
+                    int32_t res = -1, step = -1;
+                    std::memcpy(&res, reinterpret_cast<void*>(
+                        op + bias + 0x54), 4);
+                    std::memcpy(&step, reinterpret_cast<void*>(
+                        op + bias + 0x58), 4);
+                    std::fprintf(stderr,
+                        "fl: [loaderwatch] t=%d.%02ds gateReq[%d]=%llx "
+                        "result=%d step=%d\n",
+                        i / 20, (i % 20) * 5, k,
+                        static_cast<unsigned long long>(op),
+                        static_cast<int>(res), static_cast<int>(step));
+                }
+                float gate = 0.f;
+                std::memcpy(&gate, reinterpret_cast<void*>(
+                    0xf297d8ull + bias), 4);
+                std::fprintf(stderr,
+                    "fl: [loaderwatch] t=%d.%02ds pumpGateF297d8=%f\n",
+                    i / 20, (i % 20) * 5, static_cast<double>(gate));
+                // G12-262: is each gate request FREED (in the request
+                // pool's free stack DAT_00f1a5e8, linked via +0x00)?
+                uint64_t freeHead = 0;
+                std::memcpy(&freeHead, reinterpret_cast<void*>(
+                    0xf1a5e8ull + bias), 8);
+                int poolDepth = 0;
+                bool inPool[3] = {false, false, false};
+                uint64_t reqs[3] = {0, 0, 0};
+                for (int k = 0; k < 3; ++k)
+                    std::memcpy(&reqs[k], reinterpret_cast<void*>(
+                        0x806db90ull + bias + k * 0x10), 8);
+                uint64_t cur = freeHead;
+                while (cur > 0x10000ull && poolDepth < 4096) {
+                    for (int k = 0; k < 3; ++k)
+                        if (reqs[k] == cur) inPool[k] = true;
+                    uint64_t nxt = 0;
+                    std::memcpy(&nxt, reinterpret_cast<void*>(cur + bias), 8);
+                    cur = nxt;
+                    ++poolDepth;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    if (reqs[k] <= 0x10000ull) continue;
+                    int32_t res = -1, step = -1;
+                    std::memcpy(&res, reinterpret_cast<void*>(
+                        reqs[k] + bias + 0x54), 4);
+                    std::memcpy(&step, reinterpret_cast<void*>(
+                        reqs[k] + bias + 0x58), 4);
+                    std::fprintf(stderr,
+                        "fl: [loaderwatch] t=%d.%02ds gateReq[%d]=%llx "
+                        "result=%d step=%d inFreePool=%d poolDepth=%d\n",
+                        i / 20, (i % 20) * 5, k,
+                        static_cast<unsigned long long>(reqs[k]),
+                        res, step, inPool[k] ? 1 : 0, poolDepth);
+                }
+                std::fprintf(stderr,
+                    "fl: [loaderwatch] t=%d.%02ds freePool head=%llx "
+                    "depth=%d\n", i / 20, (i % 20) * 5,
+                    static_cast<unsigned long long>(freeHead), poolDepth);
+                std::fflush(stderr);
+            }
+            if (i % 800 == 0) {
+                // G12-258: name the gate ops - URL (+0xf1), queue group
+                // (+0x88), request (+0x90), phase sub (+0x84), wait flag
+                // (+0xf0 bit0) - and the session queue budget cells.
+                for (int k = 0; k < 3; ++k) {
+                    uint64_t op = 0;
+                    std::memcpy(&op, reinterpret_cast<void*>(
+                        0x806db90ull + bias + k * 0x10), 8);
+                    if (op <= 0x10000ull) continue;
+                    char url[81] = {};
+                    for (int q = 0; q < 80; q += 8) {
+                        uint64_t w = 0;
+                        std::memcpy(&w, reinterpret_cast<void*>(
+                            op + bias + 0xf1 + q), 8);
+                        std::memcpy(url + q, &w, 8);
+                    }
+                    url[80] = 0;
+                    uint32_t phase = 0, sub = 0;
+                    uint64_t req = 0, grp = 0;
+                    std::memcpy(&phase, reinterpret_cast<void*>(
+                        op + bias + 0x80), 4);
+                    std::memcpy(&sub, reinterpret_cast<void*>(
+                        op + bias + 0x84), 4);
+                    std::memcpy(&grp, reinterpret_cast<void*>(
+                        op + bias + 0x88), 8);
+                    std::memcpy(&req, reinterpret_cast<void*>(
+                        op + bias + 0x90), 8);
+                    std::fprintf(stderr,
+                        "fl: [loaderwatch] gateOp[%d] url='%s' phase=%u "
+                        "sub=%u grp=%llx req=%llx\n",
+                        k, url, phase, sub,
+                        static_cast<unsigned long long>(grp),
+                        static_cast<unsigned long long>(req));
+                }
+                std::fflush(stderr);
+            }
+        }
+        }
+    }).detach();
     // L141: the .bsf pre-load happens on the Windows main stack BEFORE the
     // guest starts - the tick path only shallow-copies from the cache (the
     // deep ifstream/locale chain overflowed the guest stack in g194).

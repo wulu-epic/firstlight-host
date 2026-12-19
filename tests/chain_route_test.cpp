@@ -291,11 +291,54 @@ TEST(chain_route_atlas_float_reader_uses_host_target) {
     CHECK_EQ(route.texWidth, 64u);
     CHECK(route.texSwapRedBlue);
     plan.userDataPs[10] = 0x05000000;
-    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kAtlasHdr);
+    CHECK(route.texPointSampler);
     plan.userDataPs[10] = ud[10];
+    CHECK(!RouteChainPass(plan).texPointSampler);
     plan.mrtBasePage = ud[0];
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
     plan.mrtBasePage = 0x00345000;
     plan.userDataPs[3] = (plan.userDataPs[3] & ~0xfffu) | 0xf24u;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
+TEST(chain_route_menu_hdr_combine_uses_captured_resources) {
+    using namespace fl::gpu;
+    uint32_t ud[16] = {0x017ec300, 0x1cc00000, 0x704341df, 0x94e00f2e,
+                       0x003fe000, 0, 0, 0, 0xc8ed4f40, 0x00100000,
+                       6, 0x20077fac, 0xe9e08370, 0, 0x3a, 0x20077fac};
+    auto plan = PlanWithPs(0x16da83100ull, ud);
+    plan.color0.info = 0x40f30;
+    plan.mrtBasePage = 0x017e9b00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kHdrCombine);
+    CHECK_EQ(route.inputPage, 0x17ec300ull);
+    CHECK_EQ(route.scalarAddr, 0xc8ed4f40ull);
+    CHECK_EQ(route.scalarBytes, 96u);
+    CHECK_EQ(route.descPtrAddr, 0xe9e08370ull);
+    CHECK(route.texSwapRedBlue);
+    plan.mrtBasePage = ud[0];
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
+TEST(chain_route_menu_hdr_filter_uses_captured_resources) {
+    using namespace fl::gpu;
+    uint32_t ud[16] = {0x017e9b00, 0x1cc00000, 0x704341df, 0x94e00f2e,
+                       0x003fe000, 0, 0, 0, 0x892, 0xfff000,
+                       0x05000000, 0, 0xca6d5430, 0x00100000, 6, 0x20077fac};
+    auto plan = PlanWithPs(0x16da8ab00ull, ud);
+    plan.color0.info = 0x40f30;
+    plan.mrtBasePage = 0x017eaf00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kHdrFilter);
+    CHECK_EQ(route.inputPage, 0x17e9b00ull);
+    CHECK_EQ(route.scalarAddr, 0xca6d5430ull);
+    CHECK_EQ(route.scalarBytes, 96u);
+    CHECK(route.texPointSampler);
+    plan.userDataPs[10] = 0x05500000;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[10] = ud[10];
+    plan.mrtBasePage = ud[0];
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }

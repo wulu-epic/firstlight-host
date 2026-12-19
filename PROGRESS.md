@@ -898,8 +898,8 @@ Recent Log).
 | E124 | the PS ud window itself is now SUSPECT: per-frame writes exist at rel 12..23 (sh13 cycles 0x00400040 -> 0x04380780; pointer-shaped dwords at rel 18/19/20/21 = 0xEB2000/0xEBB000 pairs; masks 0x478FF/0x8FFF) with an 8-dword burst at base 16 - under the AMD VI map (abs = rel+0x2C00, UD_PS_0 = 0x2C0C) rel 12..19 = ud0..ud7, matching E-G5.2's own s0=0.0f reading; under the project's current law (ud at rel 0) the executor feeds slots rel 0..7 as PS s0..s7 into the push-constant block | FACT+work | g5_liveBE/BF burst dumps | OPEN - the ud windows need a clean re-pin from the raw bursts |
 
 | E127 | ROOT CAUSE (map): the project's PM4 opcode map has 0x69/0x76 SWAPPED - ground truth (shadPS4 AmdGpu::PM4ItOpcode + AMD PM4): IT_SET_CONTEXT_REG = 0x69 (rel+0xA000), IT_SET_SH_REG = 0x76 (rel+0x2C00). So the "VG ud window rel 0x40..0x47 never written" verdicts (E122) measured the CONTEXT family; the real per-draw write = op-0x76 base 0x4C = VS ud (V#) - the draw-pre raw dump caught rec[23] op=76 base=0x4C = {c8e9a190, 00100000, 9, 20077fac} RIGHT before the draw. PS ud = SH rel 0x0C..0x13 (T# = 0x01799E77 family, live since frame 1). Also corrected names: 0x37 WRITE_DATA, 0x40 COPY_DATA, 0x47 EVENT_WRITE_EOP, 0x48 EVENT_WRITE_EOS, 0x49 RELEASE_MEM, 0x50 DMA_DATA, 0x58 ACQUIRE_MEM (E-G5.1/E-G5.2 "0x40 WRITE_DATA" claims = COPY_DATA observations; the fence bursts = 0x47) | FACT | shadPS4 pm4_opcodes.h @master + the movie CB walk rec[17]/rec[23] (E124 full-walk dump) + the draw-pre hexdump | confirmed - VERDICT: map fixed (draw_executor/pm4_decode/stream_record + tests); real V# law = gfx8 buffer descriptor (dword0 = FULL byte address, dword1 stride<<16|hi, dword2 = num_records), not the 'pages<<8/bytes' reading |
-| E128 | V# FIXED and parsed live: EnsureVbuf uploads the REAL strip (no KNOWN-DIFF line); vstrip dump = 9 records: rec0..3 = the quad corners (±1,±1,0,w=1), rec4..7 = UV pairs, rec8 = 1.0 constant - the VS fetch law (XYZW at record i BEFORE the v_sad bump, XY at record i+4 after) matches EXACTLY the real ISA order (d005 XYZW, d007 V_SAD_U32 v0=v0+4, d009 XY) | FACT | g5_liveBM.log [g5-vstrip] + the g4-prog VS @16da9d200 isa line order (g5_liveAN L1052) | confirmed - the E121 'index = vertex_index+4' claim applies to the SECOND fetch only |
-| E129 | ROOT CAUSE (coverage + color): TWO translator defects, both proven in SPIR-V + fixed: (1) EXP sources decoded as ScalarGpr by the generic classifier (codes 0..103) - EXP src fields = 8-bit VGPR indices (forced vector): the movie VS POS0 emitted ud-slot pushes as gl_Position (degenerate point) AND the live PS MRT0 emitted ud pushes as the COLOR (T# dwords as floats ≈ 0 = black) - one decode bug killed BOTH stages; (2) MTBUF results stored at dst[0].code (unset=0) instead of the vdata register (+comp): the XYZW fetch clobbered v0 (the fetch index) and v4 never got a write (w=0). After both fixes: gl_Position = the fetched corner records ✓, and the live run shows FULL COVERAGE with content - out-nz 8160/8160 everywhere sampled, NOT the magenta clear probe (FL_G5_CLEARPROBE + loadOp now CLEAR = the E115 discriminator FINALLY armed), frame image bright ON THE GPU (frame-nz 510/510 = the staging exactly; the upload path verified end-to-end) | FACT | spirv-dis on the FL_DUMP_SPIRV/FL_G5_DUMPDIR modules (exp cmd / the ud chains in the pre-fix VS/PS bodies) + g5_liveBO (magenta = zero coverage BEFORE) vs g5_liveBV (content = coverage AFTER) | confirmed - INVESTIGATION 9's readback gate ACHIEVED (the first content pixels drawn by the engine's own path) |
+| E128 | V# FIXED and parsed live: EnsureVbuf uploads the REAL strip (no KNOWN-DIFF line); vstrip dump = 9 records: rec0..3 = the quad corners (ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±1,ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±1,0,w=1), rec4..7 = UV pairs, rec8 = 1.0 constant - the VS fetch law (XYZW at record i BEFORE the v_sad bump, XY at record i+4 after) matches EXACTLY the real ISA order (d005 XYZW, d007 V_SAD_U32 v0=v0+4, d009 XY) | FACT | g5_liveBM.log [g5-vstrip] + the g4-prog VS @16da9d200 isa line order (g5_liveAN L1052) | confirmed - the E121 'index = vertex_index+4' claim applies to the SECOND fetch only |
+| E129 | ROOT CAUSE (coverage + color): TWO translator defects, both proven in SPIR-V + fixed: (1) EXP sources decoded as ScalarGpr by the generic classifier (codes 0..103) - EXP src fields = 8-bit VGPR indices (forced vector): the movie VS POS0 emitted ud-slot pushes as gl_Position (degenerate point) AND the live PS MRT0 emitted ud pushes as the COLOR (T# dwords as floats ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â°ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¹ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â  0 = black) - one decode bug killed BOTH stages; (2) MTBUF results stored at dst[0].code (unset=0) instead of the vdata register (+comp): the XYZW fetch clobbered v0 (the fetch index) and v4 never got a write (w=0). After both fixes: gl_Position = the fetched corner records ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ, and the live run shows FULL COVERAGE with content - out-nz 8160/8160 everywhere sampled, NOT the magenta clear probe (FL_G5_CLEARPROBE + loadOp now CLEAR = the E115 discriminator FINALLY armed), frame image bright ON THE GPU (frame-nz 510/510 = the staging exactly; the upload path verified end-to-end) | FACT | spirv-dis on the FL_DUMP_SPIRV/FL_G5_DUMPDIR modules (exp cmd / the ud chains in the pre-fix VS/PS bodies) + g5_liveBO (magenta = zero coverage BEFORE) vs g5_liveBV (content = coverage AFTER) | confirmed - INVESTIGATION 9's readback gate ACHIEVED (the first content pixels drawn by the engine's own path) |
 
 | E130 | ROOT CAUSE (remaining black): the emitted PS module DISCARDS the sample - two translator gaps, both read off psfull.dis + the REAL movie-PS dwords (@16da92000, g5_liveAJ): (1) MIMG dmask extracted as (hex>>16)&0xF = 0 -> ALL FOUR component stores skipped -> OpImageSampleImplicitLod result never written -> the sRGB gamma chain (12.92 / log2 / 0.41667 / exp2 / fma(1.055, x, -0.055)) reads pre-sample gunk = ~0 = BLACK; ground truth (gem5 Gcn3ISA InFmt_MIMG + CLRX + the AMD GCN3 manual Table 8.11 layout): DMASK = bits [11:8] (0xf0800701 -> dmask 0x7 = R|G|B), not [19:16]; (2) scalar moves are no-ops in EmitPsOne (the whole SOP1/SOPK stream skipped), so the cmp_ge threshold s0 (set by s_mov_b32 s0, 0x3b4d2e1c = 0.004789) is read as the ud-slot-0 push constant = the T# pointer dword as a float = garbage vcc - the select then takes the wrong branch for every channel. The decoded chain (dec6 on the REAL dwords): VINTRP v2=(attr0.ch0), v3=(attr0.ch1) -> MIMG v0..v3 = sample(v2,v3) [v2 vaddr, vdata v0, srsrc s0 (T#=ud0..3) ssamp s2] -> per ch x in {v0,v1,v2}: cmp_ge vcc, s0, x; v4 = 12.92*x; v=exp2(0.41667*log2(x)); v = fma(v3??, v, -0.055) hmm - K = -0.055, src0 = the 1.055 constant carrier; v = cndmask(v, v4) -> d042/d053 v_cvt_pkrtz packs -> EXP MRT0. NOTE: the earlier dec2 scratch list was STALE (had word1 0x00000100 vs the real 0x00400002) and poisoned the hand-derivation; dec6 on the live dump is authoritative | FACT | psfull.dis (spv3): %94=OpImageSampleImplicitLod has ZERO consumers + no component stores; gem5 InFmt_MIMG layout (DMASK:4 after pad_0_7); g5_liveAJ PS d000..d065 rows | Fixed and exercised before E131; E132-E133 isolate and fix the remaining packed export defect. |
 
@@ -3160,6 +3160,19 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**2026-12-15 - G12-271 ownership and Windows thread-entry fixes.**
+The separate native-op ownership registries are replaced by shared,
+synchronized NativeOpOwnership; native_op_claim_is_visible_to_ownership_check
+covers the regression. G12-270 host crash at flboot+0x95892 reads
+[RDI+0x20] with RDI=0, consistent with SpawnedWithTls ctx->haveTls; the
+Windows CreateThread entry had directly cast a SysV function. A Windows-ABI
+thunk now passes the argument correctly, covered by
+windows_thread_entry_passes_argument_to_sysv_function. The temporary Fios
+callback watchdog is disabled: its flag could be freed before use, raw
+stack reads were unsafe, and it clobbered guest TLS. Clang build and CTest
+5/5 pass after disabling it; live boot and menu outcome remain unverified.
+Pre-existing dirty work is preserved.
+
 **2026-12-15 - G12-231..233 init_sound workload comparison; delivery remains diagnostic.**
 Baseline shortcut mode reached stage 9 for six earlier assets with table-entry
 counts 7, 3, 2, 26, 2, and 3; init_sound reached stage 9 with zero entries
@@ -4506,6 +4519,170 @@ stage-9 entries=2. This remains diagnostic, not a validated fix; graph/menu
 impact is under observation. Next compare workload stages 8/9, factory and
 scheduler wake with real reads, then observe graph construction.
 
+G12-282: skip-kick diagnostic survived the immediate crash; callback #73
+has no observed return and #74 remains queued. Trace the callback and
+archive self-wait before validating a production correction.
+
+G12-283s: corrected the archive buffer-size stub to return an op handle
+and defer the callback. Focused red/green test and clang CTest 5/5 pass.
+Next verify the real run with synthetic kick skipped; boot remains unverified.
+
+G12-283 live run: callback #73 returned, but dependent callback #74
+was only enqueued and never delivered; loader stayed at 2. A two-worker
+completion design passes the focused red/green test and clang CTest 5/5.
+Whether it fixes the live game remains a hypothesis. Next run G12-284.
+
+G12-284 live: callbacks #74 and #75 both delivered and init_sound
+phase advanced 1->2; loader remains 2 with no graph/menu observed.
+Continue the live run and identify the next blocker.
+
+G12-284 line 2369 showed the mount-path argument empty. Kind-4 layout
+confirmed RCX=session+0xf8 -> /in_archive; the old HLE read RDI/RSI
+with the wrong meanings. Corrected signature and async operation/callback;
+fixture and clang CTest 5/5 pass. G12-285 live verification is pending.
+
+G12-285: music_a mounted at /in_archive and callback delivered;
+music_b/english_a failed as duplicate mount roots. Sound phase stayed 2,
+no pread, loader 2; run stopped for rebuild. G12-286 allows different
+archive origins at one root and searches matching entries. Regression red/green
+and clang CTest 5/5 pass. G12-286 live verification pending.
+
+G12-286 live: music_a/music_b/english_a mounted at /in_archive and
+callbacks #75/#77/#79 delivered. Loader 2; init_sound remains phase 2/open.
+No subsequent sound archive pread observed yet. Run remains live; no graph/menu.
+
+G12-287s corrected NativeStartEntry to read the error at op+0x7c;
+op+0x84 is the running-phase progress field. Focused regression test
+and clang CTest 5/5 pass. G12-286 lacked an op-settled log, so this
+is not proven to explain the stall. Live run will test; pump block remains possible.
+
+G12-287 live: real music archives mounted; sound operation advanced
+phase 2/FSM 7 then phase 3/FSM 10. No init_sound preads. Old forced
+drain ran during phase 7. Testing protection for native-owned operations
+from that drain; effect unverified. No menu claim.
+
+G12-288: mounts and init_sound open succeeded, reaching phase 2/FSM 6;
+no read. Native thread pump did not return, so stage advance never ran.
+No forced drain observed because its call was not reached. G12-289 tests
+moving workload advance before pump; result pending.
+
+G12-289 ordering change builds, but live run stalls earlier at phase 1.
+Sound-open callback #79 and english mount callback #80 queued without
+delivery. No init_sound preads/menu. Investigate completion-worker saturation
+and snapshot batch starvation; these remain hypotheses, no proven fix.
+
+G12-289s fixed tested batch starvation: worker claims callbacks one
+at a time, preserving public manual-pump snapshot behavior. The regression
+test and full clang suite pass. Cause of G12-289 live stall remains
+unproven; G12-290 boot verification underway.
+
+G12-290: previously missing sound-open/english mount callbacks #79/#80
+were delivered; sound reached phase 2/FSM 6. No reads/menu observed.
+Native pump may block at phase 1 before stage advance. Build gates pump
+until phase 2 and advances first; G12-291 live verification pending.
+
+G12-291: sound-open callback cb=0x212ea0/user=0x807a5c00 queued
+but undelivered; phase remains 1. Repeated sndopen probes do not prove
+duplicate dispatch. No reads/menu. Two blocked callbacks plus dependent test
+fails with 2 workers, passes with 3; suite passes. Fixed pool mitigates
+observed blockers, not general unbounded progress. G12-292 live run active.
+
+G12-292: three workers dispatched sound-open callback; delivery was
+logged before callback invocation and does not prove return. Op remains
+phase 1/FSM 6 with two gates pending; no init_sound preads/menu.
+Next identify what the callback waits on.
+
+G12-293: callback dispatched on worker 2, no returned marker through
+t=40s; phase 1/FSM 6, no sound pread/menu. Wrapper FUN_00202ec0
+acquires global mutex 0xfae148 before phase 2; possible wait site, not
+proven. G12-294 adds targeted mutex/callback tracing; tests pass.
+
+G12-294 late run: six archive mounts; loader=4 at t=82.3s, registry
+count=1; real fh7 1MiB preads ~34-57MB; FSM 6->7->8->9->11->14.
+Splash WEM/BSF opened and frame #3 presented. No menu/init_sound.
+Run manually stopped for rebuild. Lock trace enabled, synthetic archive
+kick disabled. Check native-start mutex context 0xfae148+0x1000 vs
+loaded session mutex 0xfbe148; contract and causation unresolved.
+
+G12-295 fixed the mutex context: session-0x10 = 0xfbe148, replacing
+0xfae148+0x1000. Shim now acquires guest mutex, increments depth and
+releases on return around dispatch/pump. Address regression and full suite
+pass. Real boot running; live behavior unverified.
+
+G12-295 live advanced loader=3 at ~60s and state4 at ~83.5s;
+registry=1, six mounts, splash WEM/BSF open and three frames. No native
+start/init_sound/menu, so mutex fix is not yet exercised. Run continues
+beyond prior stop point.
+
+G12-295 t=120s: fh9 read 22,638,636 bytes (full splash file); movie
+request state 2->4 err=0; splash3/sub5, loader4, movCnt=1/pumpCt=1,
+three presented frames. No menu/graph; three gate requests pending.
+Mutex fix unexercised; run continues.
+
+G12-295 t=164s: no DRAIN/BANK. common_sound phase1->2, FSM
+6->7->8->11, then op null; no init_sound. Splash decoded, request4,
+splash3/sub5; gates pending. Graph init/insert armed, no hits; no menu.
+Sampled trace reports nonblack=0 for frame passes. This does not establish
+the whole movie was black. Continue investigation.
+
+G12-295 common_sound: fh7 read through end offset 57,036,220; stage9
+entries=2; FSM6->7->8->11 then op null. No CONSUME/DRAIN, init_sound
+reference or menu. This is distinct from prior 88,808-byte init_sound
+asset read. Determine why table work does not lead to init_sound/graph.
+
+G12-295 ran through t=288 with no menu/graph; workload null, three
+gates pending. common_sound stage9 table has 2 entries but no s-push
+hits; no CONSUME/DRAIN. Manually stopped for read-only entry/type probe.
+G12-296 underway.
+
+G12-296 correction: generic s-push probe caps output at first 24 hits,
+already consumed by earlier workloads. G12-295 no later s-push logs is
+inconclusive and cannot establish s-push was not called. G12-296 remains
+live; entry/type findings pending.
+
+G12-296: common_sound work-entry types 0 and 2; stage9 should queue
+both, but capped s-push trace cannot prove later calls. Run crashed with
+0xc0000005 at guest 0x392284 writing 0xcc. FUN_00392120 uses null
+resource in FSM7. Exact race/caller under investigation; no probe-cause
+attribution. No menu.
+
+G12-296s: main guest thread crashed at 0x392284 after metadata
+callback returned. Caller path (host advance vs guest dispatcher) unknown.
+Host-driven guard waits if stage7 node absent or child+asset both null.
+Regression/full suite pass; crash fix unproven. G12-297 pending.
+
+G12-297: init_sound opened; callback worker entered but hung. Non-
+destructive sample tid22860 in FUN_001ffa20 queue scan at guest
+0x1ffdc5/0x1ffe35; RDI req=0x807a5c00, next/prev self. Strongly
+supports self-linked queue; duplicate native enqueue suspected, unproven.
+Stage7 guard has not crashed so far, causation unproven. No menu; fix in progress.
+
+G12-297 final: request 0x807a5c00 self-link confirmed; second insertion
+only suspected. Run manually stopped at t=156, no menu. G12-298 uses
+bounded queue-membership scan and engine session pump; skips insertion if
+already present. Helper cycle test/full suite pass; live verification pending.
+
+G12-298 live: common_sound fh7 ~57MB read; completion returned,
+stage9 entries=2, loader4, splash movie active. No native start/
+already_queued or init_sound, so queue fix unexercised. No graph/menu/crash
+to date. Run continues.
+
+G12-298 ended by intentional stop at t=160 unchanged: three gates
+phase0/result0; no init_sound/native-start/graph/menu. Queue fix
+unexercised. G12-299 retry exercised the alternate path.
+
+G12-299: init_sound opened; fh12 reads of 152, 216, 88272 and 168 bytes
+covered 88808 bytes. Callbacks delivered and returned; op phases 1->2->5->7.
+common_sound opened. No native-start/already_queued observed, so the queue
+fix remains unexercised. At t=596 watchdog gateOp fields read 0/0; final menu11 RGB
+was zero. No crash marker; log ended/interrupted, exit cause unknown.
+Init op 0x807a62c8 reached work stages 8/9 with 2 entries; later
+tables had 2 and 124 entries. The initial gtick root/head was zero;
+change-only logging showed no later change or graphinit/insert/bankload/
+parse/factory/ctor hits. Generic push logs cap at 24, so their silence
+cannot establish that init entries went unprocessed. Next correlate per-entry work with graph construction and inspect
+the watchdog fields against their actual object layout.
+
 ### Evidence ledger (appended per experiment, before the next action)
 | Finding | Classification | Evidence | Status |
 |---|---|---|---|
@@ -4557,3 +4734,1036 @@ scheduler wake with real reads, then observe graph construction.
 | G12-250s | FACT / STATIC (Ghidra MCP) | OP_PhaseMachine_00201810 FULLY decoded: -1 = sets op+0x80 ONLY (no switch case - the reset is harmless, clears NOTHING); case 0 = sets +0x84=0 then queues THE REQUEST at op+0x90 via FUN_001fee60(session, op+0x90, kind=5, src=op+0x48, len=op+0x60, (op+0xf0&1)?0:200000, op, op+0x88, op+0xe8, 0) + pumps; case 2 = +0x84=1 + FUN_00202070 (the +0x50 CALLBACK + FUN_00202a00); case 4 = queues kind 0; case 6 = error auto->7; case 7 = FUN_00202250 completion dispatch. The read cycle = the +0x50 callback driving the machine's later phases. | open |
 | G12-251 | FACT / RUN (logs/g12_251_surgical.log) | SURGICAL QUEUE+DISPATCH WORKED: direct FUN_001fee60 (case-0's own queue call, NO pump) + the pump's own switch call FUN_00202d00(session, op+0x90, gen=125, 1, ctx) - the open ISSUED (s-sndopen hit=13 -> fios2: open init_sound.sprig.xpps), the dispatch RETURNED (no wedge, ticks ran to TIMEOUT). But phase stuck at 1 forever: enqueue #74 (the open's completion) NEVER DELIVERED - '[g12-fios2] pump guard HELD >5s - deliveries skipping'. ROOT MECHANISM: the WORKER is stuck inside an earlier completion callback (deliver #73 user=0x807a5a88, the pulse.sprig.xpps op - its callback 0x212ea0 runs the op's machine path which pumps the STALE MOUNT-FAMILY requests and wedges); the worker is the only deliverer; g_pumping held forever; every completion (including our open's) skips. ALL WEDGES FUNNEL TO THE STALE MOUNT-FAMILY REQUESTS: any pump path (delivery thread, worker callback, machine tail) that reaches them blocks. HostFsScope ruled out (FS swap only, no lock). HostFsScope | NEXT: decode FUN_0009e520 (the mount op's state machine) + FUN_002000f0 (the consumer step) to find why the mount requests never complete; candidate honest fix: complete the mount ops inline when the scaffold's own mount HLE registers them (the mounts ARE complete - the psarcs are parsed and resident). | open |
 | G12-252 | FACT / RUN (logs/g12_252_rectest.log) | Recursion test: the tick loop's pump RETURNS every tick (markers #1-6, ticks 0-5, phase=1 throughout) - the native-start thread is NOT wedged. The frozen point is the WORKER: deliver #73 (user=0x807a5a88 = the pulse.sprig.xpps op's completion, cb=0x212ea0) never returned - the pulse op's completion callback runs its machine (case 2 -> the +0x50 FSM callback -> the read cycle -> FUN_001ff970 re-queue -> the pump -> the read dispatch chain) and blocks somewhere in it. The worker is the sole completion deliverer, so our open's completion (enqueue #74) never delivers and the phase sticks at 1. The pulse op is the SAME .sprig.xpps family - the first such op to reach its completion callback wedges the whole delivery system. NEXT SESSION: (1) make the watchdog resolve guest rets for host/TLS threads (the wedged worker's guest stack will name the blocking call); (2) decode FUN_001ff970 (the read re-queue) + the read request's kind/dispatch path; (3) consider completing the scaffold's own mounts' ops inline. | open |
+| G12-271 | FACT / FIX + TEST | Shared synchronized NativeOpOwnership fixes isolated static registries; focused claim/ownership test passes. G12-270 flboot+0x95892 reads [RDI+0x20] with RDI=0, matching SpawnedWithTls ctx->haveTls; Windows CreateThread called a SysV function through an incompatible cast. Windows-ABI thunk and argument-passing regression test added. Unsafe temporary callback watchdog disabled after guest-TCB test failure; clang build and CTest 5/5 pass. Live boot outcome pending; menu not visible. | open |
+| G12-271 live | FACT / RUN (logs/g12_271_ownership_abi.log) | Process exited after the first KICK-SPAWN for music_a.psarc, before init_sound. No crash or exit record was captured. This run does not establish that the earlier crash is fixed; G12-272 captures the exit code. | open |
+| G12-272 | FACT / RUN (logs/g12_272_exit.log) | Child exited -1073741819 (0xc0000005) after first music_a KICK-SPAWN, before init_sound; no fault record was captured. G12-271/272 do not prove the live crash fixed. A temporary SEH filter was added to the Windows worker bridge; clang CTest 5/5 passes. G12-273 will locate the fault. | open |
+| G12-273/274 | FACT / RUN | Both exited -1073741819 (0xc0000005) after first music_a KICK-SPAWN. Thread SEH and an early-AV observer did not capture the terminal fault; the latter logged many earlier handled AVs and has been removed. The crash remains unlocated. | open |
+| G12-275 | FACT / DEBUGGER (logs/g12_275_debug.out) | External debugger changed timing and stopped on an earlier unhandled AV in VCRUNTIME140.dll+0x1cdc7 writing 0x9258000, before first KICK-SPAWN. Debugger script then errored formatting the exit event. This is not established as the G12-272/274 terminal fault. | open |
+| G12-276/277 | FACT / DEBUGGER | External debugger reproduced an unhandled AV writing RSP+0x154 inside executable RVA 0x1b634; unwind function range RVA 0x163c0..0x1b6d7, likely scene_probe ProbeFilter. G12-277: RSP=0x44cda007e0, write target=0x44cda00934. Debugger changes timing, so identity with G12-272 terminal fault is unproven. First-chance observer removed; mapping investigation continues. | open |
+| G12-279 | FACT / DEBUGGER (logs/g12_279_debug.out; debugger observer output) | First-chance STACK_OVERFLOW 0xc00000fd at host 0x210479 (guest 0x200479), tid 31948, preceded the ProbeFilter AV when its handler wrote to the reserved bottom stack page. TEB StackBase=0xaca5c00000, StackLimit=0xaca4c01000, allocation base=0xaca4c00000: approximately 16 MiB exhausted. The debugger-run AV is secondary to stack exhaustion; whether this is the same failure as undebugged G12-272 remains unverified. | open |
+| G12-280/281 | FACT / DEBUGGER + GHIDRA (debug observer output; logs/g12_281_debug.out) | First-chance stack overflow in FUN_00200340. Ghidra raw instruction at guest 0x200479 is a recursive call; G12-281 captured 12 consecutive frame pointers with saved R14/current request 0x80807dc0 and return host 0x21047e (guest 0x20047e). This proves self-recursion on the same request exhausted the 16 MiB debugger-run stack. HYPOTHESIS: concurrent poll/kick of an active request places itself in its dependency array; the exact origin needs tracing. Identity with undebugged G12-272 remains unproven. Menu remains invisible. | open |
+| G12-281 correlation | FACT + HYPOTHESIS | Self-recursive request 0x80807dc0 is music_a parent item 0x80807d60 + 0x60; s-k134 dispatched it before KICK-SPAWN. op_delivery overwrites subrequest +0x38/+0x3c (item+0x98/+0x9c) as (0,-1), then polls. HYPOTHESIS: forcing this close on an active request creates the self-wait; causation unproven. Preparing A/B with FL_DIAG_SKIP_ARCHIVE_KICK. | open |
+| G12-282 | FACT / RUN | FL_DIAG_SKIP_ARCHIVE_KICK=1 disabled synthetic archive completion/kick. The process survived the previous immediate crash, reached loader 2, and issued the native init_sound open. Phase remained 1: callback #73 delivered without an observed return while #74 was queued. No menu appeared. The run was still active at the time of observation. This is a diagnostic A/B result; production fix and complete causation remain unverified. | open |
+| G12-283s | FACT / DEBUGGER + STATIC + FIX + TEST | G12-282 worker tid 37036 was waiting in FUN_00200340 at guest 0x20060a, r14/rsi=0x80807dc0 (music_a embedded op), req+0x38 low=0x1000, generation 73. Raw disassembly of FUN_0009f630 shows kind 3 calls sceFiosArchiveGetMountBufferSize with callback LAB_0009f850 and user=request, and stores the returned op handle at request+0x38. Callback 0009f870 calls sceFiosOpGetActualCount(op) for kind 3. The stub returned literal 0x1000 and omitted the callback. Replaced it with a completed op handle, deferred callback and actualCount=0x1000. TDD test fios2_archive_buffer_size_returns_op_and_deferred_size failed at opWait with invalid handle before the fix; clang CTest 5/5 passed afterward. Real G12-283 run pending with synthetic kick skipped; boot and menu outcome unverified. | open |
+
+### G12-299 run evidence
+
+FACT / RUN: init_sound opened and fh12 read 152 + 216 + 88272 + 168
+= 88808 bytes; callbacks returned and op phases advanced 1->2->5->7.
+Init op 0x807a62c8 reached work stages 8/9 with 2 entries. Later tables
+had 2 and 124 entries. common_sound also opened. No native-start or
+already_queued event was observed, so the queue fix remains unexercised.
+At t=596 gates remained pending and final menu11 RGB was zero. Initial
+gtick root/head were zero; no later change or graphinit/insert/bankload/
+parse/factory/ctor hits were logged. Generic push logging caps at 24, so
+its silence cannot establish that init entries were unprocessed. The log
+ended/interrupted without a crash marker; exit cause is unknown.
+
+### G12-300 pending
+
+Added read-only per-entry consumer probe FUN_00394180 with up to 256
+hit logs. Clang build and full CTest suite pass 5/5. Real-input run
+active; consumer, graph, menu and queue-fix outcomes remain unverified.
+
+### G12-300 archive-item correction
+
+FACT / LIVE MEMORY: logs/g12_300_gate_sample.txt sampled archive items
+0x80807d60, 0x80807ff0, 0x80808280 at +0x58=5 and +0x54=0.
+The watchdog's gateOp phase0 is read from the embedded request at item+0x80,
+not the archive-item phase. FUN_0009e6d0 case 5 stays in state 5 absent
+item+0xc4 bit 1; FUN_0009eae0 sets that bit to drive close. State 5
+indicates an open mount. The raw watchdog values do not prove a pending gate.
+Earlier descriptions of pending gates based solely on these values are
+unsupported. Investigate close signaling and correlate consumer hits by item.
+
+### G12-300 state-path correction
+
+FACT / STATIC: FUN_0038ff20 calls FUN_00390dd0 for state 12 cleanup.
+The G12-300 [work-item] probe at FUN_00394180 traces cleanup only. Its
+absence cannot establish that initialization did not run. FUN_00392b80
+processes descriptors in active state 11 and advances to state 13.
+FACT / LIVE: common_sound row 0 changed from +1=ff/+10=0 at work9 to
++1=3/+10=0xa8358300 after loading. Descriptor types were 1,1,14,1,6,0.
+Row 1 remained +10=0. Next probe the state-11 path by workload.
+
+### G12-300 stop and G12-301 pending
+
+FACT / RUN: G12-300 intentionally stopped at approximately 380s.
+common_sound reached state 16 and row 0 loaded; archive mounts were
+in state 5 as previously sampled. No init_sound, graph creation, menu or
+crash was observed. Live graph root was zero. G12-301 real-input run
+is underway after building the read-only state-11 probe; outcome pending.
+
+### Ownership lifetime fix
+
+FACT / FIX + TEST: Registry releases an op after the native thread observes
+settlement. A worker timeout retains the claim because work may still be
+in flight. Phase-crossing lastDriven is per-thread instead of shared static.
+New ownership release/reclaim regression and full clang CTest 5/5 pass.
+flboot rebuild pending. G12-301 is running the old binary and provides no
+live behavior evidence for this fix.
+
+### G12-301 final and G12-302 pending
+
+FACT / RUN: G12-301 intentionally stopped after >312s. No init_sound or
+menu observed. In common_sound state 11, row 0 loaded and row 1 remained
+uninitialized with type 2. Graph tick root was zero.
+G12-302 built with the ownership lifetime fix and state-11 changed-asset
+logging. Full clang CTest suite passed 5/5. Real-input run underway;
+live outcome pending.
+
+### G12-302 ownership sentinel finding
+
+FACT / RUN: init_sound native-start occurred twice. Queue already_queued
+was 1 then 0; initial pumps returned. The worker incorrectly treated reset
+sentinel phase 0xffffffff as settled at tick 0 and released the claim each
+time, before phase 2/7. The natural path nevertheless read all 88808 bytes.
+FIX / TEST: added red/green regression that sentinel is neither settled nor
+pump-ready. Full clang CTest 5/5 passes. Rebuild and live run are being
+prepared; live effectiveness of the fix is unverified.
+
+### G12-303 live status
+
+Sentinel fix compiled and full clang CTest 5/5 passes. G12-303 currently
+at common_sound; no init_sound/native-start/menu observed so far. Initial
+graph root0. Run continues, so live sentinel verification remains pending.
+G12-302 init stage11 row 0 had byte+1=3, pointer set and count 5. Row 1
+remained ff/null, consistent with known per-type behavior. No attribution
+to failure is established.
+
+### G12-303 movie ring observation
+
+FACT / LIVE + STATIC: Request 0xab9b3500 has +0x27e8=10 capacity,
++0x27f0=3 consumed, +0x27f4=11 produced, state 4 and error 0.
+FUN_002f5f10 waits while produced-consumed >= capacity-2. The difference
+is 8, matching the threshold and explaining the absence of further decode
+emits. Why the consumer stalled remains unknown. No init/menu observed;
+run still active.
+
+### G12-303 final and G12-304 diagnostic
+
+FACT / RUN: G12-303 intentionally stopped with capacity 10, consumed 3
+and produced 11, exactly the full-ring wait threshold. Thread 19216 was
+sampled waiting with guest return 0x2fe189 after condwait, using registry
+mutex +0x40 and condition +0x48. Earlier d58 broadcast logs hit their cap;
+absence of subsequent logs cannot prove broadcasts were absent.
+G12-304 adds FL_DIAG_WAKE_VIDEO, which signals the condition only when
+frame flow is parked and the ring is full. It does not force counters.
+Build and full CTest 5/5 pass. Run live; effect unverified.
+
+### G12-304 crash and native-start result
+
+FACT / RUN: G12-304 crashed at t79.5 with 0xc0000005 reading 0x40
+at guest 0x3870e3. FUN_003870d0 dereferences the null first argument
+at +0x40; caller tracing remains open. FL_DIAG_WAKE_VIDEO did not fire
+and the ring stage was not reached. No evidence attributes the crash
+to the diagnostic. Init_sound native start already_queued=1 advanced
+to phase2 at tick106, then settled phase7/res0 at tick469. Stage9/11
+was reached. Initial graph root0; no menu observed.
+
+### G12-304 caller correlation and G12-305 guard
+
+FACT / STATIC: FUN_00390430 at 0x390577 invokes FUN_003870d0 with
+workload+0xe0 null. Last host ADVANCE fsm2 bound0 closely correlates
+with the crash, but actual caller-thread identity is unproven.
+FIX / TEST: conservative guard defers host-driven FSM2 while bound is
+null. Regression and full clang CTest 5/5 pass. G12-305 tests whether
+the game binds it itself and whether video wake helps. Live fix
+effectiveness remains unverified.
+
+### G12-305 video wake and recovery
+
+FACT / RUN: Targeted video wake reached broadcast d58. Ring advanced
+from consumed/produced 3/11 to 27/35, with 17 wake logs. No menu or graph
+observed. Process exited 0x80000004 SINGLE_STEP. Shared g_stepPending probe
+race is plausible and remains unproven.
+RECOVERY: Disk filled during a scene_probe write. Reconstructed from HEAD
+plus the recorded preexisting G12-261 block and session diagnostics.
+Trimmed our g12_283 log to its first 2 MiB and last 256 KiB to recover space.
+Recovery and build verification underway.
+
+### G12-306 recovery verification
+
+FACT / BUILD: Reconstructed scene_probe builds; full clang CTest 5/5
+passes. Reconstruction used HEAD and recorded session edits. The original
+uncommitted file may have contained unobserved edits, so exact restoration
+cannot be established. g_stepPending changed to thread_local for a possible
+shared-flag race. Cause and fix remain unproven. G12-306 video wake is live;
+outcome pending.
+
+### G12-306 crash caller and G12-307 guard
+
+FACT / RUN: Caller stack confirmed host-driven MOVIE-STEP -> guest
+0x218770 -> 0x216270 -> 0x1fe540, with null work destructor slot.
+No video wake fired before the crash.
+FIX / TEST: Added precheck for nonzero work vtable+0x10 and corrected
+movie-step mutex context to guest address+bias with actual lock/depth.
+Regression and full clang CTest 5/5 pass. G12-307 live; outcome pending.
+
+### G12-307 live observations
+
+FACT / RUN: init_sound native start settled phase7. Video wake fired at
+consumed/produced 0/8. Later movie reqState5 err0x80820012; s-bankload-labeled
+probe hits #1-5. Function classification is unproven. Initial graph tick root0. Menu11 producer ran
+with RGB all zero; no visible menu/nonblack output. MOVIE-STEP path was
+not exercised. Wake causality for cancellation is not established.
+Run remains live; first request later appears freed/canceled in live RPM.
+Track request lifetime before interpreting subsequent memory.
+
+### G12-307 audio import lead
+
+FACT / STATIC + LIVE: eboot imports sceAudioOutOutput and
+sceAudioOutOutputs. No registrations were found; both runtime slots resolve
+to the same fallback thunk. No matching trap invocation appears in the
+captured log, so neither call nor a causal link to graph state is established.
+Live audio port list count was 2; graph root was zero. Keep as a lead.
+
+### G12-307 probe classification correction
+
+s-bankload is a historical probe label for FUN_0042cfd0. Its Ghidra body
+processes transforms/matrices and skeleton-like records. Classification as
+a sound-bank loader is unproven. G12-307 observed s-bankload-labeled probe
+hits #1-5 only.
+
+### G12-307 final and G12-308 probe
+
+FACT / RUN: G12-307 intentionally stopped after >697s. No menu; video
+request state5 err0x80820012, graph root0, wake fired once, init_sound
+phase7. s-bankload is only a historical label, classification unproven.
+G12-308 adds a read-only FUN_00530330 audio readiness state (+0x70)
+and activity (+0x50) probe. Build passes. FUN_002fde50 may cancel video
+when readiness is false; this cause is unproven in G12-307.
+
+### G12-308 live readiness observation
+
+FACT / RUN: [audio-ready] object 0x805a8e10 initially state0/active0
+(readiness true per Ghidra), then state1/active1 (true), later
+state0xffffffff/active0 (false) before video reqState5 err0x80820012.
+Wake moved ring from 0/8 to 1/9. Run remains live. Cause of state -1
+and its causal relationship to cancellation remain unknown.
+
+G12-308 follow-up: s-abort FUN_002f5570 on the same movie request
+immediately followed false readiness #10, then state5/error. The timing
+and matching static callsite strongly support cancellation due to false
+readiness through FUN_002fde50. Origin of audio state -1 remains unknown.
+
+### G12-308 final and log storage recovery
+
+FACT / RUN: Log ended abruptly without a final exit marker. Audio readiness
+state/active progressed 0/0 -> 1/1 -> -1/0. Same-request abort immediately
+followed false readiness, then the object became state1/active2. This
+supports the cancellation path; the cause of state -1 remains unknown.
+No menu was established.
+
+STORAGE: Disk reached zero free bytes. G12-299, 303, 307 and 308 logs
+were fully preserved as adjacent .log.gz files, with short notices at the
+original .log paths. Six older logs were transparently NTFS-compressed
+at their existing paths. Approximately 900 MB was freed. Next trace the
+origin of the audio stop.
+
+### G12-309 audio-step probe
+
+FACT / STATIC: FUN_0052d2b0 can transition states 3/4/5 to -1.
+FUN_00530750 can enter terminal states when handle+0x50 is zero or on
+timeout. These are leads, not a demonstrated cause of G12-308.
+
+DIAGNOSTIC / TEST: Added a filtered audio-step probe for the movie-ready
+object, logging state, handles, timing and flags. Build and full suite
+5/5 pass. G12-309 is live; cause remains unproven.
+
+### G12-309 live diagnosis and G12-310 copy wake
+
+FACT / LIVE: Movie work 0x80783258 had its first four 1 MiB nodes
+complete and the next four incomplete. Work threshold +0xf8 was 0x7a1200.
+Guest file-copy queue 0x7fae270 had budget 0x100000 and two 1 MiB jobs
+with deadlines 1. G12-309 was manually stopped; no menu established.
+
+FACT / STATIC: FUN_0049c290 throttles when budget plus job exceeds
+0xaaaaa. Per-frame FUN_0049c1c0 resets the budget and runs the queue.
+
+DIAGNOSTIC / TEST: G12-310 tests gated FL_DIAG_WAKE_COPY, invoking
+the real routine when parked with a nonempty queue. It performs actual
+copies and callbacks. Build and full suite 5/5 pass. Live effectiveness
+and the cause of audio stop remain unverified.
+
+### G12-310 live progress and logging option
+
+FACT / RUN: G12-310 is slowly progressing before copy wake. Watchdog
+thread dumps heavily interleave. Copy wake effectiveness remains unverified.
+DIAGNOSTIC: Added optional FL_DIAG_NO_THREAD_DUMPS to suppress repeated
+parked all-thread dumps for a future run. Source only, not compiled into
+G12-310; effectiveness untested.
+
+### G12-310 live audio transition
+
+FACT / RUN: Movie request progressed state2 -> 4 with err0. Video wake
+advanced ring 0/8 -> 1/9. Audio-step saw watched object state1, handles0,
+tick576, flags0x100. Readiness then became state -1/active0, immediately
+followed by s-abort on the same request. No copy-wake marker appeared,
+so this route does not establish diagnostic effectiveness. No menu or
+crash observed yet. Next identify why the voice handle drops.
+
+### G12-310 recovery follow-up
+
+FACT / RUN: After the first movie/audio abort, the watched object later
+recovered to state1 with handle2. load_menu_catalog.log stat/open was
+observed. Whether valid catalog data or a visible menu followed remains
+unverified.
+
+### G12-310 catalog follow-up correction
+
+FACT / RUN: G12-310 remains live (PID 8768). Luna confirmed
+load_menu_catalog.log fh11 pread 683@0 and FIOS callback delivered and
+returned. No explicit result byte count. No g12-menu, rootfactory or
+graphinit hits. Last sampled splash3/sub5, request state5 err0x80820012.
+Audio active2. No visible menu established.
+
+### G12-310 catalog identity
+
+FACT / DATA: Guest /app0/art/cache/load_menu_catalog.log is genuine
+game data. Extracted base and update files are both 683 bytes and contain
+structured catalog strings including world_title, world_seaport, snow_run
+and .sprig.xpp. Exact mounted layer is unknown. No visible menu established.
+
+### G12-310 final and G12-311 diagnostic
+
+FACT / RUN: G12-310 stopped intentionally after t596. Two video wakes
+advanced 0/8 -> 1/9. No copy-wake marker. Request reached state4, then
+audio-ready state -1 and abort/state5. Genuine catalog read was 683 bytes.
+No visible menu established.
+
+DIAGNOSTIC / TEST: G12-311 tests video wake every 10 eligible iterations
+versus 100, an audio-clear probe, and FL_DIAG_NO_THREAD_DUMPS. Full suite
+5/5 passes. Run pending; causal fix remains unproven.
+
+### G12-311 live observations
+
+FACT / RUN: After video request state5 cancellation, many /in_archive/*.wem
+files opened/read (fh33-43). Audio readiness active2 -> 6. Audio-step
+observed state1, handle0, then -1. No s-audioclear matched hit. Video
+wakes 18, copy wakes 0. No graph/rootfactory/menu hits, nonblack output
+or crash observed. Run remains alive. No causal fix established.
+
+### G12-311 world-title progression
+
+FACT / RUN: Real game catalog opened. fileExists for world_title,
+world_seaport and hallucination returned true. i3_dlc.sprig.xpps and
+core_common.sprig.xpps opened, then world_title.xpps at ~t216-220.
+Menu11 producer at ~t196-200 had RGB all zero and cls6 zero. Initial graph
+root0; no graph factory/init hits. Audio active6, no crash. Trace remains
+live. Verify world_title payload/read and subsequent output.
+
+### Shared file-handle concurrency regression
+
+FACT / TEST: New eight-thread shared-FH distinct-offset pread regression
+failed before locking and passed after a mutex guarded the FH table and
+seek/read/restore. Clang CTest 5/5 passes. The live G12-311 flboot run
+still uses the old binary. Causation in the game remains unproven.
+
+### G12-311 final and G12-312 rebuilt run
+
+FACT / RUN: G12-311 intentionally stopped after >48 min. world_title
+opened, but no title-sized pread, graph or nonblack menu observed.
+No crash in log. G12-312 is running the rebuilt FH mutex fix. Regression
+and full suite 5/5 pass. Actual menu effect remains unverified.
+
+### FIOS handle-to-path diagnostic
+
+DIAGNOSTIC: Added source-only FIOS open-success logging that maps a
+handle to its guest path for future title-read correlation. G12-312 binary
+predates the log. No behavior change or effect established.
+
+### G12-312 stalled clock and queue
+
+FACT / RUN: G12-312 live (PID 33072) with FH locking. Movie state4,
+ring 1/9. Two samples 10s apart show guest f297a4=480 and f297d4=576
+unchanged. Request +26b8 uses the latter with start480. Copy queue unchanged.
+
+FACT / STATIC: FUN_0030cf50 is the game loop. It calls FUN_0014bd60
+(&DAT_00f297a0) to advance the clock and FUN_0049c1c0 to reset/drain
+the copy queue. Evidence suggests the loop stopped mid-iteration; cause
+under investigation. No visible menu or causal fix established.
+
+### G12-312 final and G12-313 bounded logging
+
+FACT / RUN: Three G12-312 live main-thread unwinds landed in splash
+probe CRT fprintf/WriteFile or stdio critical-section code. Session lock
+was unowned. 29k GUARD-TUPLE and 23k sync-trace messages; last tick14,
+clock frozen. Samples do not prove a single stuck write or sole cause.
+
+CHANGE / TEST: Guard messages capped at 32, cond-wait/woke/broadcast at
+first 80, redundant per-tick fflush removed. Full build and CTest 5/5
+pass. G12-313 PID 13452 running same real inputs with FH open mapping.
+No menu confirmed.
+
+### G12-313 early clock progress
+
+FACT / RUN: Tick 7 -> 273 -> 679; work we0 0x568d0f -> 0x5e8d0f.
+Guest clock f297d4 advanced 4800 -> 5376 across 5s; f297a4 stayed 384.
+common_sound opened fh7. No menu yet. Strong improvement over G12-312
+freeze, with no controlled repeated A/B causal evidence.
+
+### G12-313 later ring and file progress
+
+FACT / RUN: Ring advanced to 329/337 then 359/367 versus stalled
+G12-312 at 1/9. Splash file approaches EOF. Real load_menu_catalog
+fh10, init_sound fh12 and common_sound fh13 opened. FH13 actual
+1 MiB reads reached offset 56,996,012. No confirmed world_title or
+menu yet. Trace analysis remains open.
+
+### G12-313 title payload and renderer changes
+
+FACT / RUN: world_title.xpps fh64 had full actual reads through final
+byte 24,021,504. Screenshot near-black with cursor, no menu. Worker
+stack captured active FirstNonZero scanning in EnsureProduceInputs;
+PostJob wait alone did not prove deadlock.
+
+FIX / TEST: Serialize the single renderer job slot across callers and
+set completion after GPU work. Replace bytewise zero scan with blocked
+memcmp and add boundary/unaligned test. fl_host/fl_tests build and
+CTest 5/5 pass. New renderer code is absent from running G12-313;
+its causal relation to this run remains unproven.
+
+### G12-313 fault and G12-314 live
+
+FACT / RUN: G12-313 ended with access violation 0xc0000005 at guest
+0x21a30a, FIOS worker tid31652 reading 0xe0 from null. Guest returns
+0x218036/0x216384. Static FUN_0021a220 dereferences an absent selected
+work list entry. Concurrent mutation or no eligible entry are hypotheses.
+
+G12-314 PID 31572 is live at t76 with renderer serialization and blocked
+zero scan. No title/menu yet. CTest 5/5 passes including scan boundary
+test. The fault cause remains uncertain.
+
+### G12-314 title read and source-only censuses
+
+FACT / RUN: Title fh49 read full 24,021,504 bytes. Process active at
+~t276, initial cls6 zero. No later output verdict. User stopped Computer
+Use via Escape; no further computer control this turn.
+
+DIAGNOSTIC / TEST: FL_G12_ATLAS_ROUTE enables input and output censuses
+at draws 1/64/512/2048; first-only otherwise. fl_host/fl_tests built and
+CTest 5/5 passes. Running G12-314 executable predates this addition.
+
+### Superseded operational snapshot before G12-314 audit
+
+Historical snapshot below. Current status is in STATE.md.
+
+# STATE.md - Operational Snapshot
+
+**Read this FIRST at every wake-up and compaction recovery.** One screen
+of current state; the full historical record and evidence ledger is
+`PROGRESS.md` - do NOT load it wholesale, follow the retrieval map at
+the bottom. Update this file the moment a material finding or next
+action changes, and at every session close alongside `PROGRESS.md`.
+**Staleness self-check:** the HEAD hash in the Tests & HEAD line is a
+freshness marker; if git HEAD moved past it and this file was not
+touched since, re-read PROGRESS.md's standing investigation block first.
+**Budget rules (this file polices its own bloat):** 150 hard lines. A
+closed arc collapses to a one-line pointer; claims plus pointers, never
+evidence rows (rows live in PROGRESS.md); never cite line numbers -
+grep anchors, commits, and log names only.
+
+- **Last synced:** 2026-12-16, G12-314; HEAD 2502137 plus uncommitted work.
+- **Latest run:** G12-314 active at ~t276. Title fh49 read full
+  24,021,504 bytes. Initial cls6 zero; later output unverified.
+  Computer Use stopped via Escape. Source-only census diagnostics are
+  absent from the running executable. No menu confirmed.
+- **Tests:** clang CTest 5/5 including sentinel red/green regression.
+  fl_host/fl_tests build and CTest 5/5 pass, including scan boundary test. MSVC historical only.
+- **Build:** clang `build-clang.bat`; MSVC `build.bat`.
+
+## Milestone
+
+Phase 3 in progress. INTERACTIVE-MENU RENDER LOOP ACHIEVED (G12-198):
+the menu's draw loop sustains and flips rc=0 with the #11 loop peeled
+(body-once). The #11 loop structure itself was the live DEVICE_LOST
+trigger (G12-196 sampling exonerated; G12-198 peel survives) - a
+driver JIT pathology class, not a game bug. OPEN: the peel renders
+the #11 target all zeros (black backdrop); correct output needs a
+sound loop lowering (bounded unroll / per-iteration study). #14 needs
+real scalar binding and a valid input target; #13 bindings and #22
+packed-half edges remain open.
+
+## Boundary (next arc's door - the honest state of "menu renders")
+
+Claimable NOW: the menu process runs its render loop and presents
+frames without device loss (G12-198, FL_G11_PEEL=1); the splash VIDEO
+plays end to end and renders on screen - 348 frames in the presented
+buffer (G12-210, gate0-flip checksum variety). NOT claimable:
+ANY visible menu content - screenshots show black after movie (G12-199).
+Kind-3 request registers and splash WEM reads through PSARC, but +0x5a
+awaits kind-2/4 (G12-214, G12-219..223). Insert FUN_005bbe80 <-
+FUN_002f0bf0 requires FUN_005f9ec0; G12-224 saw zero hits. G12-225p:
+BANK+0x28 is URL storage, not code; parser/loader unproven. G12-225q:
+init_sound filename only; no fios2 open; phase-7/drain skip reads.
+G12-228 temporary phase0 caused init_sound open and callbacks completing
+preads of all 88,808 bytes, then movie submit; graph stayed empty/root
+zero, no factory/ctor/init hits, req state 0. Not a validated fix.
+G12-229: queued at session+0x238 (inflight=0, threshold=1), dispatcher unseen.
+G12-230 immediate open/read delivered 88,808 bytes and submitted movie;
+retry unexercised, no graph factory/ctor/root hits, state4 unobserved.
+Temporary FL_SOUND_OPEN_DIAG removed; not a fix.
+The #11
+target is all zeros under the peel (diagnostic workaround), and the
+producer chain still outputs zeros. #14/#13/#22 payloads remain
+unverified.
+
+## Current producer-path progress (G12-97..180)
+
+Plan #9 writes HDR page 184b100, #10 consumes it and writes HDR page
+17ec300; the chain runs end to end with zero-content output (G12-140,
+deterministic: G12-142) - details in the G12-140..153 ledger rows.
+
+## Active arc: the movie-completion route (INVESTIGATION 13)
+
+G12-271 through G12-299 history and verified fixes are in PROGRESS.md.
+G12-304 FL_DIAG_WAKE_VIDEO signals the condition only when frame flow
+is parked and the ring is full. Counters are never forced. It never fired
+before the crash; the ring stage was not reached. FUN_003870d0 dereferenced
+a null first argument at +0x40. Disassembly at 0x390577 in FUN_00390430
+calls it with workload+0xe0 null. Last host ADVANCE fsm2 bound0 correlates;
+actual caller thread is unproven. Guard defers host-driven FSM2 while
+bound is null. Regression and full CTest 5/5 pass.
+Native start already_queued=1 advanced init_sound to phase2 at tick106
+and settled phase7/res0 at tick469; stage9/11 reached. Initial graph root0.
+G12-303 request 0xab9b3500 has capacity 10, consumed 3, produced 11,
+state 4 and error 0. FUN_002f5f10 waits at produced-consumed >= capacity-2.
+This explains stopped decode emits; the consumer stall cause is unknown.
+Thread 19216 sampled at guest return 0x2fe189 after condwait with registry
+mutex +0x40 and condition +0x48. Prior broadcast logs capped; absence
+of further logs does not establish absent broadcasts.
+G12-301 stopped intentionally after >312s with no init_sound/menu. common_sound
+state 11 row 0 loaded; row 1 remained uninitialized, type 2. Graph tick
+root was zero. G12-300 adds a read-only FUN_00394180 cleanup probe with up to 256 hit
+logs. FUN_00390dd0 is state 12 cleanup; absence of work-item hits does
+not establish missing initialization. FUN_00392b80 processes descriptors
+in active state 11 and advances to state 13. Real-input run active. Archive items sampled at
+80807d60/80807ff0/80808280 have phase +0x58=5 and +0x54=0. State 5
+indicates an open mount; watchdog gateOp phase0 reads the embedded
+request at item+0x80. These values alone do not prove a pending gate.
+G12-299 reached init_sound phase 7 after real reads and callbacks. No
+native-start/already_queued event was observed, so the queue fix remains
+unexercised. At t=596 watchdog gateOp fields read 0/0 and final menu11 RGB was zero.
+Graph probe silence does not establish a zero root. Run ended/interrupted
+with no crash marker; exit cause is unknown.
+The translator's flow work (G12-153: gcn_spirv_flow, the FlowEmitter's
+hasFlow mode, the bug harvest) is recorded in its ledger row - the
+straight-line path is preserved bit-for-bit.
+
+## Verified laws that outlive investigation 12
+
+- **VOP2 literal law:** op 0x20 = `src0*K+src1`; op 0x06 = `src0+src1`
+  (BT.601 literals prove it, d24c702, `decode_probe_chain_vop2_words`).
+- **8-dword inline T# law:** the PS inline image descriptor is
+  ud[0..7]; srsrc/ssamp are 4-SGPR SLOT indices (srsrc=4 => s[16:23]).
+- **Chain scalar law:** PS reloads the descriptor via `s_load`, then reads
+  YUV constant dword 0x3a from `descBase+0xE8`; renderer patches it.
+- **VOP3 modifier law (G12-153):** ABS = bits 8-10, CLAMP = bit 11,
+  OMOD = bits 59-60, NEG = bits 61-63; V_MAD/V_SUB_F32 apply the
+  source modifiers + clamp and reject OMOD; the compares apply
+  abs/neg on src0/src1.
+- **Flow law (G12-153):** branch targets are CODE-DWORD offsets (simm16
+  counts dwords); a block is the merge block of only one header
+  (shared targets rejoin through private trampolines); the loop head
+  may not be dword 0 (the entry carries no label); a branch-free
+  stream stays on the straight-line translator.
+- **Route doctrine:** recognized title-chain identities route by PS program
+  and fail closed on unparseable descriptors. Coverage is partial: G12 producer
+  plans #14/#22 remain `kUnknown`; #11's shader translates but its plan is
+  still `kUnknown` (no runtime resource interface, no routing). Atlas page
+  storage is not generally validated; G12-180 adds the guarded #12 HDR route for format 12/7 tile14, pending live execution.
+- **Layout law:** chain targets track TRANSFER_SRC/SHADER_READ_ONLY
+  with barriers both ways (the composite failed on exact-layout checks
+  before this).
+- Prior laws standing: the flip verdict is the gate0 checksum, never
+  PrintWindow; flboot.exe holds the exe lock (kill before relinking);
+  instant-GPU flip completion advances the engine's frame loop.
+
+Ownership lifetime fix: release an op after the native thread observes it
+settled; retain the claim on worker timeout while it may still be in flight.
+Phase-crossing lastDriven is now per-thread. G12-302 used the rebuilt
+binary and changed-asset logging. It exposed premature release at the reset
+sentinel. Regression now verifies sentinel is neither settled nor pump-ready.
+G12-302 init stage11 row 0 had byte+1=3 and pointer set/count 5; row 1
+remained ff/null, consistent with known per-type behavior. No failure
+attribution follows from this observation.
+
+## Blockers + open questions
+
+No external blocker. #10's OUTPUT CONTENT is open (zero-input
+NaN/-0.0, G12-140/142); #14/#22 remain `kUnknown`: #14's captured PS
+translates only with synthetic scalar binding `{12 -> 2}` (its runtime
+mapping and input page `17e9b00` availability are unproven), #22 needs
+packed-half edges. The atlas rejects format 12/7 tile14; keep detiling
+blocked until producer pixels exist. G12-180 supplies a guarded HDR
+route for the atlas, but live execution is unverified. Scalar-block
+rotation and #13 real descriptor bindings remain open.
+
+G12-310 watchdog thread dumps heavily interleave. Optional
+FL_DIAG_NO_THREAD_DUMPS suppresses repeated parked all-thread dumps
+for a future run. Source only; not compiled into G12-310.
+
+G12-310 follow-up: after the first movie/audio abort, the object later
+recovered to state1 with handle2. load_menu_catalog.log fh11 pread 683@0 and callback delivered/returned
+were observed. No explicit byte result or menu/rootfactory/graphinit hits.
+Last splash3/sub5, request state5 err0x80820012. No visible menu.
+
+G12-310 catalog: guest /app0/art/cache/load_menu_catalog.log is genuine
+game data. Extracted base and update files both contain 683-byte structured
+catalogs with world_title, world_seaport, snow_run and .sprig.xpp strings.
+Mounted layer unknown; no visible menu.
+
+G12-310: two video wakes advanced 0/8 -> 1/9. Request reached state4
+then audio-ready -1 and abort/state5. No copy wake. Catalog read 683 bytes.
+G12-311 tests video wake every 10 eligible iterations vs 100, audio-clear
+probe and FL_DIAG_NO_THREAD_DUMPS. Causal fix unproven.
+
+G12-311 live: after request state5 cancellation, many /in_archive/*.wem
+files opened/read (fh33-43); audio active2 -> 6. Audio-step saw state1,
+handle0, then -1. No s-audioclear match, graph/rootfactory/menu hits or
+nonblack output. Video wakes 18, copy wakes 0. Cause unproven.
+
+File I/O concurrency: eight-thread shared-FH distinct-offset pread
+regression failed before locking and passed after mutex protection of
+the FH table and seek/read/restore. Clang CTest 5/5. G12-311 live uses
+the old binary; game causation remains unproven.
+
+FIOS open-success diagnostic now maps handle to guest path in source.
+G12-312 predates this logging; behavior and title-read effect unverified.
+
+FUN_0030cf50 advances the clock through FUN_0014bd60(&DAT_00f297a0)
+and resets/drains the copy queue through FUN_0049c1c0. Investigate
+where the game loop stopped during the iteration.
+
+G12-312 logged 29k GUARD-TUPLE and 23k sync-trace, last tick14.
+G12-313 caps guard messages at 32 and cond-wait/woke/broadcast at 80,
+and removes redundant per-tick fflush. No single stuck write proven.
+
+G12-313 early: ticks 7 -> 273 -> 679, work we0 0x568d0f -> 0x5e8d0f.
+Clock f297d4 advanced 4800 -> 5376 across 5s; f297a4 stayed 384.
+common_sound opened fh7. Improvement over G12-312 freeze; no controlled
+repeated A/B causality or menu confirmed.
+
+G12-313 later: ring advanced to 329/337 then 359/367 versus G12-312
+1/9. Splash approaches EOF. Catalog fh10, init_sound fh12 and
+common_sound fh13 opened; fh13 read 1 MiB chunks through offset
+56,996,012. World_title and menu remain unconfirmed.
+
+Renderer now serializes the single job slot across callers and sets
+completion after GPU work. Blocked memcmp replaces bytewise zero scan,
+with boundary/unaligned test. Game impact unproven.
+
+G12-313 guest returns 0x218036/0x216384. FUN_0021a220 dereferences
+selected work list entry without presence. Concurrent mutation or no
+eligible entry are hypotheses.
+
+FL_G12_ATLAS_ROUTE enables input/output censuses at draws 1/64/512/2048;
+first-only otherwise. fl_host/fl_tests build and CTest 5/5 pass.
+
+## Log storage
+
+G12-299, 303, 307 and 308 logs are preserved in adjacent .log.gz files;
+original .log files contain short notices. Six older logs use transparent
+NTFS compression at their original paths. Disk reached 0 free bytes;
+approximately 900 MB was freed.
+
+## Next actions (ordered)
+
+1. INVESTIGATION 13: inspect G12-311 audio-clear and video wake evidence;
+   identify why the watched voice handle drops.
+   trace why G12-308 audio state becomes -1 and
+   correlate with video cancellation. s-abort on the same request
+   immediately followed false readiness #10, strongly supporting the
+   FUN_002fde50 cancellation path. Object later became state1/active2.
+   Origin of state -1 remains unknown.
+   s-bankload is a historical label for FUN_0042cfd0, which processes
+   transforms/matrices and skeleton-like records. Sound-bank classification
+   is unproven. Audio output imports resolve to fallback; no matching trap invocation
+   observed. This is a lead only.
+   MOVIE-STEP guard was not exercised. Reconstructed scene_probe may omit
+   unobserved preexisting uncommitted edits. Establish graph state with
+   identity-filtered evidence. Verify queue fix when exercised.
+2. The rsrc1 pin vs #11: #11's live rsrc1 gives a 20-VGPR pin; the
+   first pin run that routes #11 decides (translate=0 names the PS
+   rsrc1 law wrong).
+3. SOUND #11 loop lowering: bounded unroll (2-4 iterations, real
+   breaks) to replace the body-once peel's zero output.
+4. #14 scalar binding {12->2}; the #12 HDR route's supervised live
+   run (retain format 12/7 tile14 fail-closed checks).
+
+## Retrieval map (read PROGRESS.md selectively)
+
+- Current arc: PROGRESS.md "Recent Log" (2026-12-14 entry) + the
+  G12-153 ledger row (the bug harvest and the verification set).
+- The park arc (closed): grep "G12-152" (the decode chain + the fix);
+  "INVESTIGATION 12" (the pre-G12-152 evidence, now closed).
+- The chain-video arc: grep "CHAIN VIDEO LIVE" (d24c702/532e08e); the
+  G7-54 arc: grep "G7-54" (bcd08c5/26525be/3eafcc8); the movie
+  pipeline arc: grep "G4 DONE" (session 36).
+- Frame-rate baseline: PROGRESS.md "Next Actions" -> the G5-P6 rows.
+- Architectural decisions: docs/decisions.md (ADR-019 instant-GPU
+  fences, ADR-023 canary child, ADR-024/025 kernel-boundary laws).
+- Raw evidence logs: logs/g12_presentgate_run1.log, g12_thdump_run1.log,
+  park_short1/2, ghidra_g126/g127.log (the state-8 decode).
+- Tier-2 playbook: `project-skills/smart-debugging/SKILL.md` (table + ledger).
+
+### G12-314 final and G12-315 census run
+
+FACT / RUN: G12-314 intentionally stopped after >600s. Title read fully;
+no menu/graph marker or crash. Same WEM opened ~85 times at t480-596;
+nine other WEMs repeated across G12-313/G12-314. Each had successful
+reads. No leak or loop cause proven.
+
+G12-315 live (PID 25736) with FL_G12_ATLAS_ROUTE=1 for later menu
+input/output censuses. Rebuilt flboot includes changes; CTest 5/5 passes.
+Menu outcome unverified.
+
+### G12-315 first actual #11 input census
+
+FACT / RUN: Draw1 guest entry 16,711,680 bytes and guest history
+1,310,720 bytes zero. Scalar 50/60/70 nonzero counts were 56/240,
+21/176 and 49/96. No host-cache selection log: entry/history guest-backed
+in the successful draw. Separate prior HDR host target cls4 was
+NaN-like 7fff/8000, outside the guest history census. Menu output zero;
+world_title fh32 opened. Later censuses pending. Peel causation unproven.
+
+### G12-315 final and G12-316 census expansion
+
+FACT / RUN: G12-315 full title fh32 payload read. Only draw1 censuses;
+12 #11 pipeline builds through t504, no draw64. WEM opens continued.
+No confirmed menu/graph or crash. Intentionally stopped at ~600s.
+
+DIAGNOSTIC / TEST: Source now enables census at 4 and 16 alongside
+1/64/512/2048. Build and CTest 5/5 pass. G12-316 PID 21724 live with
+trace only. No Computer Use.
+
+### FIOS sound correlation tracing
+
+FACT / RUN: G12-314 repeated callback/user across multiple WEMs. Replay
+versus retry remains unproven.
+
+DIAGNOSTIC / TEST: Source-only FIOS open-success logs fh/path/op/
+callback/user; callback return logs op/status. Optional
+FL_DIAG_FIOS_OP_TRACE close logs fh/op. CTest 5/5 passes. G12-316
+executable predates these changes.
+
+### G12-316 draw4 census
+
+FACT / RUN: Guest entry/history zero. Scalar nonzero counts 53/21/49
+at draws 1/4, hashes changed. cls5 hash 602b8ac4fedc6383, cls4 hash
+a4d49ec0d94b7103 head 7fff 7fff 7fff 8000, cls6 zero hash
+2c03499f85ccdb83, same as draw1. world_title fh93 opened near t232.
+Draw16 pending. No visible menu or proven shader cause.
+
+### G12-316 draw16 census
+
+FACT / RUN: After full title fh93 payload, guest entry/history spans
+remain zero. cls5/4/6 bit-identical to draws1/4: cls5 602b8ac4fedc6383,
+cls4 a4d49ec0d94b7103, cls6 2c03499f85ccdb83 (zero). Scalar nonzero
+counts 54/240, 21/176, 49/96. No crash or graph/root marker.
+Next trace input writers; shader cause unproven.
+
+### G12-316 #12 point-sampler route correction
+
+FACT / RUN: #12 HDR atlas reads host target 17eaf00 and writes history
+187ec00 with sampler words 892/fff000/05000000/0. Existing route
+accepted 05500000 only and skipped this variant.
+
+FIX / TEST: Added route for 05000000 with actual Vulkan nearest sampler,
+retaining linear variant. Regression and CTest 5/5 pass. Running
+G12-316 predates fix. Other route conditions and live execution remain
+unverified.
+
+### G12-316 final and G12-317 live validation
+
+FACT / RUN: G12-316 intentionally stopped after draw16 and full title
+read. #12 raw cb info 0x40f30 format 12/7; source 17eaf00 and target
+187ec00 distinct. Raw descriptor swizzle/type/mips unobserved, so
+sampler may not be the only guard.
+
+G12-317 PID 13100 running rebuilt #12 point-sampler route fix with
+FL_G12_ATLAS_ROUTE and FL_DIAG_FIOS_OP_TRACE. Live routing, execution
+and history reuse remain to be validated.
+
+### G12-317 live #12 routing and history reuse
+
+FACT / RUN: At t136 #12 route=7 and cls7 readback succeeded at page
+187ec00 draws1/4, all zero hash 2c03499f85ccdb83. Next #11 input=1
+used valid host target 187ec00 for history reuse. #11 outputs remain
+zero at draws1/4; guest entry zero. Guest history census no longer
+represents bound host history. No crash. Title exists, opening pending.
+Live routing validated; visible menu unconfirmed.
+
+### #13 descriptor diagnostic
+
+DIAGNOSTIC / TEST: Source-only FL_G12_ATLAS_ROUTE records real user-data
+16 words, target format/page and readable s12 table 16 words at draws
+1/4/16. Intended to route real #13 descriptors without fabricated
+bindings. fl_host/fl_tests build and CTest 5/5 pass. G12-317 predates
+this diagnostic.
+
+### G12-317 final and G12-318 descriptor run
+
+FACT / RUN: G12-317 intentionally stopped. Title fh79 fully read and
+closed op857 status0. #12 point route7 and history reuse succeeded
+through draw16; #11 remained zero through draw16. WEM trace had 205
+opens across 10 paths, cb212ea0 with distinct per-path user pointers.
+Many closes returned status0. No evidence of simple same-object retry;
+recurrence reason unproven.
+
+G12-318 PID 620 running rebuilt bounded real #13 descriptor/table capture.
+
+### G12-318 #13 descriptor capture and kHdrCombine
+
+FACT / RUN: #13 ud0 HDR 17ec30000, table0 HDR 17eaf0000, both
+480x270 pitch512 fmt12/7 type9 tile14 swizzle [6,5,4,7]. s8 scalar
+buffer stride16 records6 = 96 bytes. s12 points to a 64-byte table.
+
+FIX / TEST: Source kHdrCombine routes the exact validated shape, binds
+the first/second valid host targets and scalar data to bindings 0,6,3,8,
+handles swizzles/layout barriers and excludes HDR output from flip. Captured
+route regression, fl_host/fl_tests build and CTest 5/5 pass. G12-318
+predates change. Live GPU execution unverified.
+
+### G12-319 live #13 validation
+
+G12-318 intentionally stopped after descriptor capture. G12-319 PID
+18496 running rebuilt #13 route and descriptor capture. Build and
+CTest 5/5 pass. Actual GPU execution awaits verification.
+
+### Source-only #14 kHdrFilter
+
+FACT / DATA: Captured image 17e9b00 -> target 17eaf00, 480x270 fmt12/7,
+point sampler 892/fff000/05000000/0, s12 scalar V# 96 bytes.
+
+FIX / TEST: kHdrFilter validates descriptor/sampler/buffer, binds sampled
+host target, nearest Vulkan sampler and scalar, excludes HDR output
+from flip. Captured-data regression, fl_host/fl_tests and CTest 5/5 pass.
+G12-319 predates #14; #13 and #14 GPU execution remain unverified.
+
+### G12-319 live #13 GPU readback
+
+FACT / RUN: #13 cls9 executed and read back target 17e9b00 at 480x270.
+Draw1: 27/518400 nonzero 16-bit values, hash fad02f779f3ac7e7.
+Draw4: 27/518400, hash 9139dddc716ad8e7. No fatal/device loss observed.
+Useful RGB remains unconfirmed. #12 history still reused. #14 source
+is ready and tested; next run will verify GPU execution.
+
+### G12-319 final and G12-320 live #14 validation
+
+FACT / RUN: G12-319 verified #13 cls9 execution and readback of
+27/518400 nonzero halfwords at draws 1/4. The sparse output has not
+produced useful pixels yet. G12-319 was stopped to test #14.
+
+G12-320 PID 27288 launched with #14 route enabled and the same real
+inputs. No live #14 result yet. Next inspect #14 readback and menu
+censuses before drawing conclusions about useful output.
+
+### Source-only GPU target packet capture
+
+DIAGNOSTIC: FL_DIAG_GPU_TARGET in FrameExecutor bounds logging of
+DMA/COPY/WRITE/DISPATCH packets with candidate raw 64-bit or 256-byte
+page values within 17a1f0000..17b1f0000, plus eight dispatch samples.
+Inspection is read-only and does not execute packets. Coverage is limited
+to graphics FrameExecutor packets. Compute queues and transfers starting
+before the range are missed. Candidates may be false positives.
+G12-320 predates this capture. Tests passed 5/5 before the final small
+candidate-scan adjustment. Recheck is pending.
+
+TEST: Final candidate-scan adjustment rebuilt successfully. CTest 5/5
+passed after the adjustment. Live capture remains unverified.
+
+### G12-320 live #13/#14 readbacks
+
+FACT / RUN: PID 27288 continues. Title fh35 fully read and closed op785.
+#13 cls9 draw1 target 17e9b00: nonzero16 402108/518400, hash
+4e94c37d72279738, head 0000 7bff 8000 7bff.
+#14 cls10 draw1 target 17eaf00: nonzero16 517700/518400, hash
+374f8f8847425471, head 752a 7622 f1ac 7900. #14 cls10 draw4
+target 17e9b00: nonzero16 518400/518400, hash 516d22588a33b13e.
+No fatal/device loss so far. Nonzero halfwords include alpha and NaNs;
+displayed RGB and useful content remain unconfirmed.
+
+### G12-320 color interpretation and source-only counts
+
+FACT / RUN: Sampled cls9 and cls10 first RGBA values decode as finite
+but extreme. Nonzero16 is not proof of useful color. Last logged gate0
+flips before cls10 were opaque black. No post-cls10 flip verdict yet.
+
+DIAGNOSTIC / TEST: Next build adds finite-RGB/NaN counts for cls9/10.
+CTest 5/5 passed. G12-320 predates these counts.
+
+### G12-320 final and next-run display diagnostics
+
+FACT / RUN: #13/#14 live execution succeeded, title complete, no errors
+observed. G12-320 intentionally stopped for the new run. Last display
+logs precede #14, so no post-#14 display verdict is available.
+
+DIAGNOSTIC / TEST: Source-only [g12-display] logs up to eight frames
+that executed #14, including lastTarget and nonblack or no-readback/failure.
+The next build includes cls9/10 finite RGB/NaN counts and
+FL_DIAG_GPU_TARGET candidate packet capture. fl_host/fl_tests and CTest
+5/5 passed. G12-320 predates these diagnostics.
+
+### G12-321 live diagnostics
+
+RUN: PID 9340 live with #14 routes, post-filter display, finite-RGB and
+candidate packet diagnostics active. Results pending.
+
+### G12-321 live display and packet evidence
+
+FACT / RUN: PID 9340 alive. Two [gpu-target] DISPATCH_DIRECT packets
+had candidates=0, dimensions 120x68x1 and 15x15x1. Bounded capture
+does not trace compute destinations.
+cls9 17ec300 -> 17e9b00: finite RGB components 18, NaN 0,
+nonzero16 27/518400. cls10 17e9b00 -> 17eaf00: finite RGB 114,
+NaN 0, nonzero16 171/518400.
+[g12-display] after #14 passes=8 last=ecd600 nonblack=0 first=ff000000.
+Actual selected final target was black in this sampled frame. No visible
+menu. Further producer and final-target tracing remains open.
+
+### G12-321 final and display-path tracing
+
+FACT / RUN: Later cls9 sample had 219170 finite-nonzero RGB components
+and 1154 NaN components across 129600 pixels, versus earlier 18/0.
+Three sampled post-#14 display reads remained nonblack=0. No visible
+menu proven. G12-321 intentionally stopped for rerun.
+
+DIAGNOSTIC / TEST: Source-only next run adds bounded [g12-display-path]
+successful per-frame class/source/target/program logging and exact
+17a1f00 target draw capture. fl_host/fl_tests and CTest 5/5 passed.
+
+### G12-322 live rendered-path capture
+
+RUN: PID 26968 live. Binary includes actual rendered-path and exact
+target draw capture. Results pending.
+
+### G12-322 display-path trace limitation
+
+FACT / RUN: Running [g12-display-path] omits successful atlas scratch
+entries, leaving all-zero holes. These are not real cls0 passes.
+
+DIAGNOSTIC / TEST: Source-only correction records atlas source and
+scratch target. CTest 5/5 passed. Current binary predates correction.
+
+### G12-322 sampled executed frame path
+
+FACT / RUN: Eight populated real records:
+cls5 eb2000 -> 184b100; cls4 184b100 -> 17ec300;
+cls6 17a1f00 -> 17eaf00; cls7 17eaf00 -> 187ec00;
+cls9 17ec300 -> 17e9b00; cls10 17e9b00 -> 17eaf00;
+cls10 17eaf00 -> 17e9b00; cls3 ebd700 -> ec5680.
+
+Sampled final frame black. No executed link from #14 outputs to final
+source ebd700 in this frame. Initial trace may omit atlas scratch entries;
+the eight listed records are populated. Investigation of ebd700 writers
+continues.
+
+### G12-322 final and targeted draw capture
+
+FACT / RUN: Five sampled post-#14 paths all showed the same seven HDR
+passes then composite PS16da92000 ebd700 -> ec5680/ecd600. Final
+nonblack counts were all zero. Later #13 had 218616 finite-nonzero RGB
+components and 1209 NaN. Real PS16da9f100 black fill writes ebd700.
+Other count4/prim6 draws also target ebd700; their PS is unknown in G12-322.
+G12-322 will stop for relaunch.
+
+DIAGNOSTIC / TEST: Source-only gpu-target-draw captures the first 32
+draws per target page 17a1f00, ebd700 and 17c9d00 with PS, VS,
+sampled input and extents. CTest 5/5 passed. Live validation awaits relaunch.
+
+### G12-323 live targeted draw capture
+
+RUN: PID 2504 live with targeted PS identities for ebd700 and other
+target pages. Results pending. G12-322 stopped for relaunch.
+
+### G12-323 initial fill and sampling enhancement
+
+FACT / RUN: Target draw trace initially logs the ebd700 fill shader.
+
+DIAGNOSTIC / TEST: Source-only targeted draw logging retains first 32
+draws per page, first occurrence of up to 64 distinct PS per page, and
+powers of two through 65536. This avoids exhaustion before title.
+fl_host/fl_tests and CTest 5/5 passed. G12-323 predates enhancement.
+
+### G12-323 stopped and G12-324 live
+
+FACT / RUN: G12-323 stopped at t~72. It spent 13/32 targeted ebd700
+logs on splash fill PS16da9f100 and video-present PS16da94400.
+G12-324 PID 32732 now runs improved shader-identity sampling.
+CTest 5/5 passed. Results pending.
+
+### G12-324 fullscreen triangle skipped
+
+FACT / RUN: ebd700 n240 PS16da98f00 VS16da9e300 input17d9c00
+immediately before g5-exec #42, count3 prim4 blend0, 1920x1080 target
+CB8828. Both existing kAtlas and kAtlasHdr executor gates require
+count4/prim6. This fullscreen triangle is skipped irrespective of texture
+route. Full T# and sampler were unrecorded, so exact format is unknown.
+
+DIAGNOSTIC / TEST: Source-only gpu-target-draw now includes count/prim/
+blend and psud0..11. Tests 5/5 passed. G12-324 predates enhancement.
+Next run captures descriptors before implementing a faithful route.
+
+### G12-325 live descriptor capture
+
+RUN: G12-324 intentionally stopped after identifying the skipped
+fullscreen triangle. G12-325 PID 4328 live with full 12-word T#,
+sampler and topology capture for the display-source target.
+Descriptor pending.
+
+### G12-325 crash and G12-326 live diagnostics
+
+FACT / RUN: G12-325 crashed 0xc0000005 at guest 392bc0, stage 11,
+workload a82c80d0. Node+d8 and bound+e0 null. Main tid2452.
+Old host ADVANCE adjacent in log, no thread proof. llvm-objdump confirms
+fault instruction. Ghidra reports FLPort locked; multiple MCP processes
+identified, exact lock owner unknown. None stopped.
+
+DIAGNOSTIC / TEST: Source adds work-table tid/bound/node and actual
+ADVANCE-CALL tid/source. flboot/fl_tests built, CTest 5/5 passed.
+G12-326 PID 35976 live for descriptor and crash evidence.
+
+### G12-326 thread correlation and G12-327 probes
+
+FACT / RUN: Same 0xc0000005 guest 392bc0 write80. Crash tid36548,
+main tid1932. Final host ADVANCE-CALL tid36548 on workload a82c7090
+started fsm9 bound item a83582b0. Stage11 probes on same tid saw bound
+valid twice then null twice before fault. Exact clearing actor/cause unknown.
+
+DIAGNOSTIC / TEST: Added guest 386f2c/386f81 bound-clearing instruction
+probes logging tid/workload/item. flboot/fl_tests rebuilt and CTest 5/5
+passed. G12-327 PID 20344 live with probes and full display-target
+descriptor capture. No Ghidra processes stopped.
+
+### G12-327 fullscreen descriptor and upstream target
+
+FACT / RUN: #42 ebd700 PS16da98f00 VS16da9e300 count3 prim4 blend0.
+psud 017d9c00 00a00000 710dc77f 94e00f2e 00efe000 0 0 0;
+sampler 892 fff000 05000000 0. fmt10/0 1920x1080 pitch1920 tile14
+swizzle [6,5,4,7]. Live RPM input 17d9c0000 read 8,294,400 bytes all
+zero. Full tiled layout unverified. No visible menu.
+Historical title plan maps target 17d9c00 writer PS16da91000
+VS16da9b000 vertices3; input not captured.
+
+DIAGNOSTIC: Source-only target logging includes page 17d9c00.
+Unbuilt; G12-327 predates it.
+
+### G12-327 stopped and G12-328 live
+
+RUN: G12-327 intentionally stopped after successful real #42 descriptor
+capture and zero raw source sample. No crash in the latest run.
+G12-328 PID 36716 live with expanded target 17d9c00 shader/resource
+capture. fl_host/fl_tests and CTest 5/5 passed before relink.
+
+### Session stop and publication
+
+G12-328 PID 36716 is no longer running; the exit cause is not established.
+The captured upstream PS16da91000 currently fails translation at VOP1
+opcode 51 (sqrt); shader windows were captured under the user temp directory.
+Actual runtime bindings and visible menu remain unverified. CTest on the
+existing clang build passed 5/5 at session close. The user requested that
+all remaining working-tree changes be committed and pushed, then work stop.
+The earlier scene_probe.cpp reconstruction after disk exhaustion may omit
+pre-existing edits; logs/g12_283_async_mountsize.log was partially truncated.

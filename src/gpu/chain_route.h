@@ -24,6 +24,8 @@ enum class ChainPassClass {
     kMenuProducer,  // #11: branching HDR atlas producer
     kAtlasHdr,      // atlas sampling a previously rendered HDR target
     kAtlas,         // the UI-atlas quad (samples a BC1/BC3 texture)
+    kHdrCombine,    // #13: two HDR targets and two scalar sources
+    kHdrFilter,     // #14: point-sampled HDR target and scalar buffer
 };
 
 struct ChainRoute {
@@ -46,6 +48,7 @@ struct ChainRoute {
     uint32_t texNumberFormat = 0;
     uint32_t texTileMode = 0;
     bool texSwapRedBlue = false;
+    bool texPointSampler = false;
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);

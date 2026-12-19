@@ -26,6 +26,8 @@ Fios2Op Fios2SubmitClose(const void* attr, Fios2Fh fh);
 Fios2Op Fios2SubmitStat(const void* attr, const char* path, Fios2Stat* output);
 Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
                          int32_t size, int64_t offset);
+// Registers a completed asynchronous operation and defers its callback.
+Fios2Op Fios2SubmitCompleted(const void* attr, int32_t status, int64_t actualCount);
 
 // FH-first, ATTR-LESS family (call-site pinned).
 int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence);

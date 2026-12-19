@@ -15,6 +15,7 @@
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
 #include "gpu/gnm_image_descriptor.h"
+#include "gpu/nonzero_scan.h"
 
 namespace fl::gpu {
 namespace {
@@ -49,16 +50,6 @@ size_t RowBytes(uint32_t pitch, VkFormat format) {
     return static_cast<size_t>(pitch) * bpp;
 }
 
-bool FirstNonZero(const void* bytes, size_t count, size_t* outOffset) {
-    const uint8_t* p = static_cast<const uint8_t*>(bytes);
-    for (size_t i = 0; i < count; ++i) {
-        if (p[i] != 0) {
-            *outOffset = i;
-            return true;
-        }
-    }
-    return false;
-}
 }  // namespace
 
 // Ensures the three producer input images (recreated when a decoded

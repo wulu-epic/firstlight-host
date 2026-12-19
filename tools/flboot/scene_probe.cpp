@@ -42,9 +42,10 @@ struct ProbeSite {
     bool logOnChange = false;
     uint64_t lastRdi = 0, lastRdx = 0;
 };
-ProbeSite g_probes[48];
+ProbeSite g_probes[56];
 uint64_t g_probeBias = 0x10000;
-bool g_stepPending = false;        // G13: a TF single-step is in flight
+uint64_t g_audioReadyObject = 0;
+thread_local bool g_stepPending = false;  // TF single-step belongs to the faulting thread
 int g_tickHits = 0;                // G13: tick-probe hit count (log-on-change)
 uint64_t g_lastLoader = ~0ull, g_lastSplash = ~0ull, g_lastSub = ~0ull, g_lastItem74 = ~0ull;
 uint64_t g_lastFeNameId = ~0ull;
@@ -123,16 +124,105 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         if (isSample) {
             ++p.sampleHits;
-            if (std::strncmp(p.name, "s-work", 6) == 0 && p.sampleHits <= 24) {
-                uint64_t asset = 0, table = 0, op = 0;
+            if (std::strncmp(p.name, "s-clear", 7) == 0 && p.sampleHits <= 256) {
+                const uint64_t workload = p.name[7] == 'A' ? c->R14 : c->Rax;
+                uint64_t bound = 0;
+                if (workload > 0x10000ull) ReadU64(workload + 0xe0, &bound);
+                std::fprintf(stderr, "fl: [work-clear] site=%s tid=%lu workload=0x%llx bound=0x%llx item=0x%llx\n",
+                             p.name, static_cast<unsigned long>(GetCurrentThreadId()),
+                             static_cast<unsigned long long>(workload), static_cast<unsigned long long>(bound),
+                             static_cast<unsigned long long>(c->Rbx));
+            }
+            const bool work11 = std::strncmp(p.name, "s-work11", 8) == 0;
+            static uint64_t lastWork11Asset = 0;
+            uint64_t work11Asset = 0;
+            if (work11) ReadU64(c->Rdi + 0x80, &work11Asset);
+            const bool newWork11Asset = work11 && work11Asset != lastWork11Asset;
+            if (newWork11Asset) lastWork11Asset = work11Asset;
+            if (std::strncmp(p.name, "s-work", 6) == 0 &&
+                (p.sampleHits <= 24 || newWork11Asset)) {
+                uint64_t asset = 0, table = 0, op = 0, bound = 0, node = 0;
                 uint32_t count = 0;
                 ReadU64(c->Rdi + 0x80, &asset);
                 if (asset > 0x10000ull) ReadU64(asset + 0xb8, &table);
                 if (table > 0x10000ull) ReadU32(table + 0x38, &count);
                 ReadU64(c->Rdi + 0xe8, &op);
-                std::fprintf(stderr, "fl: [work-table %s] workload=0x%llx op=0x%llx asset=0x%llx table=0x%llx entries=%u\n",
-                             p.name, (unsigned long long)c->Rdi, (unsigned long long)op,
+                ReadU64(c->Rdi + 0xe0, &bound);
+                ReadU64(c->Rdi + 0xd8, &node);
+                std::fprintf(stderr, "fl: [work-table %s] tid=%lu workload=0x%llx bound=0x%llx node=0x%llx op=0x%llx asset=0x%llx table=0x%llx entries=%u\n",
+                             p.name, static_cast<unsigned long>(GetCurrentThreadId()),
+                             (unsigned long long)c->Rdi, (unsigned long long)bound,
+                             (unsigned long long)node, (unsigned long long)op,
                              (unsigned long long)asset, (unsigned long long)table, count);
+                if ((std::strncmp(p.name, "s-work9", 7) == 0 || std::strncmp(p.name, "s-work11", 8) == 0) && count <= 16) {
+                    uint64_t entries = 0;
+                    ReadU64(table + 0x30, &entries);
+                    for (uint32_t i = 0; entries > 0x10000ull && i < count; ++i) {
+                        uint64_t words[5]{};
+                        for (int j = 0; j < 5; ++j) ReadU64(entries + i * 0x28 + j * 8, &words[j]);
+                        std::fprintf(stderr, "fl: [work-entry] index=%u addr=0x%llx words=%016llx %016llx %016llx %016llx %016llx\n",
+                                     i, (unsigned long long)(entries + i * 0x28),
+                                     (unsigned long long)words[0], (unsigned long long)words[1],
+                                     (unsigned long long)words[2], (unsigned long long)words[3],
+                                     (unsigned long long)words[4]);
+                    }
+                }
+            }
+            if (std::strncmp(p.name, "s-workitem", 10) == 0 && p.sampleHits <= 256) {
+                uint64_t words[5]{};
+                for (int j = 0; j < 5; ++j) ReadU64(c->Rsi + j * 8, &words[j]);
+                std::fprintf(stderr, "fl: [work-item] hit=%d workload=0x%llx entry=0x%llx descriptor=0x%llx words=%016llx %016llx %016llx %016llx %016llx\n",
+                             p.sampleHits, (unsigned long long)c->Rdi, (unsigned long long)c->Rsi,
+                             (unsigned long long)c->Rdx, (unsigned long long)words[0],
+                             (unsigned long long)words[1], (unsigned long long)words[2],
+                             (unsigned long long)words[3], (unsigned long long)words[4]);
+            }
+            if (std::strncmp(p.name, "s-audioready", 12) == 0 && p.sampleHits <= 80) {
+                uint32_t state = 0;
+                uint64_t active = 0;
+                uint64_t returnPc = 0;
+                ReadU64(c->Rsp, &returnPc);
+                if (returnPc == 0x2fdfdfull + g_probeBias)
+                    g_audioReadyObject = c->Rdi;
+                ReadU32(c->Rdi + 0x70, &state);
+                ReadU64(c->Rdi + 0x50, &active);
+                std::fprintf(stderr, "fl: [audio-ready] hit=%d object=0x%llx state=%u active=0x%llx\n",
+                             p.sampleHits, (unsigned long long)c->Rdi, state,
+                             (unsigned long long)active);
+            }
+            if (std::strncmp(p.name, "s-audiostep", 11) == 0 &&
+                c->Rdi == g_audioReadyObject && c->Rdi > 0x10000ull) {
+                uint32_t state = 0, start = 0, tick = 0, duration = 0, flags = 0;
+                uint64_t handles = 0;
+                ReadU32(c->Rdi + 0x70, &state);
+                ReadU32(c->Rdi + 0x14, &start);
+                ReadU32(c->Rdi + 0x28, &tick);
+                ReadU32(c->Rdi + 0x38, &duration);
+                ReadU32(c->Rdi + 0x74, &flags);
+                ReadU64(c->Rdi + 0x50, &handles);
+                static uint64_t lastHandles = ~0ull;
+                static uint32_t lastState = ~0u;
+                if (state != lastState || handles != lastHandles) {
+                    lastState = state;
+                    lastHandles = handles;
+                    std::fprintf(stderr,
+                                 "fl: [audio-step] hit=%d object=0x%llx state=%u handles=0x%llx start=%u tick=%u duration=0x%x flags=0x%x\n",
+                                 p.sampleHits, (unsigned long long)c->Rdi, state,
+                                 (unsigned long long)handles, start, tick, duration, flags);
+                }
+            }
+            if (std::strncmp(p.name, "s-audioclear", 12) == 0 &&
+                c->Rdi == g_audioReadyObject && c->Rdi > 0x10000ull) {
+                uint64_t handles = 0, returnPc = 0;
+                uint32_t state = 0;
+                ReadU64(c->Rdi + 0x50, &handles);
+                ReadU32(c->Rdi + 0x70, &state);
+                ReadU64(c->Rsp, &returnPc);
+                std::fprintf(stderr,
+                             "fl: [audio-clear] object=0x%llx handle=%u handles=0x%llx state=%u return=0x%llx\n",
+                             (unsigned long long)c->Rdi, (unsigned)c->Rsi,
+                             (unsigned long long)handles, state,
+                             (unsigned long long)returnPc);
             }
             // G12-227: identify transitions and kind-5 dispatch for this
             // specific stream op without flooding on unrelated I/O.
@@ -742,7 +832,8 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                             ReadU64(guardHost, &g0);
                             ReadU32(guardHost + 0x8, &gref);
                             ReadU32(guardHost + 0xc, &gflag);
-                            std::fprintf(stderr,
+                            static unsigned guardTupleLines = 0;
+                            if (guardTupleLines++ < 32) std::fprintf(stderr,
                                          "fl: [archive-ops] GUARD-TUPLE "
                                          "host=0x%llx g0=0x%llx gref=0x%x "
                                          "gflag=0x%x\n",
@@ -1033,7 +1124,6 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)qNodeRef,
                              gateD8, gateA8);
             }
-            std::fflush(stderr);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         g_lastLoader = loaderState; g_lastSplash = splashState;
@@ -1149,6 +1239,62 @@ void PlantSceneProbes(uint64_t loadBias) {
         reinterpret_cast<LockFn>(0xa690a0ull + s_bias)(registryHost + 0x70);
         reinterpret_cast<WakeFn>(0xa69050ull + s_bias)(registryHost + 0x78);
         reinterpret_cast<LockFn>(0xa690b0ull + s_bias)(registryHost + 0x70);
+        if (GetEnvironmentVariableA("FL_DIAG_WAKE_VIDEO", nullptr, 0)) {
+            static unsigned videoWakeTicks = 0;
+            uint64_t items = 0, req = 0;
+            uint32_t capacity = 0, consumed = 0, produced = 0, initialized = 0;
+            ReadU64(registryHost + 0x90, &items);
+            if (items > 0x10000ull) ReadU64(items, &req);
+            if (req > 0x10000ull) {
+                ReadU32(req + 0x27e8, &capacity);
+                ReadU32(req + 0x27f0, &consumed);
+                ReadU32(req + 0x27f4, &produced);
+                ReadU32(registryHost + 0x50, &initialized);
+                if ((initialized & 0xff) && capacity > 2 && produced >= consumed &&
+                    produced - consumed >= capacity - 2 && ++videoWakeTicks % 10 == 1) {
+                    std::fprintf(stderr, "fl: [video-wake] req=0x%llx consumed=%u produced=%u capacity=%u\n",
+                                 static_cast<unsigned long long>(req), consumed, produced, capacity);
+                    reinterpret_cast<LockFn>(0xa690a0ull + s_bias)(registryHost + 0x40);
+                    reinterpret_cast<WakeFn>(0xa69050ull + s_bias)(registryHost + 0x48);
+                    reinterpret_cast<LockFn>(0xa690b0ull + s_bias)(registryHost + 0x40);
+                }
+            }
+        }
+        // Diagnostic: the in-memory file-copy scheduler normally runs once
+        // per game frame. When the frame loop is parked, let the game's own
+        // budget-reset/drain entry run for queued real copy jobs.
+        if (GetEnvironmentVariableA("FL_DIAG_WAKE_COPY", nullptr, 0)) {
+            static unsigned copyWakeTicks = 0;
+            const uint64_t channel = 0x7f9e270ull + s_bias;
+            uint64_t queued = 0;
+            ReadU64(channel + 8, &queued);
+            if (queued > 0x10000ull && ++copyWakeTicks % 50 == 1) {
+                std::fprintf(stderr, "fl: [copy-wake] channel=0x%llx queued=0x%llx\n",
+                             (unsigned long long)channel, (unsigned long long)queued);
+                using CopyPumpFn = void (FL_SYSV_ABI*)(uint64_t);
+                reinterpret_cast<CopyPumpFn>(0x49c1c0ull + s_bias)(channel);
+                std::fprintf(stderr, "fl: [copy-wake] returned\n");
+            }
+        }
+        // G12-261: drive the loader's three gate requests (loader+0x00/
+        // +0x10/+0x20). The game's own fios2 poll driver (FUN_0009e9a0
+        // with drive=1 -> FUN_0009e6d0 step machine) stopped after 6
+        // early-boot calls and the gate requests are zombies at step 0
+        // (result=0, step<5 = "in progress" forever, the loader's
+        // state-2 exit gate FUN_00533150 never passes). The poll-drive
+        // contract advances each request only as far as its real I/O
+        // carries it - no success forcing.
+        {
+            using PollFn = int (FL_SYSV_ABI*)(uint64_t, uint64_t, int);
+            const uint64_t session = 0xfae158ull + s_bias;
+            auto poll = reinterpret_cast<PollFn>(0x9e9a0ull + s_bias);
+            for (int k = 0; k < 3; ++k) {
+                uint64_t req = 0;
+                std::memcpy(&req, reinterpret_cast<void*>(
+                    0x806db90ull + s_bias + k * 0x10), 8);
+                if (req > 0x10000ull) poll(session, req, 1);
+            }
+        }
         // G12-145: the park verdict probe. Once per park episode (the
         // hook fires every 2ms while parked; reset when frames flow),
         // dump the loader's fios2 JOIN OP (FUN_00532df0 submits it via
@@ -1250,7 +1396,8 @@ void PlantSceneProbes(uint64_t loadBias) {
             // G12-148/151: WHO waits on WHAT at the terminal state.
             // Sampled on the schedule above (0.5s, then every 10s while
             // the present silence lasts), from the worker thread.
-            fl::bootdiag::DumpThreadsNow();
+            if (!GetEnvironmentVariableA("FL_DIAG_NO_THREAD_DUMPS", nullptr, 0))
+                fl::bootdiag::DumpThreadsNow();
             std::fflush(stderr);
         }
     });
@@ -1316,9 +1463,16 @@ void PlantSceneProbes(uint64_t loadBias) {
         // G12-231: observe the asset workload's post-read stages.
         {"s-work8 FUN_003908e0", 0x3908e0ull},
         {"s-work9 FUN_00390ae0", 0x390ae0ull},
+        {"s-work11 FUN_00392b80", 0x392b80ull},
+        {"s-clearA 00386f2c", 0x386f2cull},
+        {"s-clearB 00386f81", 0x386f81ull},
         // G12-234: the stage-9 per-entry work push (entries=2 trace) and
         // the graph-insert ID resolver (H12: insert may run and fail).
         {"s-push FUN_003935a0", 0x3935a0ull},
+        {"s-workitem FUN_00394180", 0x394180ull},
+        {"s-audioready FUN_00530330", 0x530330ull},
+        {"s-audiostep FUN_0052d2b0", 0x52d2b0ull},
+        {"s-audioclear LAB_00530130", 0x530130ull},
         {"s-resolve FUN_005f9ec0", 0x5f9ec0ull},
         // G12-238: WHERE does the init_sound request go? The pump's five
         // kind handlers (kind byte at req+0x4e), the queue manipulator

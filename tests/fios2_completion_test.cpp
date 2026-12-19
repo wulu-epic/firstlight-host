@@ -4,6 +4,8 @@
 #include <array>
 #include <barrier>
 #include <thread>
+#include <atomic>
+#include <chrono>
 
 #include "hle/fios2_completion.h"
 #include "hle/fios2_handles.h"
@@ -28,6 +30,96 @@ int32_t FL_SYSV_ABI RecordCb(void* userPtr, int32_t opHandle, int32_t event,
 }
 
 }  // namespace
+
+TEST(fios2_worker_can_deliver_dependency_while_callback_waits) {
+    struct State { std::atomic<bool> entered{false}, release{false}, second{false}; } state;
+    struct Callbacks {
+        static int32_t FL_SYSV_ABI First(void* raw, int32_t, int32_t, int32_t) {
+            auto* s = static_cast<State*>(raw);
+            s->entered = true;
+            while (!s->release.load()) std::this_thread::yield();
+            return 0;
+        }
+        static int32_t FL_SYSV_ABI Second(void* raw, int32_t, int32_t, int32_t) {
+            static_cast<State*>(raw)->second = true;
+            return 0;
+        }
+    };
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    hle::Fios2CompletionStartWorker();
+    hle::Fios2EnqueueCompletion(&Callbacks::First, &state, 1, 0);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!state.entered.load() && std::chrono::steady_clock::now() < until)
+        std::this_thread::yield();
+    hle::Fios2EnqueueCompletion(&Callbacks::Second, &state, 2, 0);
+    while (!state.second.load() && std::chrono::steady_clock::now() < until)
+        std::this_thread::yield();
+    const bool progressed = state.entered && state.second;
+    state.release = true;
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    CHECK(progressed);
+}
+
+TEST(fios2_workers_share_completions_already_queued_together) {
+    struct State { std::atomic<bool> entered{false}, release{false}, second{false}; } state;
+    struct Callbacks {
+        static int32_t FL_SYSV_ABI First(void* raw, int32_t, int32_t, int32_t) {
+            auto* s = static_cast<State*>(raw);
+            s->entered = true;
+            while (!s->release.load()) std::this_thread::yield();
+            return 0;
+        }
+        static int32_t FL_SYSV_ABI Second(void* raw, int32_t, int32_t, int32_t) {
+            static_cast<State*>(raw)->second = true;
+            return 0;
+        }
+    };
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    hle::Fios2EnqueueCompletion(&Callbacks::First, &state, 1, 0);
+    hle::Fios2EnqueueCompletion(&Callbacks::Second, &state, 2, 0);
+    hle::Fios2CompletionStartWorker();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while ((!state.entered.load() || !state.second.load()) && std::chrono::steady_clock::now() < until)
+        std::this_thread::yield();
+    const bool progressed = state.entered && state.second;
+    state.release = true;
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    CHECK(progressed);
+}
+
+TEST(fios2_workers_service_dependency_when_two_callbacks_wait) {
+    struct State { std::atomic<int> entered{0}; std::atomic<bool> release{false}, dependency{false}; } state;
+    struct Callbacks {
+        static int32_t FL_SYSV_ABI Wait(void* raw, int32_t, int32_t, int32_t) {
+            auto* s = static_cast<State*>(raw);
+            ++s->entered;
+            while (!s->release.load()) std::this_thread::yield();
+            return 0;
+        }
+        static int32_t FL_SYSV_ABI Dependency(void* raw, int32_t, int32_t, int32_t) {
+            static_cast<State*>(raw)->dependency = true;
+            return 0;
+        }
+    };
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    hle::Fios2CompletionStartWorker();
+    hle::Fios2EnqueueCompletion(&Callbacks::Wait, &state, 1, 0);
+    hle::Fios2EnqueueCompletion(&Callbacks::Wait, &state, 2, 0);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (state.entered.load() < 2 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    hle::Fios2EnqueueCompletion(&Callbacks::Dependency, &state, 3, 0);
+    while (!state.dependency.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    const bool progressed = state.entered == 2 && state.dependency;
+    state.release = true;
+    hle::Fios2CompletionStopWorkerForTest();
+    hle::Fios2CompletionReset();
+    CHECK(progressed);
+}
 
 TEST(fios2_completion_defers_delivery_to_the_pump) {
     hle::Fios2CompletionReset();

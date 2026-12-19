@@ -203,6 +203,22 @@ TEST(fios2_archive_mount_resolves_entry_to_real_bytes) {
     CHECK_EQ(again, resolved);
 }
 
+TEST(fios2_archive_mount_searches_multiple_archives_at_same_root) {
+    TempTree tmp;
+    const auto first = WriteSyntheticPsarc(tmp.root / "a", "/music/one.wem", "ONE");
+    const auto second = WriteSyntheticPsarc(tmp.root / "b", "/dialogue/two.wem", "TWO");
+    fl::hle::Fios2Mount mount;
+    std::string err, resolved;
+    CHECK(mount.AddArchiveMount("/in_archive", first.string(), &err));
+    CHECK(mount.AddArchiveMount("/in_archive", second.string(), &err));
+    CHECK_EQ(mount.ArchiveMountCount(), (size_t)2);
+    CHECK(mount.Resolve("/in_archive/music/one.wem", &resolved, &err));
+    CHECK(mount.Resolve("/in_archive/dialogue/two.wem", &resolved, &err));
+    std::ifstream f(resolved, std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(f)), {});
+    CHECK_EQ(contents, "TWO");
+}
+
 TEST(fios2_archive_mount_rejects_bad_input_and_misses) {
     TempTree tmp;
     const fs::path psarc = WriteSyntheticPsarc(

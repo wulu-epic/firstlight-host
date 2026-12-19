@@ -315,6 +315,9 @@ class VulkanDrawRenderer {
   bool ReadChainOnGpu();
   bool UploadChainOnGpu();
   std::thread worker_;
+  // A single Job slot serves every entry point. Serialize callers from
+  // preparation through completion so another submit cannot overwrite it.
+  std::mutex submitM_;
   std::mutex jobM_;
   std::condition_variable jobCv_;
   std::condition_variable doneCv_;

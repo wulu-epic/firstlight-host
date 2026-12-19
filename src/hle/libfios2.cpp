@@ -188,36 +188,35 @@ int32_t FL_SYSV_ABI SceFiosFileExistsSync(Fios2Fh fh, const char* path) {
     return e ? 1 : 0;
 }
 
-// Archive mount family (session 30, E60).  Contracts pinned from the
-// call site at guest 0x9f756..0x9f7a3: rdi=out rsi=mountPath
-// rdx=archivePath rcx=buffer r8/r9=params [rsp]=&struct{+0:dword=1};
-// the return lands at [rsp+0x1c] and the flow continues (checked later).
-// sceFiosArchiveGetMountBufferSize's return feeds the engine's buffer
-// allocation - its trap-fallback garbage fragmented the direct-memory
-// pool and made every run wobble (session 30) - so it is deterministic.
+// G12-283/285: guest 0x9f756 passes attr, outArchive, archivePath,
+// mountPath, buffer, size and params. Both calls return async op handles;
+// GetMountBufferSize's size reaches the guest via OpGetActualCount.
+// The chosen 0x1000 size remains the existing HLE convention.
 constexpr int64_t kArchiveMountBufferSize = 0x1000;
 }  // namespace
 
-int64_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(void* params) {
+int32_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(const void* attr, const char* path,
+                                                     const void* params) {
     fl::host::HostFsScope flHostFsScope;
+    (void)path;
     (void)params;
-    FL_LOG("fios2: archiveGetMountBufferSize -> 0x%llx (deterministic)",
+    FL_LOG("fios2: archiveGetMountBufferSize actual=0x%llx (deterministic)",
            static_cast<unsigned long long>(kArchiveMountBufferSize));
-    return kArchiveMountBufferSize;
+    return Fios2SubmitCompleted(attr, 0, kArchiveMountBufferSize);
 }
 
-int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
-                                        const char* archivePath, void* buffer,
-                                        int64_t p8, int64_t p9, void* params) {
+int32_t FL_SYSV_ABI SceFiosArchiveMount(const void* attr, int32_t* outArchive,
+                                        const char* archivePath, const char* mountPath,
+                                        void* buffer, int64_t bufferSize, const void* params) {
     fl::host::HostFsScope flHostFsScope;
     (void)buffer;
-    (void)p8;
-    (void)p9;
+    (void)bufferSize;
     (void)params;
     // Investigation 13: the archive's contents become addressable at the
     // mount path (the splash's audio /in_archive/dialogue/*.wem lives in
     // the dialogue psarcs). Real parse or honest failure - no silent stub.
     int32_t rc = 0;
+    if (outArchive != nullptr) *outArchive = 0;
     if (mountPath != nullptr && archivePath != nullptr) {
         std::string host, err;
         if (Fios2GetMount().Resolve(archivePath, &host, &err)) {
@@ -238,8 +237,11 @@ int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
         FL_LOG("fios2: archiveMount (null path) -> 0x80820006");
         rc = static_cast<int32_t>(0x80820006u);
     }
-    if (out != nullptr) *static_cast<int32_t*>(out) = rc;
-    return rc;
+    if (rc == 0 && outArchive != nullptr) {
+        static std::atomic<int32_t> nextArchive{1};
+        *outArchive = nextArchive.fetch_add(1, std::memory_order_relaxed);
+    }
+    return Fios2SubmitCompleted(attr, rc, 0);
 }
 
 int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b) {

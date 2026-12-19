@@ -95,25 +95,30 @@ uint64_t AtlasScratchPage(uint32_t w, uint32_t h) {
 }
 
 bool AtlasRouteTraceEnabled() {
+    static const bool enabled = [] {
 #ifdef _WIN32
-    char* value = nullptr;
-    size_t size = 0;
-    (void)_dupenv_s(&value, &size, "FL_G12_ATLAS_ROUTE");
-    const bool enabled = value != nullptr && value[0] != '\0';
-    std::free(value);
-    return enabled;
+        char* value = nullptr;
+        size_t size = 0;
+        (void)_dupenv_s(&value, &size, "FL_G12_ATLAS_ROUTE");
+        const bool present = value != nullptr && value[0] != '\0';
+        std::free(value);
+        return present;
 #else
-    const char* value = std::getenv("FL_G12_ATLAS_ROUTE");
-    return value != nullptr && value[0] != '\0';
+        const char* value = std::getenv("FL_G12_ATLAS_ROUTE");
+        return value != nullptr && value[0] != '\0';
 #endif
+    }();
+    return enabled;
 }
 
 // Temporary G12-162: bounded source census at #11 plan execution.
 void TraceMenu11Inputs(const fl::gpu::DrawPlan& plan) {
     if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16dab7100ull) return;
-    static bool done = false;
-    if (done) return;
-    done = true;
+    static unsigned samples = 0;
+    const unsigned sample = ++samples;
+    if (sample != 1 && sample != 4 && sample != 16 && sample != 64 &&
+        sample != 512 && sample != 2048) return;
+    FL_LOG("[g12-menu11-input] draw=%u", sample);
     const uint64_t table = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
     if (!ReadableRange(table, 128)) {
         FL_LOG("[g12-menu11-input] descriptor block unreadable");
@@ -145,6 +150,31 @@ void TraceMenu11Inputs(const fl::gpu::DrawPlan& plan) {
     }
 }
 
+// Capture the real #13 resource words before deciding how to route it.
+// Its shader reloads descriptors through s12; synthetic bindings alone do
+// not establish what the running game has placed in that memory.
+void TraceMenu13Inputs(const fl::gpu::DrawPlan& plan) {
+    if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16da83100ull) return;
+    static unsigned draws = 0;
+    const unsigned draw = ++draws;
+    if (draw != 1 && draw != 4 && draw != 16) return;
+    const auto* u = plan.userDataPs;
+    const uint64_t ptr = u[12] | (uint64_t{u[13]} << 32);
+    FL_LOG("[g12-menu13] draw=%u mrt=%x cb=%x psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+           draw, plan.mrtBasePage, plan.color0.info, u[0], u[1], u[2], u[3],
+           u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    if (!ReadableRange(ptr, 64)) {
+        FL_LOG("[g12-menu13] table=%llx unreadable", static_cast<unsigned long long>(ptr));
+        return;
+    }
+    uint32_t table[16]{};
+    std::memcpy(table, reinterpret_cast<const void*>(ptr), sizeof(table));
+    FL_LOG("[g12-menu13] table=%llx words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+           static_cast<unsigned long long>(ptr), table[0], table[1], table[2], table[3],
+           table[4], table[5], table[6], table[7], table[8], table[9], table[10],
+           table[11], table[12], table[13], table[14], table[15]);
+}
+
 // G7 investigation 11: the title composite is a sequence of
 // fullscreen passes ping-ponging between the game's own targets. This
 // executes them offscreen in plan order (sampling the image ud_PS_0
@@ -157,8 +187,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     constexpr int kMaxPasses = 32;
     int rendered = 0;
     uint64_t lastTarget = 0;
+    bool sawHdrFilter = false;
+    struct RenderedTrace { unsigned cls; uint64_t source; uint64_t target; uint64_t ps; };
+    RenderedTrace renderedTrace[kMaxPasses]{};
     for (const auto& plan : plans) {
         TraceMenu11Inputs(plan);
+        TraceMenu13Inputs(plan);
         if (rendered >= kMaxPasses) break;
         // The fullscreen composite passes and the UI-atlas quads are
         // the two executed title shapes (the route decides which).
@@ -173,6 +207,18 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // The per-program routing (chain_route.cpp): each composite
         // program carries its own resource surface.
         auto route = fl::gpu::RouteChainPass(plan);
+        if (AtlasRouteTraceEnabled() &&
+            (plan.psProgramAddress == 0x16da83100ull || plan.psProgramAddress == 0x16da8ab00ull)) {
+            static bool traced13 = false, traced14 = false;
+            bool& traced = plan.psProgramAddress == 0x16da83100ull ? traced13 : traced14;
+            if (!traced) {
+                traced = true;
+                FL_LOG("[g12-hdr-route] ps=%llx cls=%u input=%llx target=%x present=%d",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned>(route.cls), static_cast<unsigned long long>(route.inputPage),
+                       plan.mrtBasePage, renderer.HasChainTarget(route.inputPage) ? 1 : 0);
+            }
+        }
         if (AtlasRouteTraceEnabled() && plan.psProgramAddress == 0x16da98f00ull) {
             const auto t = fl::gpu::DecodeGnmImageDescriptor(std::span(plan.userDataPs).first<8>());
             static bool hdrAtlasProbe = false;
@@ -188,6 +234,16 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         if (route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
             (!fl::gpu::IsTitleAtlasPass(plan) || !renderer.HasChainTarget(route.inputPage)))
             continue;
+        if (route.cls == fl::gpu::ChainPassClass::kHdrCombine) {
+            if (!renderer.HasChainTarget(route.inputPage) ||
+                !ReadableRange(route.descPtrAddr, 32)) continue;
+            uint32_t imageWords[8]{};
+            std::memcpy(imageWords, reinterpret_cast<const void*>(route.descPtrAddr), sizeof(imageWords));
+            const auto second = fl::gpu::DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(imageWords));
+            if (!second || !renderer.HasChainTarget(second->baseAddress >> 8)) continue;
+        }
+        if (route.cls == fl::gpu::ChainPassClass::kHdrFilter &&
+            !renderer.HasChainTarget(route.inputPage)) continue;
         // The composite in its SPLASH role samples a decoded I420
         // surface - the movie path above owns that case (the special
         // case folded into the chain keeps the movie's own input
@@ -437,6 +493,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 }
                 break;
             }
+            renderedTrace[rendered] = {static_cast<unsigned>(route.cls), route.texAddr >> 8,
+                                       scratch.mrtBasePage, plan.psProgramAddress};
             ++rendered;  // atlas targets are never the flip source
             continue;
         }
@@ -478,6 +536,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
             break;
         }
+        if (route.cls == fl::gpu::ChainPassClass::kHdrFilter) sawHdrFilter = true;
+        renderedTrace[rendered] = {static_cast<unsigned>(route.cls), route.inputPage,
+                                   plan.mrtBasePage, plan.psProgramAddress};
         // G12-205: the fill pass's own output census - its result is
         // the composite's whole input, so the display verdict starts
         // here. psud + the rendered target, bounded to the first two
@@ -509,20 +570,30 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         if (route.cls == fl::gpu::ChainPassClass::kProduce ||
             route.cls == fl::gpu::ChainPassClass::kHdrComposite ||
             route.cls == fl::gpu::ChainPassClass::kMenuProducer ||
-            route.cls == fl::gpu::ChainPassClass::kAtlasHdr) {
+            route.cls == fl::gpu::ChainPassClass::kAtlasHdr ||
+            route.cls == fl::gpu::ChainPassClass::kHdrCombine ||
+            route.cls == fl::gpu::ChainPassClass::kHdrFilter) {
             // Bounded once-per-class HDR readback: the producer chain's
             // intermediates have no display path - the nonzero census
             // and checksum are the execution verdict (the flip
             // evidence rules: content, not PrintWindow guesses).
-            static bool produceRead = false;
-            static bool hdrRead = false;
-            static bool menuRead = false;
-            static bool atlasHdrRead = false;
-            bool& done = route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
-                         route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
-                         route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead : hdrRead;
-            if (!done) {
-                done = true;
+            static unsigned produceRead = 0;
+            static unsigned hdrRead = 0;
+            static unsigned menuRead = 0;
+            static unsigned atlasHdrRead = 0;
+            static unsigned combineRead = 0;
+            static unsigned filterRead = 0;
+            unsigned& reads = route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
+                              route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
+                              route.cls == fl::gpu::ChainPassClass::kHdrCombine ? combineRead :
+                              route.cls == fl::gpu::ChainPassClass::kHdrFilter ? filterRead :
+                              route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead : hdrRead;
+            const unsigned draw = ++reads;
+            if (draw == 1 || (AtlasRouteTraceEnabled() &&
+                              (draw == 4 || draw == 16 || draw == 64 ||
+                               draw == 512 || draw == 2048))) {
+                FL_LOG("[g12-produce] census cls=%u draw=%u",
+                       static_cast<unsigned>(route.cls), draw);
                 const uint32_t rw = plan.color0.width;
                 const uint32_t rh = plan.color0.height;
                 std::vector<uint16_t> pixels(size_t{rw} * rh * 4);
@@ -536,7 +607,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                     for (size_t i = 0; i < pixels.size() * 2; ++i) {
                         hash = (hash ^ bytes[i]) * 1099511628211ull;
                     }
-                    if (route.cls == fl::gpu::ChainPassClass::kMenuProducer) {
+                    if (route.cls == fl::gpu::ChainPassClass::kMenuProducer ||
+                        route.cls == fl::gpu::ChainPassClass::kHdrCombine ||
+                        route.cls == fl::gpu::ChainPassClass::kHdrFilter) {
                         size_t finiteRgb = 0, nanRgb = 0;
                         for (size_t i = 0; i < pixels.size(); ++i) {
                             if ((i & 3u) == 3u) continue;
@@ -547,8 +620,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                 finiteRgb += magnitude != 0;
                             }
                         }
-                        FL_LOG("[g12-menu11] rgb-finite-nonzero=%zu rgb-nan=%zu pixels=%zu",
-                               finiteRgb, nanRgb, pixels.size() / 4);
+                        if (route.cls == fl::gpu::ChainPassClass::kMenuProducer)
+                            FL_LOG("[g12-menu11] rgb-finite-nonzero=%zu rgb-nan=%zu pixels=%zu",
+                                   finiteRgb, nanRgb, pixels.size() / 4);
+                        else
+                            FL_LOG("[g12-hdr-rgb] cls=%u rgb-finite-nonzero=%zu rgb-nan=%zu pixels=%zu",
+                                   static_cast<unsigned>(route.cls), finiteRgb, nanRgb, pixels.size() / 4);
                     }
                     FL_LOG("[g12-produce] readback cls=%u mrt=%llx %ux%u "
                            "nonzero16=%zu/%zu fnv=%016llx head=%04x %04x "
@@ -568,17 +645,46 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         if (route.cls != fl::gpu::ChainPassClass::kHdrComposite &&
             route.cls != fl::gpu::ChainPassClass::kProduce &&
             route.cls != fl::gpu::ChainPassClass::kMenuProducer &&
-            route.cls != fl::gpu::ChainPassClass::kAtlasHdr)
+            route.cls != fl::gpu::ChainPassClass::kAtlasHdr &&
+            route.cls != fl::gpu::ChainPassClass::kHdrCombine &&
+            route.cls != fl::gpu::ChainPassClass::kHdrFilter)
             lastTarget = plan.mrtBasePage;
         if (++rendered >= kMaxPasses) break;
     }
-    if (rendered == 0 || lastTarget == 0 || flipBuf == nullptr) return;
+    static unsigned filterDisplayLogs = 0;
+    const bool traceFilterDisplay = AtlasRouteTraceEnabled() && sawHdrFilter && filterDisplayLogs < 8;
+    if (traceFilterDisplay) {
+        for (int i = 0; i < rendered; ++i) {
+            const auto& t = renderedTrace[i];
+            FL_LOG("[g12-display-path] i=%d cls=%u src=%llx dst=%llx ps=%llx", i, t.cls,
+                   static_cast<unsigned long long>(t.source), static_cast<unsigned long long>(t.target),
+                   static_cast<unsigned long long>(t.ps));
+        }
+    }
+    if (rendered == 0 || lastTarget == 0 || flipBuf == nullptr) {
+        if (traceFilterDisplay) {
+            ++filterDisplayLogs;
+            FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx flip=%p no-readback",
+                   rendered, static_cast<unsigned long long>(lastTarget), flipBuf);
+        }
+        return;
+    }
     std::vector<uint32_t> frame(1920 * 1080);
     if (!renderer.ChainReadback(lastTarget, frame.data(), frame.size() * 4)) {
+        if (traceFilterDisplay) {
+            ++filterDisplayLogs;
+            FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx readback-failed",
+                   rendered, static_cast<unsigned long long>(lastTarget));
+        }
         return;
     }
     unsigned nonblack = 0;
     for (uint32_t pixel : frame) nonblack += (pixel & 0xffffffu) != 0;
+    if (traceFilterDisplay) {
+        ++filterDisplayLogs;
+        FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx nonblack=%u first=%08x",
+               rendered, static_cast<unsigned long long>(lastTarget), nonblack, frame[0]);
+    }
     static unsigned logged = 0;
     if (logged++ < 6) {
         FL_LOG("[g7-chain] frame passes=%u last=%llx nonblack=%u", rendered,

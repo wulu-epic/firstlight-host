@@ -19,7 +19,6 @@ void VulkanDrawRenderer::WorkerLoop() {
   for (;;) {
     jobCv_.wait(lk, [&] { return !workerRun_ || (jobPosted_ && !jobDone_); });
     if (!workerRun_) return;
-    jobDone_ = true;
     if (job_.kind == InputKind::Chain) {
       job_.ok = RenderChainOnGpu();
     } else if (job_.kind == InputKind::ChainRead) {
@@ -31,6 +30,7 @@ void VulkanDrawRenderer::WorkerLoop() {
                                 job_.kind, job_.pixels, job_.width,
                                 job_.height, job_.outBgra);
     }
+    jobDone_ = true;
     lk.unlock();
     doneCv_.notify_all();
     lk.lock();
@@ -74,6 +74,7 @@ bool VulkanDrawRenderer::SubmitDraw(const DrawPlan& plan, uint64_t vsAddr,
                                      const void* pixels,
                                      int width, int height, void* outBgra) {
   if (!alive() || outBgra == nullptr) return false;
+  std::lock_guard<std::mutex> submitLock(submitM_);
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_.plan = plan;

@@ -204,7 +204,14 @@ uint32_t FL_SYSV_ABI MutexLock(void* mutex) {
     }
     HostMutex* m = ResolveMutex(mutex, 0);
     if (m == nullptr) return kErrorEinval;
+#ifdef _WIN32
+    const bool traceFios = reinterpret_cast<uintptr_t>(mutex) == 0xfbe148;
+    if (traceFios) FL_LOG("[fios-lock] waiting tid=%lu mutex=%p", GetCurrentThreadId(), mutex);
+#endif
     m->Lock();
+#ifdef _WIN32
+    if (traceFios) FL_LOG("[fios-lock] acquired tid=%lu mutex=%p", GetCurrentThreadId(), mutex);
+#endif
     return 0;
 }
 
@@ -212,6 +219,10 @@ uint32_t FL_SYSV_ABI MutexUnlock(void* mutex) {
     const uint64_t h = LoadHandle(mutex);
     auto* m = reinterpret_cast<HostMutex*>(h);
     if (mutex == nullptr || h == 0 || !IsLiveMutex(m)) return kErrorEinval;
+#ifdef _WIN32
+    if (reinterpret_cast<uintptr_t>(mutex) == 0xfbe148)
+        FL_LOG("[fios-lock] releasing tid=%lu mutex=%p", GetCurrentThreadId(), mutex);
+#endif
     m->Unlock();
     return 0;
 }
@@ -266,9 +277,7 @@ uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
     // HostCond handle, and whether broadcasts reach the same instance.
     {
         static std::atomic<uint32_t> nWait{0};
-        const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
-        const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
-        if (reg || nWait.fetch_add(1) < 80) {
+        if (nWait.fetch_add(1) < 80) {
             std::fprintf(stderr,
                          "fl: [sync-trace] COND-WAIT #%u tid=%lu guestCond=%p cond=0x%llx "
                          "hostCond=%p live=%d mutexHost=%p\n",
@@ -288,7 +297,7 @@ uint32_t FL_SYSV_ABI CondWait(void* cond, void* mutex) {
         const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
         const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
         if (reg) fl::hle::g_popWakeFlag.store(1);
-        if (reg || nWoke.fetch_add(1) < 80) {
+        if (nWoke.fetch_add(1) < 80) {
             std::fprintf(stderr,
                          "fl: [sync-trace] COND-WOKE #%u tid=%lu "
                          "guestCond=%p\n",
@@ -306,9 +315,7 @@ uint32_t FL_SYSV_ABI CondBroadcast(void* cond) {
     // L107: see COND-WAIT above - same trace, signal side.
     {
         static std::atomic<uint32_t> nB{0};
-        const uintptr_t g = reinterpret_cast<uintptr_t>(cond);
-        const bool reg = g == 0x1F70D70 || g == 0x1F70D88;
-        if (reg || nB.fetch_add(1) < 80) {
+        if (nB.fetch_add(1) < 80) {
             std::fprintf(stderr,
                          "fl: [sync-trace] COND-BCAST #%u tid=%lu guestCond=%p cond=0x%llx "
                          "hostCond=%p live=%d\n",

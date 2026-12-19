@@ -28,6 +28,9 @@ std::map<Fios2Fh, std::FILE*>& Table() {
 }
 
 Fios2Fh g_nextFh = 1;
+// Protect the handle table and each stdio cursor transaction. In
+// particular, a positional read must keep seek/read/restore indivisible.
+std::mutex g_fhMutex;
 
 struct OpRecord {
     int32_t error = 0;
@@ -94,7 +97,14 @@ void Fios2FireCallback(const void* attr, Fios2Op op, int32_t status) {
     Fios2EnqueueCompletion(a->callback, a->userPtr, op, status);
 }
 
+Fios2Op Fios2SubmitCompleted(const void* attr, int32_t status, int64_t actualCount) {
+    const Fios2Op op = MakeOp(status, status == 0 ? actualCount : 0);
+    Fios2FireCallback(attr, op, status);
+    return op;
+}
+
 void Fios2HandlesReset() {
+    std::lock_guard fhLock(g_fhMutex);
     for (auto& [fh, f] : Table()) {
         if (f != nullptr) std::fclose(f);
     }
@@ -107,6 +117,7 @@ void Fios2HandlesReset() {
 
 int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
                         const void* params, Fios2Op op) {
+    std::lock_guard fhLock(g_fhMutex);
     const Completion c{attr, op};
     if (outFh == nullptr || path == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEinval));
     *outFh = 0;
@@ -129,10 +140,16 @@ int32_t Fios2FHOpenSync(const void* attr, Fios2Fh* outFh, const char* path,
     const Fios2Fh fh = g_nextFh++;
     Slot(fh) = f;
     *outFh = fh;
+    const auto* openAttr = static_cast<const Fios2OpAttr*>(attr);
+    FL_LOG("fios2: opened fh=%u path='%s' op=%d cb=%p user=%p",
+           static_cast<unsigned>(fh), path, op,
+           openAttr ? reinterpret_cast<void*>(openAttr->callback) : nullptr,
+           openAttr ? openAttr->userPtr : nullptr);
     return static_cast<int32_t>(c.Done(0, 1));
 }
 
 int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
+    std::lock_guard fhLock(g_fhMutex);
     const Completion c{attr};
     if (buf == nullptr || size < 0) return static_cast<int32_t>(c.Done(kFiosErrorEinval));
     auto it = Table().find(fh);
@@ -148,6 +165,7 @@ int32_t Fios2FHReadSync(const void* attr, Fios2Fh fh, void* buf, int32_t size) {
 }
 
 int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t size) {
+    std::lock_guard fhLock(g_fhMutex);
     const Completion c{attr};
     if (buf == nullptr || size < 0) return static_cast<int32_t>(c.Done(kFiosErrorEinval));
     auto it = Table().find(fh);
@@ -164,6 +182,7 @@ int32_t Fios2FHWriteSync(const void* attr, Fios2Fh fh, const void* buf, int32_t 
 // dereferenced it as an attr). These are synchronous queries: no
 // completion callback.
 int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence) {
+    std::lock_guard fhLock(g_fhMutex);
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     int mode = SEEK_SET;
@@ -177,12 +196,14 @@ int64_t Fios2FHSeek(Fios2Fh fh, int64_t offset, int32_t whence) {
 }
 
 int64_t Fios2FHTell(Fios2Fh fh) {
+    std::lock_guard fhLock(g_fhMutex);
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     return _ftelli64(it->second);
 }
 
 int64_t Fios2FHGetSize(Fios2Fh fh) {
+    std::lock_guard fhLock(g_fhMutex);
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return kFiosErrorEbadf;
     std::FILE* f = it->second;
@@ -194,9 +215,12 @@ int64_t Fios2FHGetSize(Fios2Fh fh) {
 }
 
 int32_t Fios2FHCloseSync(const void* attr, Fios2Fh fh, Fios2Op op) {
+    std::lock_guard fhLock(g_fhMutex);
     const Completion c{attr, op};
     auto it = Table().find(fh);
     if (it == Table().end() || it->second == nullptr) return static_cast<int32_t>(c.Done(kFiosErrorEbadf));
+    static const bool traceClose = std::getenv("FL_DIAG_FIOS_OP_TRACE") != nullptr;
+    if (traceClose) FL_LOG("fios2: closing fh=%u op=%d", static_cast<unsigned>(fh), op);
     std::fclose(it->second);
     Table().erase(it);
     return static_cast<int32_t>(c.Done(0, 1));
@@ -252,6 +276,7 @@ Fios2Op Fios2SubmitStat(const void* attr, const char* path, Fios2Stat* output) {
 // semantics). The completion fires exactly once with code == status.
 Fios2Op Fios2SubmitPread(const void* attr, Fios2Fh fh, void* buf,
                          int32_t size, int64_t offset) {
+    std::lock_guard fhLock(g_fhMutex);
     // Handle first: the completion callback receives it as arg2.
     const Fios2Op op = MakeOp(0, 0);
     const Completion c{attr, op};

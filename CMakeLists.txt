@@ -250,6 +250,7 @@ add_executable(fl_tests
   tests/fios2_mount_test.cpp
   tests/psarc_test.cpp
   tests/archive_ops_test.cpp
+  tests/native_op_ownership_test.cpp
   tests/fios2_core_test.cpp
   tests/fios2_completion_test.cpp
   tests/fios2_callback_test.cpp

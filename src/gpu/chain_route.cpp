@@ -23,6 +23,8 @@ constexpr uint64_t kAtlasPs = 0x16da98f00ull;
 // float16 page #10 consumes.
 constexpr uint64_t kProducePs = 0x16da8c900ull;
 constexpr uint64_t kMenuProducePs = 0x16dab7100ull;
+constexpr uint64_t kHdrCombinePs = 0x16da83100ull;
+constexpr uint64_t kHdrFilterPs = 0x16da8ab00ull;
 // The video-present pass's scalar (descriptor/constant) block: the
 // SMRD loads reach dword 0x3a of the 256-byte block at ud12.
 constexpr size_t kVideoScalarBytes = 256;
@@ -85,6 +87,57 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.inputPage = src->baseAddress >> 8;
         return route;
     }
+    if (plan.psProgramAddress == kHdrFilterPs) {
+        const auto src = DecodeGnmImageDescriptor(ud.first<8>());
+        const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<12, 4>());
+        if (!src || !scalar || src->type != 9 || src->depth != 1 ||
+            src->dataFormat != 12 || src->numberFormat != 7 ||
+            src->baseLevel != 0 || src->lastLevel != 0 ||
+            (src->baseAddress >> 8) == plan.mrtBasePage ||
+            ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x05000000 || ud[11] != 0 ||
+            scalar->ByteSize() < 80 || scalar->ByteSize() > kVideoScalarBytes ||
+            ((plan.color0.info >> 2) & 31u) != 12 ||
+            ((plan.color0.info >> 8) & 7u) != 7) return route;
+        const auto& s = src->destinationSelect;
+        const bool identity = s[0] == 4 && s[1] == 5 && s[2] == 6 && s[3] == 7;
+        const bool swap = s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7;
+        if (!identity && !swap) return route;
+        route.cls = ChainPassClass::kHdrFilter;
+        route.inputPage = src->baseAddress >> 8;
+        route.texWidth = src->width;
+        route.texHeight = src->height;
+        route.texSwapRedBlue = swap;
+        route.texPointSampler = true;
+        route.scalarAddr = scalar->baseAddress;
+        route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
+        return route;
+    }
+    if (plan.psProgramAddress == kHdrCombinePs) {
+        const auto src = DecodeGnmImageDescriptor(ud.first<8>());
+        const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<8, 4>());
+        const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!src || !scalar || src->type != 9 || src->depth != 1 ||
+            src->dataFormat != 12 || src->numberFormat != 7 ||
+            src->baseLevel != 0 || src->lastLevel != 0 ||
+            (src->baseAddress >> 8) == plan.mrtBasePage ||
+            scalar->ByteSize() < 60 || scalar->ByteSize() > kVideoScalarBytes ||
+            table < 0x1000000ull ||
+            ((plan.color0.info >> 2) & 31u) != 12 ||
+            ((plan.color0.info >> 8) & 7u) != 7) return route;
+        const auto& s = src->destinationSelect;
+        const bool identity = s[0] == 4 && s[1] == 5 && s[2] == 6 && s[3] == 7;
+        const bool swap = s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7;
+        if (!identity && !swap) return route;
+        route.cls = ChainPassClass::kHdrCombine;
+        route.inputPage = src->baseAddress >> 8;
+        route.texWidth = src->width;
+        route.texHeight = src->height;
+        route.texSwapRedBlue = swap;
+        route.scalarAddr = scalar->baseAddress;
+        route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
+        route.descPtrAddr = table;
+        return route;
+    }
     if (plan.psProgramAddress == kMenuProducePs) {
         const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
         const uint64_t pointer = ud[12] | (uint64_t{ud[13]} << 32);
@@ -141,7 +194,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
             const bool swap = swizzle[0] == 6 && swizzle[1] == 5 &&
                               swizzle[2] == 4 && swizzle[3] == 7;
             if ((!identity && !swap) || tex->type != 9 || tex->depth != 1 ||
-                ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x05500000 || ud[11] != 0 ||
+                ud[8] != 0x892 || ud[9] != 0xfff000 ||
+                (ud[10] != 0x05500000 && ud[10] != 0x05000000) || ud[11] != 0 ||
                 tex->baseLevel != 0 || tex->lastLevel != 0 ||
                 (tex->baseAddress >> 8) == plan.mrtBasePage ||
                 ((plan.color0.info >> 2) & 31u) != 12 ||
@@ -151,6 +205,7 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
             route.texWidth = tex->width;
             route.texHeight = tex->height;
             route.texSwapRedBlue = swap;
+            route.texPointSampler = ud[10] == 0x05000000;
             return route;
         }
         route.cls = ChainPassClass::kAtlas;

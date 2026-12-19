@@ -27,6 +27,8 @@
 #include "hle/psarc.h"
 #include "loader/tls_template.h"
 #include "op_delivery.h"
+#include "native_op_ownership.h"
+#include "windows_thread_entry.h"
 
 namespace fl::opdeliver {
 
@@ -46,26 +48,66 @@ struct NativeStartArgs {
 // concurrently (G12-246/247: a premature dispatcher drive re-queues the
 // request as a READ before the open ever dispatched, and the open then
 // never starts).
-bool IsNativeStartOp(uint64_t op) {
-    static std::array<uint64_t, 4> startedOps{};
-    for (uint64_t seen : startedOps)
-        if (seen == op && op != 0) return true;
-    return false;
+NativeOpOwnership g_nativeOpOwnership;
+bool IsNativeStartOp(uint64_t op) { return g_nativeOpOwnership.IsOwned(op); }
+bool TryClaimNativeStartOp(uint64_t op) { return g_nativeOpOwnership.TryClaim(op); }
+
+// A host-driven stage-7 dispatch must not enter while its node is still
+// being constructed: the guest handler dereferences node+0x10 when the
+// child is absent. Let the real producer finish first.
+static bool WorkloadReadyToAdvance(uint64_t workload) {
+    if (workload <= 0x10000ull) return true;
+    uint32_t fsm = 0;
+    uint64_t node = 0, child = 0, asset = 0, bound = 0;
+    ReadU32(workload + 0xc4, &fsm);
+    ReadU64(workload + 0xe0, &bound);
+    if (!CanAdvanceUnboundWorkload(fsm, bound)) return false;
+    if (fsm == 7) {
+        ReadU64(workload + 0xd8, &node);
+        if (node > 0x10000ull) {
+            ReadU64(node + 8, &child);
+            ReadU64(node + 0x10, &asset);
+        } else {
+            node = 0;
+        }
+    }
+    return CanAdvanceWorkload(fsm, node, child, asset);
 }
 
-bool TryClaimNativeStartOp(uint64_t op) {
-    static std::array<uint64_t, 4> startedOps{};
-    for (uint64_t seen : startedOps)
-        if (seen == op) return false;
-    for (uint64_t& seen : startedOps)
-        if (seen == 0) { seen = op; return true; }
-    return false;
+// G12-268: FUN_0009e110 (the old "kick") is sceFiosOpAbort - it sets
+// the abort flag (+0xc4 |= 1), the step machine drains the CANCELLED
+// path, the request ends at state 9 = CANCELLED (not complete) and the
+// engine's cleanup frees it. Every psarc mount was being ABORTED. The
+// honest completion = the game's own poll API FUN_0009eae0 (OpSyncPoll:
+// drives the step machine once per call; the steps run the real mounts
+// through Fios2Mount, serve real bytes, and complete naturally).
+struct KickArgs {
+    uint64_t session;
+    uint64_t pollHost;
+    uint64_t item;
+};
+static void* FL_SYSV_ABI KickEntry(void* raw) {
+    KickArgs* a = static_cast<KickArgs*>(raw);
+    using PollFn = unsigned long long (FL_SYSV_ABI*)(uint64_t, uint64_t,
+                                                     int);
+    // ADR-013 hygiene: the TCB must be established before guest code;
+    // host blocking inside the chain destroys the thread pointer.
+    fl::host::EnsureThreadPointer();
+    reinterpret_cast<PollFn>(a->pollHost)(a->session, a->item, 0);
+    fl::host::EnsureThreadPointer();
+    delete a;
+    return nullptr;
 }
 
 static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
     NativeStartArgs* a = static_cast<NativeStartArgs*>(raw);
     const uint64_t session = a->session;
     const uint64_t op = a->op;
+    struct ClaimLifetime {
+        uint64_t op;
+        bool settled = false;
+        ~ClaimLifetime() { if (settled) g_nativeOpOwnership.Release(op); }
+    } claimLifetime{op};
     const uint64_t a_item = a->loaderItem;
     delete a;
     using MarkFn = unsigned long long (FL_SYSV_ABI*)(
@@ -73,22 +115,29 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
     using PumpFn = unsigned long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
     struct KickCtx { uint64_t futexObj; uint8_t flag; };
     KickCtx ctx{};
-    ctx.futexObj = 0xfae148ull + 0x1000ull;
-    ctx.flag = 1;
+    ctx.futexObj = NativeSessionMutex(session);
+    ctx.flag = 0;
     const uint64_t ctxArg = reinterpret_cast<uint64_t>(&ctx);
-    // G12-251: SURGICAL QUEUE + DISPATCH. The machine's case 0 does
-    // FUN_001fee60(queue) + FUN_001ffa20(pump) - and the pump wedges when
-    // it reaches the session's STALE MOUNT-FAMILY requests (separate mount
-    // ops; G12-239/248/250). So do exactly what case 0 does, minus the
-    // general pump: the decoded case-0 argument shape is
-    //   FUN_001fee60(session, op+0x90, kind=5, src=op+0x48, len=op+0x60,
-    //                (op+0xf0&1)?0:200000, op, op+0x88, op+0xe8, 0)
-    // then dispatch OUR request only via the pump's own switch call
-    // FUN_00202d00(session, req, genHigh, 1, ctx) - the same call the
-    // pump's switch makes for a kind-5 entry (G12-240's design, never
-    // reached because the tail pump beat it). The reset (-1) is
-    // decoded-harmless (sets op+0x80 only) and defeats the machine's
-    // phase==0 no-op guard for later machine(0) cycles.
+    using MutexFn = void (FL_SYSV_ABI*)(uint64_t);
+    const auto mutexLock = reinterpret_cast<MutexFn>(0xa690a0ull + 0x10000ull);
+    const auto mutexUnlock = reinterpret_cast<MutexFn>(0xa690b0ull + 0x10000ull);
+    auto acquire = [&] {
+        mutexLock(ctx.futexObj);
+        ++*reinterpret_cast<uint32_t*>(ctx.futexObj + 8);
+        ctx.flag = 1;
+    };
+    auto release = [&] {
+        if (ctx.flag) {
+            ctx.flag = 0;
+            if (--*reinterpret_cast<uint32_t*>(ctx.futexObj + 8) == 0)
+                mutexUnlock(ctx.futexObj);
+        }
+    };
+    acquire();
+    // Start the game's request under its session mutex. The game may
+    // already have queued it; the queue scan below avoids inserting the
+    // same intrusive node twice. Dispatch must go through the scheduler so
+    // it unlinks the request and updates its in-flight bookkeeping.
     reinterpret_cast<MarkFn>(0x201810ull + 0x10000ull)(session, op, 0,
                                                        0xffffffffu, ctxArg);
     {
@@ -102,50 +151,84 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
         ReadU64(op + 0xe8, &fe8);
         ReadU64(op + 0xf0, &ff0);
         const uint64_t waitArg = (ff0 & 1) ? 0 : 200000;
-        std::fprintf(stderr,
-                     "fl: [archive-ops] NATIVE-START thread: QUEUE "
-                     "req=0x%llx kind=5 src=%llx len=%llu wait=%llu\n",
-                     static_cast<unsigned long long>(op + 0x90),
-                     static_cast<unsigned long long>(f48),
-                     static_cast<unsigned long long>(f60),
-                     static_cast<unsigned long long>(waitArg));
-        reinterpret_cast<QueueFn>(0x1fee60ull + 0x10000ull)(
-            session, op + 0x90, 5, f48, static_cast<uint32_t>(f60), waitArg,
-            op, static_cast<uint32_t>(f88), static_cast<uint32_t>(fe8), 0);
-        // Dispatch OUR request only. gen arg = the live high dword of
-        // session+0x290 (what the pump passes as param_3).
-        using OpenFn = unsigned long long (FL_SYSV_ABI*)(
-            uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-        uint64_t gen290 = 0;
-        ReadU64(session + 0x290, &gen290);
-        std::fprintf(stderr,
-                     "fl: [archive-ops] NATIVE-START thread: DISPATCH "
-                     "req=0x%llx -> FUN_00202d00(gen=%llu)\n",
-                     static_cast<unsigned long long>(op + 0x90),
-                     static_cast<unsigned long long>(gen290 >> 32));
-        reinterpret_cast<OpenFn>(0x202d00ull + 0x10000ull)(
-            session, op + 0x90, gen290 >> 32, 1, ctxArg);
-        std::fprintf(stderr,
-                     "fl: [archive-ops] NATIVE-START thread: DISPATCH returned\n");
+        bool queued = false;
+        for (uint64_t offset : {0x150ull, 0x160ull, 0x170ull, 0x218ull, 0x228ull, 0x238ull}) {
+            uint64_t head = 0;
+            ReadU64(session + offset, &head);
+            queued |= NativeQueueContains(head, op + 0x90, [](uint64_t node) {
+                uint64_t next = 0;
+                if (node > 0x10000ull) ReadU64(node + 8, &next);
+                return next;
+            });
+        }
+        std::fprintf(stderr, "fl: [archive-ops] NATIVE-START thread: request=0x%llx already_queued=%d\n",
+                     static_cast<unsigned long long>(op + 0x90), queued);
+        if (!queued) {
+            reinterpret_cast<QueueFn>(0x1fee60ull + 0x10000ull)(
+                session, op + 0x90, 5, f48, static_cast<uint32_t>(f60), waitArg,
+                op, static_cast<uint32_t>(f88), static_cast<uint32_t>(fe8), 0);
+        }
+        // The scheduler removes its selected request and updates in-flight
+        // accounting before dispatch. Calling the kind handler directly leaves
+        // a queued request linked and lets a later enqueue link it to itself.
+        reinterpret_cast<PumpFn>(0x1ffa20ull + 0x10000ull)(session, ctxArg);
+        std::fprintf(stderr, "fl: [archive-ops] NATIVE-START thread: initial pump returned\n");
     }
+    release();
     // The engine's own session dispatcher. The machine's tail pump
     // dispatches the open and the completion machinery advances the phases
     // on the fios2 worker; this loop only wakes the dispatcher for the
     // chunk reads the phase machine queues. Bounded by the op's own
     // completion (phase 7) or a generous timeout.
+    uint32_t lastDriven = 0xffffffffu;
     for (int tick = 0; tick < 500; ++tick) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         uint32_t phase = 0, res = 0;
         ReadU32(op + 0x80, &phase);
-        ReadU32(op + 0x84, &res);
-        if (res != 0 || phase >= 7) {
+        // +0x7c is the operation error; +0x84 is a phase-dependent
+        // progress marker and is 1 during the healthy phase-2 read.
+        ReadU32(op + 0x7c, &res);
+        if (NativeOpSettled(phase, res)) {
+            claimLifetime.settled = true;
             std::fprintf(stderr,
                          "fl: [archive-ops] NATIVE-START thread: op settled "
                          "phase=%u res=%u tick=%d\n",
                          phase, res, tick);
             return nullptr;
         }
+        // G12-246/247: the workload FSM's stage-6 handler issues the op's
+        // READ cycle (FUN_002031a0 -> FUN_001ff970 re-queue -> the pump
+        // dispatches it -> the fh reads) - but ONLY once the op's open has
+        // completed (phase 2). Driving the comparator (FUN_00386e90 -> the
+        // stage dispatcher) while the op is still pre-open re-queues the
+        // request as a READ with no file handle (the G12-246 regression:
+        // the open then never dispatched at all). Drive it on the phase-2
+        // crossing and again after the settle, once per crossing - the
+        // engine's own guards make repeat calls at the same state no-ops.
+        {
+            if (a_item > 0x10000ull && phase != lastDriven &&
+                (phase == 2 || res != 0 || phase >= 7)) {
+                using AdvanceFn = void (FL_SYSV_ABI*)(uint64_t);
+                std::fprintf(stderr,
+                             "fl: [archive-ops] NATIVE-START thread: ADVANCE "
+                             "item=0x%llx at op phase=%u tick=%d\n",
+                             static_cast<unsigned long long>(a_item), phase,
+                             tick);
+                uint64_t workload = 0;
+                ReadU64(a_item + 0x38, &workload);
+                if (WorkloadReadyToAdvance(workload)) {
+                    lastDriven = phase;
+                    std::fprintf(stderr, "fl: [archive-ops] ADVANCE-CALL tid=%lu item=0x%llx workload=0x%llx source=native\n",
+                                 static_cast<unsigned long>(GetCurrentThreadId()),
+                                 static_cast<unsigned long long>(a_item), static_cast<unsigned long long>(workload));
+                    reinterpret_cast<AdvanceFn>(0x386e90ull + 0x10000ull)(a_item);
+                }
+            }
+        }
+        if (!NativeMayPump(phase)) continue;
+        acquire();
         reinterpret_cast<PumpFn>(0x1ffa20ull + 0x10000ull)(session, ctxArg);
+        release();
         // G12-252: recursion test - the mount ops' state machine (cases
         // 1/3/6) ends with ITS OWN FUN_001ffa20 call, so a pump dispatching
         // a mount request recurses. If the pump call never returns, the
@@ -158,29 +241,6 @@ static void* FL_SYSV_ABI NativeStartEntry(void* raw) {
                              "fl: [archive-ops] NATIVE-START thread: pump "
                              "returned #%d (tick=%d phase=%u)\n",
                              pumpReturned, tick, phase);
-            }
-        }
-        // G12-246/247: the workload FSM's stage-6 handler issues the op's
-        // READ cycle (FUN_002031a0 -> FUN_001ff970 re-queue -> the pump
-        // dispatches it -> the fh reads) - but ONLY once the op's open has
-        // completed (phase 2). Driving the comparator (FUN_00386e90 -> the
-        // stage dispatcher) while the op is still pre-open re-queues the
-        // request as a READ with no file handle (the G12-246 regression:
-        // the open then never dispatched at all). Drive it on the phase-2
-        // crossing and again after the settle, once per crossing - the
-        // engine's own guards make repeat calls at the same state no-ops.
-        {
-            static uint32_t lastDriven = 0xffffffffu;
-            if (a_item > 0x10000ull && phase != lastDriven &&
-                (phase == 2 || res != 0 || phase >= 7)) {
-                lastDriven = phase;
-                using AdvanceFn = void (FL_SYSV_ABI*)(uint64_t);
-                std::fprintf(stderr,
-                             "fl: [archive-ops] NATIVE-START thread: ADVANCE "
-                             "item=0x%llx at op phase=%u tick=%d\n",
-                             static_cast<unsigned long long>(a_item), phase,
-                             tick);
-                reinterpret_cast<AdvanceFn>(0x386e90ull + 0x10000ull)(a_item);
             }
         }
         if ((tick % 25) == 0) {
@@ -482,7 +542,7 @@ void DeliverPendingOps(uint64_t loadBias) {
                     uint64_t btag = 0;
                     if (block >= kDirectMapBase && block < kDirectMapEnd)
                         ReadU64(block, &btag);
-                    if (btag == 0xdddbc8ull) {
+                    if (btag == 0xdddbc8ull && MayForceBlockDrain(g_nativeOpOwnership, wop)) {
                         uint64_t packed = 0;
                         ReadU64(block + 0x1c8, &packed);
                         if ((packed & 0xffffffffull) != 2) {
@@ -577,7 +637,11 @@ void DeliverPendingOps(uint64_t loadBias) {
                         }
                     }
                 }
-                if (wop <= 0x10000ull || !IsNativeStartOp(wop)) {
+                if ((wop <= 0x10000ull || !IsNativeStartOp(wop)) &&
+                    WorkloadReadyToAdvance(workload)) {
+                    std::fprintf(stderr, "fl: [archive-ops] ADVANCE-CALL tid=%lu item=0x%llx workload=0x%llx source=pump\n",
+                                 static_cast<unsigned long>(GetCurrentThreadId()),
+                                 static_cast<unsigned long long>(loaderItem), static_cast<unsigned long long>(workload));
                     reinterpret_cast<AdvanceFn>(advanceHost)(loaderItem);
                 }
                 if (wop > 0x10000ull) {
@@ -594,7 +658,14 @@ void DeliverPendingOps(uint64_t loadBias) {
                     }
                     fullurl[79] = 0;
                     const bool sprigConfig =
-                        std::strstr(fullurl, ".sprig.xpps") != nullptr;
+                        std::strstr(fullurl, ".sprig.xpps") != nullptr ||
+                        // G12-263: the psarc-mount ops (the loader's gate
+                        // requests: music_a.psarc etc.) stall the same way
+                        // - the kick completes the op inline without the
+                        // phase-machine lifecycle, so the request's step
+                        // machine never advances and the loader's state-2
+                        // exit gate never passes. Same honest native start.
+                        std::strstr(fullurl, ".psarc") != nullptr;
                     if (wres2 == 0 && wphase2 < 2 && sprigConfig) {
                         // G12-234/241 NATIVE START (honest). The op sits at
                         // phase 0 but its request never dispatched: nothing
@@ -689,6 +760,19 @@ void DeliverPendingOps(uint64_t loadBias) {
         const auto act = fl::hle::PlanArchiveOp(slot, snap, fl::hle::Fios2GetMount());
         using K = fl::hle::ArchiveOpAction::Kind;
         if (act.kind == K::Complete) {
+            // Diagnostic A/B: leave the archive request entirely to its
+            // native asynchronous lifecycle, with no synthetic kick.
+            if (GetEnvironmentVariableA("FL_DIAG_SKIP_ARCHIVE_KICK", nullptr, 0))
+                continue;
+            // G12-263: the native-start-owned ops get their real lifecycle
+            // from their own dedicated thread (the phase machine + the
+            // completion dispatch). The kick's inline complete would race
+            // that (double-drive, G12-246/247) - skip them here.
+            {
+                uint64_t itemOp = 0;
+                ReadU64(item + 0x60, &itemOp);
+                if (itemOp > 0x10000ull && IsNativeStartOp(itemOp)) continue;
+            }
             std::string hostPath, err;
             uint64_t size = 0;
             const auto& mnt = fl::hle::Fios2GetMount();
@@ -747,10 +831,8 @@ void DeliverPendingOps(uint64_t loadBias) {
             // submission shape: {&DAT_00fae148 futexobj, byte flag = 1}); the
             // engine's own alias of that global is +0x1000 (register-proven:
             // the stepper's session arg shows 0xfbe158 for 0xfae158).
-            struct KickCtx { uint64_t futexObj; uint8_t flag; };
-            KickCtx ctx{};
-            ctx.futexObj = 0xfae148ull + 0x1000ull;
-            ctx.flag = 1;
+            // G12-264: the ctx now lives inside KickEntry (the dedicated
+            // TLS thread) - the delivery thread no longer builds one.
             completedSubRequests[slot] = item + 0x60;
             // The sub-request's +0x38/+0x3c pair encodes pending chunk-events
             // vs the CLOSED (drained) end-state (cnt=0, gen=-1) - the exact
@@ -760,20 +842,34 @@ void DeliverPendingOps(uint64_t loadBias) {
             // "all chunks delivered" is the truth the encoding states.
             *reinterpret_cast<volatile uint32_t*>(item + 0x98) = 0;
             *reinterpret_cast<volatile uint32_t*>(item + 0x9c) = 0xffffffffu;
-            using Kick2Fn = unsigned long long (FL_SYSV_ABI*)(uint64_t, uint64_t);
-            reinterpret_cast<Kick2Fn>(kickHost)(item,
-                                                reinterpret_cast<uint64_t>(&ctx));
-            uint32_t cntA = 0, stA = 0, resA = 0;
-            ReadU32(item + 0x98, &cntA);
-            ReadU32(item + 0x58, &stA);
-            ReadU32(item + 0x54, &resA);
+            // G12-268: poll-drive the request on its own dedicated TLS
+            // thread (the game's own OpSyncPoll contract; the delivery
+            // thread must never run the engine's recursive machinery).
+            KickArgs* kickArgs = new KickArgs{0xfae158ull + loadBias,
+                                              0x9eae0ull + loadBias, item};
+            fl::loader::SpawnedEntry kickEntry = nullptr;
+            void* kickEntryArg = nullptr;
+            fl::loader::MakeTlsEntry(&KickEntry, kickArgs, &kickEntry,
+                                     &kickEntryArg);
+            // G12-269: the poll-drive's mount chain (open -> the 86MB
+            // mount buffer -> the manifest parse) overflows the 1MB
+            // default std::thread stack (the g194 class: stack-overflow
+            // SEH cannot even run the dump handler - the missing crash
+            // report in G12-268). Spawn with a 64MB stack.
+            auto* threadEntry = new WindowsThreadEntry{kickEntry, kickEntryArg};
+            HANDLE kickThread = CreateThread(nullptr, 64ull << 20,
+                &RunWindowsThreadEntry, threadEntry, 0, nullptr);
+            if (kickThread) CloseHandle(kickThread);
             ++delivered;
             std::fprintf(stderr,
-                         "fl: [archive-ops] COMPLETE #%d slot=%d item=0x%llx %s "
-                         "(%llu bytes) st=0x%x->0x%x res=0x%x->0x%x\n",
-                         delivered, slot, static_cast<unsigned long long>(item),
-                         act.relPath.c_str(), static_cast<unsigned long long>(size),
-                         snap.state, stA, snap.result, resA);
+                         "fl: [archive-ops] KICK-SPAWN #%d slot=%d "
+                         "item=0x%llx %s (%llu bytes) st=0x%x res=0x%x "
+                         "-> dedicated thread\n",
+                         delivered, slot,
+                         static_cast<unsigned long long>(item),
+                         act.relPath.c_str(),
+                         static_cast<unsigned long long>(size), snap.state,
+                         snap.result);
         } else if ((act.kind == K::GapMissing || act.kind == K::GapBadUrl) &&
                    gapLogs <= 20 && snap.state < 5) {
             ++gapLogs;
@@ -1362,8 +1458,8 @@ void DeliverPendingOps(uint64_t loadBias) {
                                     uint64_t, uint64_t, uint64_t, uint64_t);
                                 struct KickCtx4 { uint64_t futexObj; uint8_t flag; };
                                 KickCtx4 ctx4{};
-                                ctx4.futexObj = 0xfae148ull + 0x1000ull;
-                                ctx4.flag = 1;
+                                ctx4.futexObj = 0xfae148ull + loadBias;
+                                ctx4.flag = 0;
                                 static int stepLogs = 0;
                                 if (stepLogs < 8) {
                                     ++stepLogs;
@@ -1373,9 +1469,28 @@ void DeliverPendingOps(uint64_t loadBias) {
                                                  static_cast<unsigned long long>(work),
                                                  static_cast<unsigned long long>(sub2));
                                 }
-                                reinterpret_cast<StepFn>(0x218770ull + loadBias)(
-                                    0x11120d0ull + loadBias, work, 0,
-                                    reinterpret_cast<uint64_t>(&ctx4));
+                                uint64_t workVtable = 0, releaseTarget = 0;
+                                ReadU64(work, &workVtable);
+                                if (workVtable > 0x10000ull)
+                                    ReadU64(workVtable + 0x10, &releaseTarget);
+                                if (HasValidMovieRelease(workVtable, releaseTarget)) {
+                                    using MutexFn = void (FL_SYSV_ABI*)(uint64_t);
+                                    reinterpret_cast<MutexFn>(0xa690a0ull + loadBias)(ctx4.futexObj);
+                                    ++*reinterpret_cast<uint32_t*>(ctx4.futexObj + 8);
+                                    ctx4.flag = 1;
+                                    reinterpret_cast<StepFn>(0x218770ull + loadBias)(
+                                        0x11120d0ull + loadBias, work, 0,
+                                        reinterpret_cast<uint64_t>(&ctx4));
+                                    if (ctx4.flag && --*reinterpret_cast<uint32_t*>(ctx4.futexObj + 8) == 0)
+                                        reinterpret_cast<MutexFn>(0xa690b0ull + loadBias)(ctx4.futexObj);
+                                } else {
+                                    static int invalidReleaseLogs = 0;
+                                    if (invalidReleaseLogs++ < 8) std::fprintf(stderr,
+                                                 "fl: [archive-ops] MOVIE-STEP deferred invalid release target work=0x%llx vtable=0x%llx release=0x%llx\n",
+                                                 static_cast<unsigned long long>(work),
+                                                 static_cast<unsigned long long>(workVtable),
+                                                 static_cast<unsigned long long>(releaseTarget));
+                                }
                             }
                         }
                     }

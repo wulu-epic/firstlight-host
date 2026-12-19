@@ -97,7 +97,7 @@ bool Fios2Mount::AddArchiveMount(const std::string& guestMount,
     auto* st = archiveState_.get();
     std::lock_guard lock(st->mutex);
     for (const auto& a : st->archives) {
-        if (a->mount == guestMount) {
+        if (a->mount == guestMount && a->origin == hostPsarcPath) {
             if (err != nullptr) *err = "fios2: archive already mounted at '" + guestMount + "'";
             return false;
         }
@@ -134,25 +134,26 @@ bool Fios2Mount::ResolveImpl(const std::string& relPath, std::string* out,
     // entry name (with its leading '/') matches the archive's manifest.
     auto* st = archiveState_.get();
     std::shared_ptr<const ArchiveMount> hit;
+    size_t idx = 0;
+    std::string entryName;
     {
         std::lock_guard lock(st->mutex);
         for (const auto& a : st->archives) {
             if (relPath.size() > a->mount.size() + 1 &&
                 relPath.compare(0, a->mount.size(), a->mount) == 0 &&
                 relPath[a->mount.size()] == '/') {
-                hit = a;
-                break;
+                const std::string candidate = relPath.substr(a->mount.size());
+                size_t candidateIndex = 0;
+                if (a->reader.FindEntry(candidate, &candidateIndex) &&
+                    (!hit || a->mount.size() > hit->mount.size())) {
+                    hit = a;
+                    idx = candidateIndex;
+                    entryName = candidate;
+                }
             }
         }
     }
     if (hit != nullptr) {
-        const std::string entryName = relPath.substr(hit->mount.size());
-        size_t idx = 0;
-        if (!hit->reader.FindEntry(entryName, &idx)) {
-            if (err != nullptr)
-                *err = "fios2: not in archive '" + hit->origin + "': '" + entryName + "'";
-            return false;
-        }
         const std::string cacheKey = hit->mount + entryName;
         {
             std::lock_guard lock(st->extractMutex);

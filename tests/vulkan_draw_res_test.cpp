@@ -1,5 +1,22 @@
 #include "gpu/vulkan_draw.h"
+#include "gpu/nonzero_scan.h"
 #include "test_harness.h"
+#include <vector>
+
+TEST(vulkan_producer_nonzero_scan_finds_exact_first_byte) {
+    std::vector<uint8_t> bytes(8195, 0);
+    size_t offset = 77;
+    CHECK(!fl::gpu::FirstNonZero(bytes.data() + 1, 8194, &offset));
+    CHECK_EQ(offset, 77u);
+    bytes[4097] = 2;
+    bytes[8194] = 1;
+    CHECK(fl::gpu::FirstNonZero(bytes.data() + 1, 8194, &offset));
+    CHECK_EQ(offset, 4096u);
+    bytes[4097] = 0;
+    CHECK(fl::gpu::FirstNonZero(bytes.data() + 1, 8194, &offset));
+    CHECK_EQ(offset, 8193u);
+    CHECK(!fl::gpu::FirstNonZero(bytes.data(), 0, &offset));
+}
 
 TEST(vulkan_draw_readback_prefers_cached_coherent_memory) {
     constexpr VkMemoryPropertyFlags required =

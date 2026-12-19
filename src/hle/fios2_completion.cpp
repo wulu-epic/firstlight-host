@@ -15,6 +15,8 @@
 namespace fl::hle {
 namespace {
 
+thread_local unsigned g_completionWorkerId = 0;
+
 struct Pending {
     Fios2Callback cb;
     void* userPtr;
@@ -51,10 +53,11 @@ void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
                             int32_t status) {
     if (cb == nullptr) return;
     {
-        static unsigned enqueueLogged = 0;
-        if (enqueueLogged++ < 300) {
+        static std::atomic<unsigned> enqueueLogged{0};
+        const unsigned n = enqueueLogged.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 300) {
             FL_LOG("[g12-fios2] enqueue #%u cb=%p user=%llx",
-                   enqueueLogged, reinterpret_cast<void*>(
+                   n, reinterpret_cast<void*>(
                                       reinterpret_cast<uintptr_t>(cb)),
                    static_cast<unsigned long long>(
                        reinterpret_cast<uintptr_t>(userPtr)));
@@ -68,7 +71,7 @@ void Fios2EnqueueCompletion(Fios2Callback cb, void* userPtr, Fios2Op op,
     WorkCv().notify_all();
 }
 
-void Fios2PumpCompletions() {
+static void PumpCompletions(bool one) {
     if (Pumping()) return;
     Pumping() = true;
     // Drain to a local snapshot so a completion that enqueues more work
@@ -76,7 +79,12 @@ void Fios2PumpCompletions() {
     std::vector<Pending> batch;
     {
         std::lock_guard<std::mutex> lock(WorkMutex());
-        batch.swap(Queue());
+        if (one && !Queue().empty()) {
+            batch.push_back(Queue().front());
+            Queue().erase(Queue().begin());
+        } else if (!one) {
+            batch.swap(Queue());
+        }
     }
     for (const Pending& p : batch) {
         // The completion is guest code; the host blocking primitives above
@@ -90,17 +98,66 @@ void Fios2PumpCompletions() {
         // callback: always log the slow ones, bound the rest.
         const auto cbStart = std::chrono::steady_clock::now();
         {
-            static unsigned deliveryLogged = 0;
-            if (deliveryLogged++ < 300) {
-                FL_LOG("[g12-fios2] deliver #%u cb=%p user=%llx",
-                       deliveryLogged,
+            static std::atomic<unsigned> deliveryLogged{0};
+            const unsigned n = deliveryLogged.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 300) {
+                FL_LOG("[g12-fios2] deliver #%u worker=%u cb=%p user=%llx",
+                       n, g_completionWorkerId,
                        reinterpret_cast<void*>(
                            reinterpret_cast<uintptr_t>(p.cb)),
                        static_cast<unsigned long long>(
                            reinterpret_cast<uintptr_t>(p.userPtr)));
             }
         }
+        // G12-254: TEMPORARY diagnostic (remove once the wedge is named).
+        // The completion callback that never returns stalls the worker and
+        // every later delivery (G12-251/252). The post-return SLOW check
+        // never fires for a never-returning callback, so arm a stall dump:
+        // if the callback is still running after 3s, print the WORKER's
+        // own stack window (raw RSP walk - the guest return addresses in
+        // it name the blocking call; guest vaddr = host - 0x10000).
+#if 0  // G12-271: unsafe lifetime/stack scan; also clobbers guest TLS.
+        std::atomic<bool>* stallDone = new std::atomic<bool>(false);
+        {
+            volatile uint64_t anchor = 0;
+            const uint64_t workerRsp =
+                reinterpret_cast<uint64_t>(&anchor);  // inside the worker's frame
+            auto* done = stallDone;
+            std::thread([done, cb = p.cb, user = p.userPtr, workerRsp]() {
+                for (int i = 0; i < 6 && !done->load(); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (!done->load()) {
+                    FL_LOG("[g12-fios2] callback STUCK >3s cb=%p user=%llx",
+                           reinterpret_cast<void*>(
+                               reinterpret_cast<uintptr_t>(cb)),
+                           static_cast<unsigned long long>(
+                               reinterpret_cast<uintptr_t>(user)));
+                    // Walk the WORKER's stack around the anchored frame:
+                    // the blocking call is DEEPER (lower addresses), the
+                    // established chain is above. Guest code addrs appear
+                    // as (guest + 0x10000) - print those.
+                    for (int64_t off = -2400; off < 320; off += 2) {
+                        const uint64_t addr =
+                            workerRsp + static_cast<uint64_t>(off) * 8;
+                        uint64_t v = 0;
+                        std::memcpy(&v, reinterpret_cast<void*>(addr), 8);
+                        if (v >= 0x100000ull && v < 0xB00000ull)
+                            FL_LOG("[g12-fios2] stuck-stack rsp%+06lld: "
+                                   "guest 0x%llx",
+                                   static_cast<long long>(off * 8),
+                                   static_cast<unsigned long long>(v -
+                                       0x10000ull));
+                    }
+                }
+                delete done;
+            }).detach();
+        }
+#endif
         p.cb(p.userPtr, p.op, 1, p.status);
+        FL_LOG("[g12-fios2] returned worker=%u cb=%p user=%llx op=%d status=%d",
+               g_completionWorkerId, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(p.cb)),
+               static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p.userPtr)),
+               p.op, p.status);
         const auto cbMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - cbStart)
@@ -115,6 +172,8 @@ void Fios2PumpCompletions() {
     }
     Pumping() = false;
 }
+
+void Fios2PumpCompletions() { PumpCompletions(false); }
 
 size_t Fios2PendingCompletions() {
     std::lock_guard<std::mutex> lock(WorkMutex());
@@ -132,9 +191,11 @@ void Fios2CompletionReset() {
 namespace {
 std::atomic<bool> g_workerOn{false};
 std::atomic<bool> g_workerRun{false};
-std::thread* g_worker = nullptr;
+std::thread* g_workers[3] = {};
 
-void Fios2CompletionWorkerBody() {
+void Fios2CompletionWorkerBody(unsigned workerId) {
+    g_completionWorkerId = workerId;
+    const bool runHooks = workerId == 1;
     // G12-143: become a real guest thread. This worker delivers GUEST
     // callbacks (p.cb below); with no recorded TCB its FS.base was the
     // host TEB, so guest TLS accesses silently hit Windows' TEB - the
@@ -160,11 +221,11 @@ void Fios2CompletionWorkerBody() {
             std::unique_lock<std::mutex> lock(WorkMutex());
             WorkCv().wait_for(lock, std::chrono::milliseconds(2));
         }
-        if (Fios2PendingCompletions() > 0) Fios2PumpCompletions();
+        if (Fios2PendingCompletions() > 0) PumpCompletions(true);
         // G6-25: while the guest is parked (frames not flowing),
         // fire the pure host-side registry wake so the engine's
         // parked workers wake up and drive their own pump loop.
-        RunHostWakeHookIfParked();
+        if (runHooks) RunHostWakeHookIfParked();
         // G12-143b: while parked, drive the engine-op pump from here.
         // This worker carries a legal guest TCB (above), so the pump's
         // guest calls (the FUN_00386e90 advance, the archive kicks)
@@ -172,14 +233,14 @@ void Fios2CompletionWorkerBody() {
         // thread could never satisfy before. GuestPumpTick's guard +
         // throttle + frame gate all apply; only NoteFrameTick is
         // omitted (the worker must not fake frame flow).
-        WorkerPumpTick();
+        if (runHooks) WorkerPumpTick();
         // G12-139: the park diagnostic. When frames are parked the
         // hook fires every 2ms - its ABSENCE in a parked tail means
         // THIS loop is stuck (inside a callback above). A bounded
         // heartbeat makes the stuck-vs-dead distinction visible.
         {
             static unsigned heartbeat = 0;
-            if (++heartbeat % 1000 == 0) {  // ~2s cadence
+            if (runHooks && ++heartbeat % 1000 == 0) {  // ~2s cadence
                 FL_LOG("[g12-fios2] worker heartbeat %u pending=%zu",
                        heartbeat, Fios2PendingCompletions());
             }
@@ -206,16 +267,22 @@ void Fios2CompletionStartWorker() {
     // engine's locks (the game's callback does) never re-enters them from
     // inside a game-side wait. Owned (stop-able for tests): the process
     // normally never stops it.
-    g_worker = new std::thread(Fios2CompletionWorkerBody);
+    // A callback can wait for another Fios operation whose completion must
+    // be delivered independently. Each worker owns its own guest TLS.
+    g_workers[0] = new std::thread(Fios2CompletionWorkerBody, 1);
+    g_workers[1] = new std::thread(Fios2CompletionWorkerBody, 2);
+    g_workers[2] = new std::thread(Fios2CompletionWorkerBody, 3);
 }
 
 void Fios2CompletionStopWorkerForTest() {
     if (!g_workerOn.exchange(false)) return;
     g_workerRun.store(false);
     WorkCv().notify_all();
-    g_worker->join();
-    delete g_worker;
-    g_worker = nullptr;
+    for (auto*& worker : g_workers) {
+        worker->join();
+        delete worker;
+        worker = nullptr;
+    }
 }
 
 namespace {

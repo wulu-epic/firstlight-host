@@ -24,10 +24,17 @@ struct SpawnCtx {
 // SysV guest-entry wrapper: establish THIS thread's TLS, run the guest
 // entry, then release the block. The block lives exactly as long as the
 // entry call, which covers every fs-relative access the entry can make.
+// G12-270: save and restore the host FS.base around the entry - without
+// the restore the thread's EXIT path (the CRT's thread-detach: its own
+// TLS/locale maps) runs with FS = the guest TCB and crashes in the
+// CRT's unordered_map destructor (the G12-265/268/269 SIGSEGVs: the
+// one-shot kick/poll threads exit; the never-exiting worker couldn't).
 void* FL_SYSV_ABI SpawnedWithTls(void* raw) {
     auto* ctx = static_cast<SpawnCtx*>(raw);
+    void* hostFs = fl::host::GetThreadPointer();
     if (ctx->haveTls) fl::host::SetThreadPointer(ctx->tls.tcb);
     void* r = ctx->fn != nullptr ? ctx->fn(ctx->arg) : nullptr;
+    if (hostFs != nullptr) fl::host::SetThreadPointer(hostFs);  // the CRT's exit needs its own base
     if (ctx->haveTls) FreeThreadTls(&ctx->tls);
     delete ctx;
     return r;

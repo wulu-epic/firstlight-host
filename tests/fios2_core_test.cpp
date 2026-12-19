@@ -2,6 +2,10 @@
 // Time units are host-internal and only need mutual consistency (deadlines
 // are computed as now + interval); pinned here.
 #include <cstdint>
+#include <atomic>
+#include <array>
+#include <barrier>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -84,6 +88,41 @@ TEST(fios2_handle_family_roundtrips_a_file) {
     fs::remove_all(dir, ec);
 }
 
+TEST(fios2_concurrent_preads_keep_offsets_independent) {
+    namespace fs = std::filesystem;
+    constexpr int kWorkers = 8, kBlock = 4096, kIterations = 400;
+    const fs::path dir = fs::temp_directory_path() / "fios2_parallel_pread";
+    fs::create_directories(dir);
+    {
+        std::ofstream f(dir / "data.bin", std::ios::binary);
+        for (int i = 0; i < kWorkers; ++i) f << std::string(kBlock, char('A' + i));
+    }
+    fl::hle::Fios2ResetForTest();
+    fl::hle::Fios2Mount mount;
+    CHECK(mount.AddLayer(dir.string()));
+    fl::hle::Fios2SetMount(mount);
+    uint32_t fh = 0;
+    CHECK_EQ(fl::hle::Fios2FHOpenSync(nullptr, &fh, "data.bin", nullptr), 0);
+    std::atomic<bool> correct{true};
+    std::barrier ready(kWorkers);
+    std::array<std::thread, kWorkers> threads;
+    for (int i = 0; i < kWorkers; ++i) threads[i] = std::thread([&, i] {
+        ready.arrive_and_wait();
+        for (int j = 0; j < kIterations; ++j) {
+            std::array<char, 128> buf{};
+            auto op = fl::hle::Fios2SubmitPread(nullptr, fh, buf.data(), int(buf.size()), i * kBlock);
+            if (fl::hle::Fios2OpGetActualCount(op) != int64_t(buf.size())) correct = false;
+            for (char c : buf) if (c != char('A' + i)) correct = false;
+            fl::hle::Fios2OpDelete(op);
+        }
+    });
+    for (auto& thread : threads) thread.join();
+    CHECK(correct.load());
+    CHECK_EQ(fl::hle::Fios2FHTell(fh), 0);
+    CHECK_EQ(fl::hle::Fios2FHCloseSync(nullptr, fh), 0);
+    std::error_code ec; fs::remove_all(dir, ec);
+}
+
 TEST(fios2_offsets_round_trip_above_2gb) {
     // TDD for the 64-bit offset fix: std::fseek/std::ftell take 32-bit
     // long on Windows, so a seek past 2^31 truncates SILENTLY and the
@@ -158,10 +197,11 @@ TEST(fios2_file_exists_sync_call_site_contract) {
 }  // namespace
 
 TEST(archive_mount_buffer_size_is_deterministic) {
-    const int64_t a = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr);
-    const int64_t b = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr);
-    CHECK_EQ(a, b);
-    CHECK(a >= 0x1000);
+    const auto a = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr, "a", nullptr);
+    const auto b = fl::hle::SceFiosArchiveGetMountBufferSize(nullptr, "b", nullptr);
+    CHECK(a > 0);
+    CHECK(b > 0);
+    CHECK_EQ(fl::hle::Fios2OpGetActualCount(a), fl::hle::Fios2OpGetActualCount(b));
 }
 
 // Investigation 13 contract: archiveMount registers the psarc's contents
@@ -249,11 +289,11 @@ TEST(archive_mount_returns_success) {
     fl::hle::Fios2SetMount(mount);
 
     int32_t out = -1;
-    CHECK_EQ(fl::hle::SceFiosArchiveMount(&out, "/in_archive",
-                                          "/app0/data.psarc", nullptr, 0, 0,
-                                          nullptr),
-             0);
-    CHECK_EQ(out, 0);
+    const auto op = fl::hle::SceFiosArchiveMount(nullptr, &out, "/app0/data.psarc",
+                                                  "/in_archive", nullptr, 0, nullptr);
+    CHECK(op > 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(op), 0);
+    CHECK(out > 0);
     CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
     std::string resolved, err;
     CHECK(fl::hle::Fios2GetMount().Resolve(
@@ -264,10 +304,11 @@ TEST(archive_mount_returns_success) {
     CHECK_EQ(got, body);
     // A missing psarc fails honestly (enoent class), no fake mount.
     int32_t out2 = 0;
-    const int32_t rc2 = fl::hle::SceFiosArchiveMount(
-        &out2, "/other", "/app0/missing.psarc", nullptr, 0, 0, nullptr);
-    CHECK(rc2 != 0);
-    CHECK_EQ(out2, rc2);
+    const auto op2 = fl::hle::SceFiosArchiveMount(
+        nullptr, &out2, "/app0/missing.psarc", "/other", nullptr, 0, nullptr);
+    CHECK(op2 > 0);
+    CHECK(fl::hle::Fios2OpWait(op2) < 0);
+    CHECK_EQ(out2, 0);
     CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
     CHECK_EQ(fl::hle::SceFiosArchiveUnmount(nullptr, nullptr), 0);
     std::error_code ec;

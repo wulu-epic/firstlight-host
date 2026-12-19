@@ -13,10 +13,11 @@ namespace fl::hle {
 
 // Archive mount family (contracts pinned at guest 0x9f756..0x9f7a3 - see
 // libfios2.cpp).  Exported for tests.
-int64_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(void* params);
-int32_t FL_SYSV_ABI SceFiosArchiveMount(void* out, const char* mountPath,
-                                        const char* archivePath, void* buffer,
-                                        int64_t p8, int64_t p9, void* params);
+int32_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(const void* attr, const char* path,
+                                                     const void* params);
+int32_t FL_SYSV_ABI SceFiosArchiveMount(const void* attr, int32_t* outArchive,
+                                        const char* archivePath, const char* mountPath,
+                                        void* buffer, int64_t bufferSize, const void* params);
 int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b);
 
 void InstallLibFios2(fl::nids::Registry* reg);

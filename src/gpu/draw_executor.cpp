@@ -2,6 +2,9 @@
 
 #include "base/log.h"
 
+#include <atomic>
+#include <cstdlib>
+#include <mutex>
 #include <utility>
 
 namespace fl::gpu {
@@ -46,6 +49,65 @@ uint64_t PacketAddress(uint32_t lo, uint32_t hi) {
 void FrameExecutor::Packet(const Pm4Packet& packet) {
     const bool extentFollows = std::exchange(expectColorExtent_, false);
     if (packet.dwords == nullptr || packet.count == 0) return;
+    // Read-only discriminator for the missing #11 entry surface. Packet
+    // payloads are not decoded here: a matching pair is only a candidate
+    // address until the packet's own layout and selectors are established.
+    static const bool traceTarget = std::getenv("FL_DIAG_GPU_TARGET") != nullptr;
+    const auto traceTargetDraw = [&](const DrawPlan& plan) {
+        if (!traceTarget) return;
+        unsigned slot = 0;
+        if (plan.mrtBasePage == 0x17a1f00u) slot = 0;
+        else if (plan.mrtBasePage == 0x00ebd700u) slot = 1;
+        else if (plan.mrtBasePage == 0x17c9d00u) slot = 2;
+        else if (plan.mrtBasePage == 0x17d9c00u) slot = 3;
+        else return;
+        static std::atomic<unsigned> draws[4]{};
+        const unsigned n = draws[slot].fetch_add(1) + 1;
+        static std::mutex seenMutex;
+        static uint64_t seen[4][64]{};
+        bool newShader = false;
+        {
+            std::lock_guard lock(seenMutex);
+            if (plan.psProgramAddress != 0) {
+                unsigned i = 0;
+                while (i < 64 && seen[slot][i] != 0 && seen[slot][i] != plan.psProgramAddress) ++i;
+                if (i < 64 && seen[slot][i] == 0) {
+                    seen[slot][i] = plan.psProgramAddress;
+                    newShader = true;
+                }
+            }
+        }
+        if (n > 32 && !newShader && ((n & (n - 1)) != 0 || n > 65536)) return;
+        FL_LOG("[gpu-target-draw] n=%u page=%x kind=%u vs=%llx ps=%llx input=%x extent=%ux%u cbinfo=%x count=%u prim=%x blend=%x psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+               n, plan.mrtBasePage, static_cast<unsigned>(plan.kind),
+               static_cast<unsigned long long>(plan.vsProgramAddress),
+               static_cast<unsigned long long>(plan.psProgramAddress),
+               plan.sampledSurfacePage, plan.color0.width, plan.color0.height, plan.color0.info,
+               plan.vertexCount, plan.primitiveType, plan.blendControl,
+               plan.userDataPs[0], plan.userDataPs[1], plan.userDataPs[2], plan.userDataPs[3],
+               plan.userDataPs[4], plan.userDataPs[5], plan.userDataPs[6], plan.userDataPs[7],
+               plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11]);
+    };
+    if (traceTarget && (packet.opcode == 0x50 || packet.opcode == 0x40 ||
+                        packet.opcode == 0x15 || packet.opcode == 0x37)) {
+        constexpr uint64_t lo = 0x17a1f0000ull, hi = lo + 0x1000000ull;
+        bool match = false;
+        for (uint32_t i = 0; i < packet.count; ++i) {
+            const uint64_t candidate = i + 1 < packet.count
+                ? PacketAddress(packet.dwords[i], packet.dwords[i + 1]) : 0;
+            const uint64_t pageCandidate = uint64_t{packet.dwords[i]} << 8;
+            match |= (candidate >= lo && candidate < hi) ||
+                     (pageCandidate >= lo && pageCandidate < hi);
+        }
+        static std::atomic<unsigned> matches{0}, dispatches{0};
+        if ((match && matches.fetch_add(1) < 32) ||
+            (packet.opcode == 0x15 && dispatches.fetch_add(1) < 8)) {
+            const auto word = [&](uint32_t i) { return i < packet.count ? packet.dwords[i] : 0u; };
+            FL_LOG("[gpu-target] op=%02x count=%u candidate=%d words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                   packet.opcode, packet.count, match ? 1 : 0,
+                   word(0), word(1), word(2), word(3), word(4), word(5), word(6), word(7));
+        }
+    }
     // GNM sends exact dimensions after a complete color target setup.
     // Pitch and slice encode padded storage rather than the draw extent.
     if (extentFollows && packet.header == 0xc0001000u && packet.count == 1) {
@@ -177,6 +239,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         plan.indexAddress = PacketAddress(packet.dwords[1], packet.dwords[2]);
         plan.vertexCount = packet.dwords[3];
         plan.drawInitiator = packet.dwords[4];
+        traceTargetDraw(plan);
         plans_.push_back(plan);
         return;
     }
@@ -189,6 +252,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         plan.indirectBaseVertexSgpr = packet.dwords[1] & 0xffffu;
         plan.indirectStartInstanceSgpr = packet.dwords[2] & 0xffffu;
         plan.drawInitiator = packet.dwords[3];
+        traceTargetDraw(plan);
         plans_.push_back(plan);
         return;
     }
@@ -198,6 +262,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         DrawPlan plan = state_;
         plan.vertexCount = packet.dwords[0];
         plan.drawInitiator = packet.dwords[1];
+        traceTargetDraw(plan);
         plans_.push_back(plan);
         FL_LOG("[g5-exec] draw #%zu count=%u init=%x yuv=%x mrt=%x "
                "cb=%x/%x/%x/%x/%x extent=%ux%u prim=%x blend=%x ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",

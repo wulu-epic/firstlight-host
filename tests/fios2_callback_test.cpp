@@ -109,6 +109,51 @@ TEST(fios2_callback_fires_on_open_success) {
     CHECK_EQ(g_rec.code, 0);
 }
 
+TEST(fios2_archive_buffer_size_returns_op_and_deferred_size) {
+    Fixture fx;
+    fl::nids::Registry reg;
+    fl::hle::InstallLibFios2(&reg);
+    using Fn = fl::hle::Fios2Op(FL_SYSV_ABI*)(const void*, const char*, const void*);
+    auto fn = reinterpret_cast<Fn>(reg.Resolve({"libSceFios2", "libSceFios2",
+        fl::nids::NidValue("sceFiosArchiveGetMountBufferSize")}));
+    CHECK(fn != nullptr);
+    if (!fn) return;
+    const auto attr = fx.Attr();
+    const auto op = fn(&attr, "/app0/art/x.bin", nullptr);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(op), 0);
+    CHECK_EQ(fl::hle::Fios2OpGetActualCount(op), 0x1000);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.opHandle, op);
+    CHECK_EQ(g_rec.code, 0);
+}
+
+TEST(fios2_archive_mount_defers_failure_to_operation_callback) {
+    Fixture fx;
+    fl::nids::Registry reg;
+    fl::hle::InstallLibFios2(&reg);
+    using Fn = fl::hle::Fios2Op(FL_SYSV_ABI*)(const void*, int32_t*, const char*,
+        const char*, void*, int64_t, const void*);
+    auto fn = reinterpret_cast<Fn>(reg.Resolve({"libSceFios2", "libSceFios2",
+        fl::nids::NidValue("sceFiosArchiveMount")}));
+    CHECK(fn != nullptr);
+    if (!fn) return;
+    auto attr = fx.Attr();
+    int32_t mount = -1;
+    const auto op = fn(&attr, &mount, "/app0/art/missing.psarc", "/in_archive",
+                       nullptr, 0, nullptr);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 0);
+    CHECK(fl::hle::Fios2OpWait(op) < 0);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK_EQ(g_rec.opHandle, op);
+    CHECK(g_rec.code < 0);
+    CHECK(attr.callback == &Recorder);
+}
+
 TEST(fios2_stat_import_returns_metadata_and_defers_completion) {
     Fixture fx;
     fl::nids::Registry reg;

@@ -96,6 +96,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {0, 0}, {0, 6, 1, true}, {12, 7}};
   static constexpr fl::shaders::PsResourceBinding kProduceScalars[] = {
       {8, 3}, {12, 8}};
+  static constexpr fl::shaders::PsResourceBinding kCombineImages[] = {
+      {0, 0}, {8, 6}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
@@ -106,6 +108,13 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.images = kMenu11Images;
       psIface.samplers = kMenu11Samplers;
       psIface.scalarBuffers = kMenu11Scalars;
+    } else if (psAddr == 0x16da8ab00ull) {
+      psIface.images = kCompositeImages;
+      psIface.samplers = kChainSamplers;
+      psIface.scalarBuffers = kChainScalars;
+    } else if (psAddr == 0x16da83100ull) {
+      psIface.images = kCombineImages;
+      psIface.scalarBuffers = kProduceScalars;
     } else if (psAddr == 0x16da8d500ull) {
       psIface.images = kCompositeImages;
       psIface.scalarBuffers = kHdrScalars;

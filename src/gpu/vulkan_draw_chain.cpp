@@ -84,6 +84,7 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
                         kChainTargets, stageBytes());
     return false;
   }
+  std::lock_guard<std::mutex> submitLock(submitM_);
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
@@ -103,6 +104,7 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
                                        size_t bytes, uint32_t w,
                                        uint32_t h) {
   if (!alive() || dormant() || outBgra == nullptr) return false;
+  std::lock_guard<std::mutex> submitLock(submitM_);
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
@@ -119,6 +121,7 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
 bool VulkanDrawRenderer::ChainUploadTarget(uint64_t page, int w, int h,
                                            const void* bgra, size_t bytes) {
   if (!alive() || dormant() || bgra == nullptr || bytes == 0) return false;
+  std::lock_guard<std::mutex> submitLock(submitM_);
   {
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
@@ -178,6 +181,16 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         }
       }
     }
+    if (route.cls == ChainPassClass::kHdrCombine || route.cls == ChainPassClass::kHdrFilter) {
+      static bool combineLogged = false, filterLogged = false;
+      bool& logged = route.cls == ChainPassClass::kHdrCombine ? combineLogged : filterLogged;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[g12-hdr-pass] cls=%u failure stage=%s vkrc=%d (%s)",
+               static_cast<unsigned>(route.cls), job_.failureStage,
+               static_cast<int>(rc), rc == kNoVkResult ? "not a Vulkan result" : VkResultString(rc));
+      }
+    }
     LogAtlasFailureOnce(job_.plan, route, job_.failureStage, chainCount_,
                         kChainTargets, stageBytes());
     return false;
@@ -188,7 +201,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       route.cls == ChainPassClass::kHdrComposite ||
               route.cls == ChainPassClass::kProduce ||
               route.cls == ChainPassClass::kMenuProducer ||
-              route.cls == ChainPassClass::kAtlasHdr
+              route.cls == ChainPassClass::kAtlasHdr ||
+              route.cls == ChainPassClass::kHdrCombine ||
+              route.cls == ChainPassClass::kHdrFilter
           ? VK_FORMAT_R16G16B16A16_SFLOAT : kChainFormat;
   if (!EnsureObjects(w, h, targetFormat)) return fail("ensure render objects");
   // ADR-023: the first pipeline compile runs in the canary child; a
@@ -210,6 +225,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   VkImageView inputView = VK_NULL_HANDLE;
   bool sampleBarrier = false;
   VkImage sampleImage = VK_NULL_HANDLE;
+  ChainTarget* combineSecond = nullptr;
   if (route.cls == ChainPassClass::kProduce) {
     // The producer's three epoch images + two scalar buffers (its
     // entry view rides EnsureChainInputs's inputView slot; the s8
@@ -221,10 +237,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     inputView = entryView;
   } else if (route.cls == ChainPassClass::kComposite ||
-      route.cls == ChainPassClass::kHdrComposite || route.cls == ChainPassClass::kAtlasHdr) {
+      route.cls == ChainPassClass::kHdrComposite || route.cls == ChainPassClass::kAtlasHdr ||
+      route.cls == ChainPassClass::kHdrCombine || route.cls == ChainPassClass::kHdrFilter) {
     auto* in = FindChainTarget(route.inputPage);
     const bool hdrInput = route.cls == ChainPassClass::kHdrComposite ||
-                          route.cls == ChainPassClass::kAtlasHdr;
+                          route.cls == ChainPassClass::kAtlasHdr ||
+                          route.cls == ChainPassClass::kHdrCombine ||
+                          route.cls == ChainPassClass::kHdrFilter;
     if (in == nullptr || !in->valid || (hdrInput &&
                           in->format != VK_FORMAT_R16G16B16A16_SFLOAT))
       return fail("composite input target missing or incompatible");
@@ -272,19 +291,86 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
   }
-  if (route.cls == ChainPassClass::kAtlasHdr) {
-    if (menu11Linear_ == VK_NULL_HANDLE) {
+  if (route.cls == ChainPassClass::kHdrCombine) {
+    if (!fl::hle::ReadableRange(route.descPtrAddr, 64))
+      return fail("combine descriptor table unreadable");
+    uint32_t table[16]{};
+    std::memcpy(table, reinterpret_cast<const void*>(route.descPtrAddr), sizeof(table));
+    const auto desc = DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(table, 8));
+    if (!desc || desc->type != 9 || desc->depth != 1 || desc->dataFormat != 12 ||
+        desc->numberFormat != 7 || desc->baseLevel != 0 || desc->lastLevel != 0 ||
+        (desc->baseAddress >> 8) == job_.chainTargetPage)
+      return fail("combine second image descriptor");
+    const auto& s = desc->destinationSelect;
+    const bool identity = s[0] == 4 && s[1] == 5 && s[2] == 6 && s[3] == 7;
+    const bool swap = s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7;
+    if (!identity && !swap) return fail("combine second image swizzle");
+    combineSecond = FindChainTarget(desc->baseAddress >> 8);
+    if (!combineSecond || !combineSecond->valid ||
+        combineSecond->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+        combineSecond->w != static_cast<int>(desc->width) ||
+        combineSecond->h != static_cast<int>(desc->height))
+      return fail("combine second target missing or incompatible");
+    VkImageView secondView = combineSecond->view;
+    if (swap) {
+      if (combineSecond->swapView == VK_NULL_HANDLE) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = combineSecond->img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = combineSecond->format;
+        vi.components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                         VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &combineSecond->swapView) != VK_SUCCESS)
+          return fail("combine second image view");
+      }
+      secondView = combineSecond->swapView;
+    }
+    constexpr size_t kS2Bytes = 256;
+    if (produceS2Buf_ == VK_NULL_HANDLE) {
+      if (!AllocBuffer(kS2Bytes, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                       &produceS2Buf_, &produceS2Mem_, &produceS2Map_))
+        return fail("combine table buffer");
+      VkBufferViewCreateInfo vi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+      vi.buffer = produceS2Buf_;
+      vi.format = VK_FORMAT_R32_UINT;
+      vi.range = kS2Bytes;
+      if (rt_.vkCreateBufferView(device_, &vi, nullptr, &produceS2View_) != VK_SUCCESS)
+        return fail("combine table buffer view");
+    }
+    std::memcpy(produceS2Map_, table, sizeof(table));
+    VkDescriptorImageInfo image{};
+    image.imageView = secondView;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = dset_;
+    writes[0].dstBinding = 6;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[0].descriptorCount = 1;
+    writes[0].pImageInfo = &image;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = dset_;
+    writes[1].dstBinding = 8;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[1].descriptorCount = 1;
+    writes[1].pTexelBufferView = &produceS2View_;
+    rt_.vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+  }
+  if (route.cls == ChainPassClass::kAtlasHdr || route.cls == ChainPassClass::kHdrFilter) {
+    VkSampler* sampler = route.texPointSampler ? &menu11Point_ : &menu11Linear_;
+    if (*sampler == VK_NULL_HANDLE) {
       VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-      si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+      si.magFilter = si.minFilter = route.texPointSampler ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
       si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
       si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
       si.maxLod = 15.99609375f;
       si.maxAnisotropy = 1.0f;
-      if (rt_.vkCreateSampler(device_, &si, nullptr, &menu11Linear_) != VK_SUCCESS)
+      if (rt_.vkCreateSampler(device_, &si, nullptr, sampler) != VK_SUCCESS)
         return fail("HDR atlas sampler");
     }
     VkDescriptorImageInfo info{};
-    info.sampler = menu11Linear_;
+    info.sampler = *sampler;
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = dset_;
     write.dstBinding = 1;
@@ -388,7 +474,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   if ((route.cls == ChainPassClass::kComposite ||
        route.cls == ChainPassClass::kHdrComposite ||
-       route.cls == ChainPassClass::kAtlasHdr) && sampleBarrier) {
+       route.cls == ChainPassClass::kAtlasHdr ||
+       route.cls == ChainPassClass::kHdrCombine ||
+       route.cls == ChainPassClass::kHdrFilter) && sampleBarrier) {
     Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -397,6 +485,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (auto* in = FindChainTarget(route.inputPage)) {
       in->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
+  }
+  if (combineSecond && combineSecond->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+    Barrier(rt_, cmd_, combineSecond->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    combineSecond->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   VkClearValue clear{};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
