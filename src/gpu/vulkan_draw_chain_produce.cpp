@@ -52,6 +52,9 @@ VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
     if (dataFormat == 4 && numberFormat == 7)
         return VK_FORMAT_R32_SFLOAT;
     if (dataFormat == 1 && numberFormat == 4) return VK_FORMAT_R8_UINT;
+    if (dataFormat == 1 && numberFormat == 0)
+        return VK_FORMAT_R8_UNORM;  // the copy's 64x64 table slot
+                                    // (cbf9d0, G12-348)
     if (dataFormat == 12 && numberFormat == 7)
         return VK_FORMAT_R16G16B16A16_SFLOAT;
     // The LDR display chain (G12-331): the entry storage is 16_16_16_16
@@ -312,6 +315,380 @@ bool VulkanDrawRenderer::RecordProduceUploads(const ChainRoute& route) {
 // fallback uploads with the producer's nonzero-tiled gate. The swap
 // law: a [6,5,4,7] desc swizzle on a channel-ordered format rides the
 // view components; for B8G8R8A8 the format itself carries the swap.
+// The LDR display copy (16da80000, G12-348): the executor path for
+// the chain's 17c9d00 -> 1799f00 link. Measured def-use census (the
+// offline harness, 10,844 SPIR-V words):
+//   binding 0  = the ud entry T# (17c9d00, live or owned)
+//   b4/b6/b12  = the table's words 0..7 / 8..15 / 32..39 images
+//   b7         = the table's words 16..23 image (the group-0 epoch-7
+//                reload; the S_BUFFER destinations bump the version
+//                tracker)
+//   b13        = the table's words 24..31 image (the group-4 epoch-1
+//                reload at i131)
+//   b1/b9/b14  = the ud inline sampler / words 44..47 / words 40..43
+//                (sgpr28 and the i143-reloaded sgpr4 share the same
+//                table words - one host-sampler slot)
+//   binding 8  = the 256-byte table texel (shared produceS2_)
+//   b11/b10    = the V#s at table words 52..55 / 48..51 (writerS11_
+//                is re-memcpy'd per pass - one submit per pass, so
+//                sharing with the root/writer is safe; copyS10_ is
+//                the copy's own)
+// The live/owned slot law and the swap law are the writer's.
+bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
+                                                 VkImageView* outEntryView) {
+    if (route.descPtrAddr < 0x1000000ull ||
+        !fl::hle::ReadableRange(route.descPtrAddr, 256)) {
+        job_.failureStage = "copy table unreadable";
+        return false;
+    }
+    uint32_t blocks[64] = {};
+    std::memcpy(blocks,
+                reinterpret_cast<const void*>(route.descPtrAddr),
+                sizeof(blocks));
+    const auto entry = DecodeGnmImageDescriptor(
+        std::span<const uint32_t, 8>(job_.plan.userDataPs, 8));
+    if (!entry || entry->type != 9) {
+        job_.failureStage = "copy entry T#";
+        return false;
+    }
+    // Slot decode in binding order (see the comment above). Type 10
+    // (3D) appears too: the measured table names a 4x4x4 BGRA8
+    // constant texture (words 24..31 and 32..39, same descriptor). The
+    // translator's image model is 2D, so the slot binds slice 0 as a
+    // 2D view and the approximation is logged once - a solid/ramp
+    // constant texture is the observed shape; anything larger fails
+    // closed.
+    GnmImageDescriptor descs[6] = {};
+    descs[0] = *entry;
+    const int wordOffs[5] = {0, 8, 16, 24, 32};
+    const int slotFor[5] = {1, 5, 3, 4, 2};  // t0->b4 slot1, t8->b13
+                                             // slot5, t16->b7 slot3,
+                                             // t24->b6 slot4, t32->b12
+                                             // slot2
+    for (int i = 0; i < 5; ++i) {
+        auto d = DecodeGnmImageDescriptor(
+            std::span<const uint32_t, 8>(blocks + wordOffs[i], 8));
+        if (!d || (d->type != 9 && d->type != 10) ||
+            (d->type == 10 &&
+             (d->width > 8 || d->height > 8 || d->depth > 8))) {
+            job_.failureStage = "copy table T#";
+            return false;
+        }
+        if (d->type == 10 && !copyApproxLogged_) {
+            copyApproxLogged_ = true;
+            FL_LOG("[g12-copy] type-10 (3D) table texture %llx "
+                   "%ux%ux%u fmt=%u/%u - bound as a 2D slice-0 view "
+                   "(constant-texture approximation)",
+                   static_cast<unsigned long long>(d->baseAddress),
+                   d->width, d->height, d->depth, d->dataFormat,
+                   d->numberFormat);
+        }
+        descs[slotFor[i]] = *d;
+    }
+    std::memset(copyLive_, 0, sizeof(copyLive_));
+    size_t stageNeed = 0;
+    struct Upload {
+        VkFormat format;
+        uint32_t w;
+        uint32_t h;
+        uint32_t pitch;
+        uint64_t addr;
+        size_t stageOffset;
+        bool tiled;
+    };
+    Upload uploads[6] = {};
+    for (int i = 0; i < 6; ++i) {
+        const auto& d = descs[i];
+        const VkFormat format =
+            ProduceVkFormat(d.dataFormat, d.numberFormat);
+        if (format == VK_FORMAT_UNDEFINED || d.width == 0 ||
+            d.width > kMaxWriterDim || d.height == 0 ||
+            d.height > kMaxWriterDim || d.pitch < d.width) {
+            job_.failureStage = "copy slot format";
+            return false;
+        }
+        const uint64_t page = d.baseAddress >> 8;
+        auto* live = FindChainTarget(page);
+        const bool liveOk = live != nullptr && live->valid &&
+                            page != job_.chainTargetPage &&
+                            live->format == format &&
+                            live->w == static_cast<int>(d.width) &&
+                            live->h == static_cast<int>(d.height);
+        if (liveOk) {
+            VkImageView view = live->view;
+            const auto& s = d.destinationSelect;
+            const bool swap = s[0] == 6 && s[1] == 5 && s[2] == 4 &&
+                              s[3] == 7 &&
+                              format != VK_FORMAT_B8G8R8A8_UNORM;
+            if (swap) {
+                if (live->swapView == VK_NULL_HANDLE) {
+                    VkImageViewCreateInfo vi{
+                        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                    vi.image = live->img;
+                    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                    vi.format = live->format;
+                    vi.components = {
+                        VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                        VK_COMPONENT_SWIZZLE_R,
+                        VK_COMPONENT_SWIZZLE_A};
+                    vi.subresourceRange = {
+                        VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    if (rt_.vkCreateImageView(device_, &vi, nullptr,
+                                              &live->swapView) !=
+                        VK_SUCCESS) {
+                        job_.failureStage = "copy live swap view";
+                        return false;
+                    }
+                }
+                view = live->swapView;
+            }
+            copyLive_[i] = live;
+            copyViews_[i] = view;
+            if (copyOwned_[i].img != VK_NULL_HANDLE) {
+                if (copyOwned_[i].view != VK_NULL_HANDLE)
+                    rt_.vkDestroyImageView(device_, copyOwned_[i].view,
+                                           nullptr);
+                rt_.vkDestroyImage(device_, copyOwned_[i].img, nullptr);
+                rt_.vkFreeMemory(device_, copyOwned_[i].mem, nullptr);
+                copyOwned_[i] = ProduceImage{};
+            }
+            continue;
+        }
+        auto& slot = copyOwned_[i];
+        if (slot.img != VK_NULL_HANDLE &&
+            (slot.addr != d.baseAddress || slot.w != d.width ||
+             slot.h != d.height || slot.pitch != d.pitch ||
+             slot.format != format)) {
+            if (slot.view != VK_NULL_HANDLE)
+                rt_.vkDestroyImageView(device_, slot.view, nullptr);
+            rt_.vkDestroyImage(device_, slot.img, nullptr);
+            rt_.vkFreeMemory(device_, slot.mem, nullptr);
+            slot = ProduceImage{};
+        }
+        if (slot.img == VK_NULL_HANDLE) {
+            if (!AllocImage(d.width, d.height, format,
+                            VK_IMAGE_USAGE_SAMPLED_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            &slot.img, &slot.mem)) {
+                job_.failureStage = "copy slot image allocation";
+                return false;
+            }
+            VkImageViewCreateInfo vi{
+                VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = slot.img;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = format;
+            const auto& s = d.destinationSelect;
+            if (s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7 &&
+                format != VK_FORMAT_B8G8R8A8_UNORM) {
+                vi.components = {
+                    VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                    VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+            }
+            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+                                   0, 1};
+            if (rt_.vkCreateImageView(device_, &vi, nullptr,
+                                      &slot.view) != VK_SUCCESS) {
+                job_.failureStage = "copy slot image view";
+                return false;
+            }
+            slot.addr = d.baseAddress;
+            slot.w = d.width;
+            slot.h = d.height;
+            slot.pitch = d.pitch;
+            slot.format = format;
+        }
+        const size_t bytes = RowBytes(d.pitch, format) * d.height;
+        if (!fl::hle::ReadableRange(d.baseAddress, bytes)) {
+            static char stageScratch[64];
+            std::snprintf(stageScratch, sizeof(stageScratch),
+                          "copy slot guest range slot=%d addr=%llx "
+                          "bytes=%zu",
+                          i, static_cast<unsigned long long>(d.baseAddress),
+                          bytes);
+            job_.failureStage = stageScratch;
+            return false;
+        }
+        uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
+                      stageNeed,
+                      !TileModeLikelyLinear(d.tileMode)};
+        stageNeed += bytes;
+        copyViews_[i] = slot.view;
+    }
+    // The staging + the nonzero gate (the producer's law): a tiled
+    // input with nonzero content would sample as garbage without a
+    // detiler - refuse it loudly.
+    if (stageNeed > 0) {
+        if (produceStage_ == VK_NULL_HANDLE ||
+            produceStageBytes_ < stageNeed) {
+            if (produceStage_ != VK_NULL_HANDLE) {
+                rt_.vkDestroyBuffer(device_, produceStage_, nullptr);
+                if (produceStageMap_ != nullptr)
+                    rt_.vkUnmapMemory(device_, produceStageMem_);
+                rt_.vkFreeMemory(device_, produceStageMem_, nullptr);
+                produceStage_ = VK_NULL_HANDLE;
+                produceStageMap_ = nullptr;
+            }
+            if (!AllocBuffer(stageNeed,
+                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             &produceStage_, &produceStageMem_,
+                             &produceStageMap_)) {
+                job_.failureStage = "copy staging allocation";
+                return false;
+            }
+            produceStageBytes_ = stageNeed;
+        }
+        for (int i = 0; i < 6; ++i) {
+            const auto& u = uploads[i];
+            if (u.addr == 0) continue;
+            std::memcpy(
+                static_cast<uint8_t*>(produceStageMap_) +
+                    u.stageOffset,
+                reinterpret_cast<const void*>(u.addr),
+                RowBytes(u.pitch, u.format) * u.h);
+            size_t nonzeroOffset = 0;
+            if (u.tiled &&
+                FirstNonZero(
+                    static_cast<uint8_t*>(produceStageMap_) +
+                        u.stageOffset,
+                    RowBytes(u.pitch, u.format) * u.h,
+                    &nonzeroOffset)) {
+                FL_LOG(
+                    "[g12-copy] tiled input NONZERO - detile "
+                    "unsupported, pass fails closed: addr=%llx "
+                    "%ux%u pitch=%u bytes-nonzero-at=%zu",
+                    static_cast<unsigned long long>(u.addr), u.w,
+                    u.h, u.pitch, nonzeroOffset);
+                job_.failureStage = "copy tiled input nonzero";
+                return false;
+            }
+        }
+    }
+    // The two scalar V#s. b11 (writerS11_, re-memcpy'd per pass - the
+    // one-submit-per-pass law) = the V# at table words 52..55; b10
+    // (copyS10_, the copy's own) = the V# at words 48..51.
+    struct VSite {
+        int wordOff;
+        Menu11Buffer* buf;
+        const char* stage;
+    };
+    const VSite vsites[2] = {{52, &writerS11_, "copy s11 range"},
+                             {48, &copyS10_, "copy s10 range"}};
+    for (const auto& v : vsites) {
+        const uint64_t addr =
+            static_cast<uint64_t>(blocks[v.wordOff]) |
+            (static_cast<uint64_t>(blocks[v.wordOff + 1] & 0xFFu)
+             << 32);
+        if (addr < 0x1000000ull ||
+            !fl::hle::ReadableRange(addr, kProduceS2Bytes)) {
+            job_.failureStage = v.stage;
+            return false;
+        }
+        if (v.buf->buffer == VK_NULL_HANDLE) {
+            if (!AllocBuffer(kProduceS2Bytes,
+                             VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                             &v.buf->buffer, &v.buf->memory,
+                             &v.buf->mapped)) {
+                job_.failureStage = "copy scalar buffer allocation";
+                return false;
+            }
+            VkBufferViewCreateInfo view{
+                VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+            view.buffer = v.buf->buffer;
+            view.format = VK_FORMAT_R32_UINT;
+            view.range = kProduceS2Bytes;
+            if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                       &v.buf->view) != VK_SUCCESS) {
+                job_.failureStage = "copy scalar buffer view";
+                return false;
+            }
+        }
+        std::memcpy(v.buf->mapped, reinterpret_cast<const void*>(addr),
+                    kProduceS2Bytes);
+    }
+    // The table texel (binding 8) shares the writer's produceS2_
+    // (also re-memcpy'd per pass).
+    if (produceS2Buf_ == VK_NULL_HANDLE) {
+        if (!AllocBuffer(kProduceS2Bytes,
+                         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                         &produceS2Buf_, &produceS2Mem_,
+                         &produceS2Map_)) {
+            job_.failureStage = "copy s2 buffer allocation";
+            return false;
+        }
+        VkBufferViewCreateInfo view{
+            VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        view.buffer = produceS2Buf_;
+        view.format = VK_FORMAT_R32_UINT;
+        view.range = kProduceS2Bytes;
+        if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                   &produceS2View_) != VK_SUCCESS) {
+            job_.failureStage = "copy s2 buffer view";
+            return false;
+        }
+    }
+    std::memcpy(produceS2Map_,
+                reinterpret_cast<const void*>(route.descPtrAddr),
+                kProduceS2Bytes);
+
+    // The descriptor writes. b0 (the entry) rides EnsureChainInputs's
+    // inputView slot; the rest land here.
+    const int imgBinding[6] = {-1, 4, 6, 7, 12, 13};
+    VkDescriptorImageInfo infos[6] = {};
+    VkWriteDescriptorSet writes[10] = {};
+    int n = 0;
+    for (int i = 1; i < 6; ++i) {
+        infos[i].imageView = copyViews_[i];
+        infos[i].imageLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[n].dstSet = dset_;
+        writes[n].dstBinding = imgBinding[i];
+        writes[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[n].descriptorCount = 1;
+        writes[n].pImageInfo = &infos[i];
+        ++n;
+    }
+    VkDescriptorImageInfo smpInfo{};
+    smpInfo.sampler = sampler_;
+    for (const int b : {9, 14}) {
+        writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[n].dstSet = dset_;
+        writes[n].dstBinding = b;
+        writes[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        writes[n].descriptorCount = 1;
+        writes[n].pImageInfo = &smpInfo;
+        ++n;
+    }
+    writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[n].dstSet = dset_;
+    writes[n].dstBinding = 8;
+    writes[n].descriptorType =
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[n].descriptorCount = 1;
+    writes[n].pTexelBufferView = &produceS2View_;
+    ++n;
+    writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[n].dstSet = dset_;
+    writes[n].dstBinding = 11;
+    writes[n].descriptorType =
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[n].descriptorCount = 1;
+    writes[n].pTexelBufferView = &writerS11_.view;
+    ++n;
+    writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[n].dstSet = dset_;
+    writes[n].dstBinding = 10;
+    writes[n].descriptorType =
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[n].descriptorCount = 1;
+    writes[n].pTexelBufferView = &copyS10_.view;
+    ++n;
+    rt_.vkUpdateDescriptorSets(device_, n, writes, 0, nullptr);
+    *outEntryView = copyViews_[0];
+    return true;
+}
+
 bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                                                    const ChainRoute& route,
                                                    VkImageView* outEntryView) {
@@ -673,6 +1050,43 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
 // The owned display-writer slots' uploads: the same
 // UNDEFINED -> TRANSFER_DST -> SHADER_READ barrier chain as the
 // producer, in the same slot order the ensure pass staged.
+bool VulkanDrawRenderer::RecordDisplayCopyUploads() {
+    for (int i = 0; i < 6; ++i) {
+        const auto& s = copyOwned_[i];
+        if (s.img == VK_NULL_HANDLE) continue;
+        const size_t bytes = RowBytes(s.pitch, s.format) * s.h;
+        Barrier(rt_, cmd_, s.img, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {s.w, s.h, 1};
+        copy.bufferRowLength = s.pitch;
+        copy.bufferOffset = static_cast<VkDeviceSize>(
+            i == 0 ? 0 : [&] {
+                size_t off = 0;
+                for (int j = 0; j < i; ++j) {
+                    const auto& p = copyOwned_[j];
+                    if (p.img != VK_NULL_HANDLE)
+                        off += RowBytes(p.pitch, p.format) * p.h;
+                }
+                return off;
+            }());
+        rt_.vkCmdCopyBufferToImage(cmd_, produceStage_, s.img,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   1, &copy);
+        Barrier(rt_, cmd_, s.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+    return true;
+}
+
 bool VulkanDrawRenderer::RecordDisplayWriterUploads(
     const ChainRoute& route) {
     (void)route;
@@ -761,6 +1175,31 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     if (writerS11_.memory != VK_NULL_HANDLE) {
         rt_.vkFreeMemory(device_, writerS11_.memory, nullptr);
         writerS11_.memory = VK_NULL_HANDLE;
+    }
+    for (auto& slot : copyOwned_) {
+        if (slot.view != VK_NULL_HANDLE)
+            rt_.vkDestroyImageView(device_, slot.view, nullptr);
+        if (slot.img != VK_NULL_HANDLE)
+            rt_.vkDestroyImage(device_, slot.img, nullptr);
+        if (slot.mem != VK_NULL_HANDLE)
+            rt_.vkFreeMemory(device_, slot.mem, nullptr);
+        slot = ProduceImage{};
+    }
+    if (copyS10_.view != VK_NULL_HANDLE) {
+        rt_.vkDestroyBufferView(device_, copyS10_.view, nullptr);
+        copyS10_.view = VK_NULL_HANDLE;
+    }
+    if (copyS10_.buffer != VK_NULL_HANDLE) {
+        rt_.vkDestroyBuffer(device_, copyS10_.buffer, nullptr);
+        copyS10_.buffer = VK_NULL_HANDLE;
+    }
+    if (copyS10_.mapped != nullptr) {
+        rt_.vkUnmapMemory(device_, copyS10_.memory);
+        copyS10_.mapped = nullptr;
+    }
+    if (copyS10_.memory != VK_NULL_HANDLE) {
+        rt_.vkFreeMemory(device_, copyS10_.memory, nullptr);
+        copyS10_.memory = VK_NULL_HANDLE;
     }
     produceStageBytes_ = 0;
 }

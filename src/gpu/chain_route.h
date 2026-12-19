@@ -31,6 +31,9 @@ enum class ChainPassClass {
                     // triangle #42; entry T# + an s12:s13 descriptor
                     // table; the PS identity shifts per boot, so the
                     // route matches the measured sampler signature
+    kLdrCopy,       // the LDR display-chain copy (16da80000, G12-348):
+                    // 17c9d00 -> 1799f00; samples the ud entry T# plus
+                    // five table images and dereferences two V#s
 };
 
 struct ChainRoute {

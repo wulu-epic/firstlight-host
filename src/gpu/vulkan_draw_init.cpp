@@ -108,7 +108,7 @@ bool VulkanDrawRenderer::Init() {
     return false;
   }
   // The stage-independent pipeline scaffolding.
-  VkDescriptorSetLayoutBinding binds[12] = {};
+  VkDescriptorSetLayoutBinding binds[15] = {};
   binds[0].binding = 0;  // the PS sampled image
   binds[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   binds[0].descriptorCount = 1;
@@ -143,9 +143,17 @@ bool VulkanDrawRenderer::Init() {
   binds[9] = {9, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   binds[10] = {10, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   binds[11] = {11, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  // The LDR display copy (G12-348): two more table image slots and a
+  // second table-sampler slot.
+  binds[12] = {12, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1,
+               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  binds[13] = {13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1,
+               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  binds[14] = {14, VK_DESCRIPTOR_TYPE_SAMPLER, 1,
+               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dli{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 12;
+  dli.bindingCount = 15;
   dli.pBindings = binds;
   if (rt_.vkCreateDescriptorSetLayout(device_, &dli, nullptr, &dsl_) !=
       VK_SUCCESS) {

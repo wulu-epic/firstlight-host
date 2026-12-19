@@ -81,7 +81,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
             }
         }
         if (n > 32 && !newShader && ((n & (n - 1)) != 0 || n > 65536)) return;
-        FL_LOG("[gpu-target-draw] n=%u page=%x kind=%u vs=%llx ps=%llx input=%x extent=%ux%u cbinfo=%x count=%u prim=%x blend=%x psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+        FL_LOG("[gpu-target-draw] n=%u page=%x kind=%u vs=%llx ps=%llx input=%x extent=%ux%u cbinfo=%x count=%u prim=%x blend=%x psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
                n, plan.mrtBasePage, static_cast<unsigned>(plan.kind),
                static_cast<unsigned long long>(plan.vsProgramAddress),
                static_cast<unsigned long long>(plan.psProgramAddress),
@@ -89,7 +89,8 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                plan.vertexCount, plan.primitiveType, plan.blendControl,
                plan.userDataPs[0], plan.userDataPs[1], plan.userDataPs[2], plan.userDataPs[3],
                plan.userDataPs[4], plan.userDataPs[5], plan.userDataPs[6], plan.userDataPs[7],
-               plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11]);
+               plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11],
+               plan.userDataPs[12], plan.userDataPs[13], plan.userDataPs[14], plan.userDataPs[15]);
     };
     if (traceTarget && (packet.opcode == 0x50 || packet.opcode == 0x40 ||
                         packet.opcode == 0x15 || packet.opcode == 0x37)) {

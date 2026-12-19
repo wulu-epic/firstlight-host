@@ -88,14 +88,32 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
         return route;
     }
-    if (plan.psProgramAddress == kCompositePs ||
-        plan.psProgramAddress == kLdrCopyPs) {
+    if (plan.psProgramAddress == kCompositePs) {
         // The inline T# ud0..7 names the pass-to-pass input (a chain
         // target written earlier this frame).
         const auto src = DecodeGnmImageDescriptor(ud.first<8>());
         if (!src) return route;
         route.cls = ChainPassClass::kComposite;
         route.inputPage = src->baseAddress >> 8;
+        return route;
+    }
+    if (plan.psProgramAddress == kLdrCopyPs) {
+        // The LDR display copy (G12-348): the entry T# (ud0..7 =
+        // 17c9d00) + the s12:s13 table pointer. The table carries five
+        // image descriptors (words 0..7, 8..15, 16..23, 24..31,
+        // 32..39), two samplers (40..47) and two buffer descriptors
+        // (48..55) the PS dereferences - the executor walks it.
+        const auto src = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t descPtr = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!src || src->type != 9 || src->depth != 1 ||
+            src->baseLevel != 0 || src->lastLevel != 0 ||
+            descPtr < 0x1000000ull ||
+            (src->baseAddress >> 8) == plan.mrtBasePage) {
+            return route;
+        }
+        route.cls = ChainPassClass::kLdrCopy;
+        route.inputPage = src->baseAddress >> 8;
+        route.descPtrAddr = descPtr;
         return route;
     }
     if (plan.psProgramAddress == kLdrCombinePs ||

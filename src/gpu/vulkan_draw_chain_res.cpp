@@ -256,9 +256,13 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   writes[4].pImageInfo = &uvInfo;
   // The display-writer family walks its table's T# at binding 4 (the
   // UV plane is video-present-only) - ensure runs first, so skip the
-  // UV write or it would clobber the writer's slot.
+  // UV write or it would clobber the slot. The LDR display copy
+  // (kLdrCopy, G12-348) walks its table's words-0..7 image there.
   const int writeCount =
-      route.cls == ChainPassClass::kDisplayWriter ? 4 : 5;
+      route.cls == ChainPassClass::kDisplayWriter ||
+              route.cls == ChainPassClass::kLdrCopy
+          ? 4
+          : 5;
   rt_.vkUpdateDescriptorSets(device_, writeCount, writes, 0, nullptr);
   return true;
 }

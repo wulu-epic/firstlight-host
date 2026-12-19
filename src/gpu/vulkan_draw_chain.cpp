@@ -293,6 +293,15 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                                                : "writer inputs");
     }
     inputView = entryView;
+  } else if (route.cls == ChainPassClass::kLdrCopy) {
+    // The display copy (G12-348): six image slots (the ud entry +
+    // five table images), the table texel, and two scalar V#s.
+    VkImageView entryView = VK_NULL_HANDLE;
+    if (!EnsureDisplayCopyInputs(route, &entryView)) {
+      return fail(job_.failureStage != nullptr ? job_.failureStage
+                                               : "copy inputs");
+    }
+    inputView = entryView;
   } else if (route.cls == ChainPassClass::kComposite ||
       route.cls == ChainPassClass::kHdrComposite || route.cls == ChainPassClass::kAtlasHdr ||
       route.cls == ChainPassClass::kHdrCombine || route.cls == ChainPassClass::kHdrFilter) {
@@ -533,6 +542,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       !RecordDisplayWriterUploads(route)) {
     return fail("writer upload record");
   }
+  if (route.cls == ChainPassClass::kLdrCopy &&
+      !RecordDisplayCopyUploads()) {
+    return fail("copy upload record");
+  }
   if ((route.cls == ChainPassClass::kComposite ||
        route.cls == ChainPassClass::kHdrComposite ||
        route.cls == ChainPassClass::kAtlasHdr ||
@@ -554,10 +567,16 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     combineSecond->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
-  if (route.cls == ChainPassClass::kDisplayWriter) {
+  if (route.cls == ChainPassClass::kDisplayWriter ||
+      route.cls == ChainPassClass::kLdrCopy) {
     // The live-bound slots: barrier their targets to SHADER_READ and
-    // track the layout (the combineSecond pattern).
-    for (auto* live : writerLive_) {
+    // track the layout (the combineSecond pattern). The copy's slots
+    // live in copyLive_ (the writer's stay in writerLive_).
+    ChainTarget** liveList =
+        route.cls == ChainPassClass::kLdrCopy ? copyLive_ : writerLive_;
+    for (int li = 0;
+         li < (route.cls == ChainPassClass::kLdrCopy ? 6 : 4); ++li) {
+      auto* live = liveList[li];
       if (live == nullptr ||
           live->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         continue;

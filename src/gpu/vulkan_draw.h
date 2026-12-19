@@ -290,6 +290,9 @@ class VulkanDrawRenderer {
                                  const ChainRoute& route,
                                  VkImageView* outEntryView);
   bool RecordDisplayWriterUploads(const ChainRoute& route);
+  bool EnsureDisplayCopyInputs(const ChainRoute& route,
+                               VkImageView* outEntryView);
+  bool RecordDisplayCopyUploads();
   void DestroyProduceInputs();
   ProduceImage produceEntry_;
   ProduceImage produceEpoch1_;
@@ -310,6 +313,18 @@ class VulkanDrawRenderer {
   ProduceImage menu11History_;
   Menu11Buffer menu11Scalars_[3];
   Menu11Buffer writerS11_;    // the writer family's second scalar V#
+  Menu11Buffer copyS10_;      // the display copy's second scalar V#
+                              // (table words 48..51; words 52..55 share
+                              // writerS11_ at binding 11)
+  // The display copy's live-bound chain targets and owned upload
+  // slots, in slot order (entry, t0, t8, t16, t24, t32) - the copy
+  // alternates with the writer every flip, so it keeps its own state
+  // instead of thrashing the writer's owned images.
+  ChainTarget* copyLive_[6] = {};
+  VkImageView copyViews_[6] = {};
+  ProduceImage copyOwned_[6];
+  bool copyApproxLogged_ = false;  // the type-10 slice-0 approximation
+                                   // logs once per boot
   VkSampler menu11Point_ = VK_NULL_HANDLE;
   VkSampler menu11Linear_ = VK_NULL_HANDLE;
   uint64_t menu11PriorPage_ = 0;

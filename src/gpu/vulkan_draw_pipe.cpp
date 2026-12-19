@@ -123,6 +123,23 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {8, 1}, {20, 9}, {24, 9}};
   static constexpr fl::shaders::PsResourceBinding kLdrWriterScalars[] = {
       {12, 8}, {16, 11}};
+  // The LDR display COPY (16da80000, G12-348): the offline harness
+  // (10,844 SPIR-V words) pins the def-use census. Images (the sgpr
+  // group = the MIMG res field * 4): g0 e0 = the ud entry T#, g0 e7 =
+  // table words 16..23 (the S_BUFFER destinations bump the version
+  // tracker too - i050/i065/i077 write sgpr0..7), g4 e0/e1/e2 = words
+  // 0..7 / 24..31 / 32..39, g6 e0 = words 8..15. Samplers (field * 4):
+  // sgpr32 = words 44..47, sgpr28 + sgpr4 (after the i143 reload) =
+  // words 40..43, sgpr8 = the ud inline. Scalars: the s12 table (b8);
+  // S_BUFFER bases s36/s0/s24 -> the V# at words 52..55 (b11); s16 ->
+  // the V# at words 48..51 (b10).
+  static constexpr fl::shaders::PsResourceBinding kLdrCopyImages[] = {
+      {0, 0, 0}, {0, 7, 7}, {16, 4, 0}, {16, 6, 1},
+      {16, 12, 2}, {24, 13, 0}};
+  static constexpr fl::shaders::PsResourceBinding kLdrCopySamplers[] = {
+      {32, 9}, {28, 14}, {4, 14}, {8, 1}};
+  static constexpr fl::shaders::PsResourceBinding kLdrCopyScalars[] = {
+      {12, 8}, {36, 11}, {0, 11}, {24, 11}, {16, 10}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
@@ -155,6 +172,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.images = kLdrWriterImages;
       psIface.samplers = kLdrWriterSamplers;
       psIface.scalarBuffers = kLdrWriterScalars;
+    } else if (psAddr == kLdrCopyPs) {
+      psIface.images = kLdrCopyImages;
+      psIface.samplers = kLdrCopySamplers;
+      psIface.scalarBuffers = kLdrCopyScalars;
     } else if (psAddr == 0x16da9f100ull ||
                psAddr == kLdrFillPs) {
       psIface.scalarBuffers = kFillScalars;

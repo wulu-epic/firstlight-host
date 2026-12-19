@@ -400,26 +400,43 @@ TEST(chain_route_display_writer_accepts_both_boot_identities) {
     CHECK_EQ(route.inputPage, 0x1855900ull);
 }
 
-TEST(chain_route_ldr_copy_and_fill_route_through_their_families) {
+TEST(chain_route_ldr_fill_routes_through_its_family) {
     using namespace fl::gpu;
-    // The 17c9d00 -> 1799f00 copy (G12-332 slot capture).
-    uint32_t copy[16] = {0x017c9d00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
-                         0x00efe000, 0, 0, 0, 0x892, 0xfff000,
-                         0x06500000, 0, 0, 0, 0, 0};
-    auto plan = PlanWithPs(0x16da80000ull, copy);
-    plan.color0.info = 0x8828;
-    plan.mrtBasePage = 0x01799f00;
-    auto route = RouteChainPass(plan);
-    CHECK(route.cls == ChainPassClass::kComposite);
-    CHECK_EQ(route.inputPage, 0x17c9d00ull);
     // The fill (16da9f400): ud0..3 name the color V# (a host staging
     // pointer in the captures).
     uint32_t fill[16] = {0xc8eb2390, 0x00100000, 9, 0x20077fac,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    plan = PlanWithPs(0x16da9f400ull, fill);
+    auto plan = PlanWithPs(0x16da9f400ull, fill);
     plan.color0.info = 0x8828;
     plan.mrtBasePage = 0x01799f00;
-    route = RouteChainPass(plan);
+    auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kBufferFill);
     CHECK_EQ(route.scalarAddr, 0xc8eb2390ull);
+}
+
+TEST(chain_route_ldr_copy_names_entry_and_descriptor_table) {
+    using namespace fl::gpu;
+    // The 17c9d00 -> 1799f00 copy (G12-332 slot capture, G12-348 for
+    // the table pointer): the copy samples the ud entry T# (b0) plus
+    // FIVE table images (words 0..7/8..15/16..23/24..31/32..39) and
+    // dereferences two V#s (words 48..51, 52..55). The route names the
+    // entry page and the table pointer so the executor can walk both.
+    uint32_t copy[16] = {0x017c9d00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
+                         0x00efe000, 0, 0, 0, 0x880, 0xfff000,
+                         0x05000000, 0, 0xe9e20170, 0, 0, 0};
+    auto plan = PlanWithPs(0x16da80000ull, copy);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x01799f00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kLdrCopy);
+    CHECK_EQ(route.inputPage, 0x17c9d00ull);
+    CHECK_EQ(route.descPtrAddr, 0xe9e20170ull);
+    // Fail closed: no table pointer, no route (the copy cannot bind
+    // its five table images without it).
+    plan.userDataPs[12] = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[12] = copy[12];
+    // Self-target sampling stays unroutable.
+    plan.mrtBasePage = 0x017c9d00;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
