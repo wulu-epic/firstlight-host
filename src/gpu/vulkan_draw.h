@@ -239,7 +239,7 @@ class VulkanDrawRenderer {
   // inputView != null binds it as the PS image (binding 0) instead of
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
-  static constexpr int kChainTargets = 16;
+  static constexpr int kChainTargets = 32;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
   VkImage chainYImage_ = VK_NULL_HANDLE;

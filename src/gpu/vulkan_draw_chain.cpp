@@ -191,20 +191,60 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                static_cast<int>(rc), rc == kNoVkResult ? "not a Vulkan result" : VkResultString(rc));
       }
     }
+    if (route.cls == ChainPassClass::kDisplayWriter) {
+      static bool writerLogged = false;
+      if (!writerLogged) {
+        writerLogged = true;
+        if (rc == kNoVkResult) {
+          FL_LOG("[g12-writer-pass] failure stage=%s", job_.failureStage);
+        } else {
+          FL_LOG("[g12-writer-pass] failure stage=%s vkrc=%d (%s)",
+                 job_.failureStage, static_cast<int>(rc),
+                 VkResultString(rc));
+        }
+      }
+    }
+    {
+      // Once-per-class failure-stage visibility (G12-346): the
+      // dispatcher's break-on-failure turns any silent stage into a
+      // permanent chain stall - the stage must reach the log.
+      static bool perClass[16] = {};
+      const unsigned c = static_cast<unsigned>(route.cls);
+      if (c < 16 && !perClass[c]) {
+        perClass[c] = true;
+        if (rc == kNoVkResult) {
+          FL_LOG("[g12-chain-fail] cls=%u ps=%llx stage=%s", c,
+                 static_cast<unsigned long long>(job_.psAddr),
+                 job_.failureStage);
+        } else {
+          FL_LOG("[g12-chain-fail] cls=%u ps=%llx stage=%s vkrc=%d (%s)",
+                 c, static_cast<unsigned long long>(job_.psAddr),
+                 job_.failureStage, static_cast<int>(rc),
+                 VkResultString(rc));
+        }
+      }
+    }
     LogAtlasFailureOnce(job_.plan, route, job_.failureStage, chainCount_,
                         kChainTargets, stageBytes());
     return false;
   };
   // EnsureObjects provides stageBuf_/readBuf_ (and the movie objects
   // at the same geometry - the shared upload buffer is the point).
+  // The target-format law (G12-344): the pass's own MRT0 descriptor
+  // (color0.info) names the page's true format. The engine's fill and
+  // combine passes agree per page, but the class defaults disagreed
+  // (the fill's B8G8R8A8 vs the root's 16_16_16_16 float for
+  // 17c9d00) - the second EnsureChainTarget on the page returned null
+  // (a format conflict reads as a creation failure) and every flip's
+  // chain loop died at that pass, starving the display writer. The
+  // pass's own pair wins whenever it maps; the class defaults are the
+  // fallback for descriptors the mapping doesn't cover.
+  const auto ownFormat =
+      ProduceVkFormat((job_.plan.color0.info >> 2) & 31,
+                      (job_.plan.color0.info >> 8) & 7);
   const VkFormat targetFormat =
-      route.cls == ChainPassClass::kDisplayWriter
-          // The writer family targets differently-formatted pages
-          // (17c9d00 = 16_16_16_16 float, 17d9c00 = 8_8_8_8 BGRA) -
-          // the target's own color0.info names the pair. UNDEFINED =
-          // an unsupported pair: fail closed.
-          ? ProduceVkFormat((job_.plan.color0.info >> 2) & 31,
-                            (job_.plan.color0.info >> 8) & 7)
+      ownFormat != VK_FORMAT_UNDEFINED
+          ? ownFormat
       : route.cls == ChainPassClass::kHdrComposite ||
               route.cls == ChainPassClass::kProduce ||
               route.cls == ChainPassClass::kMenuProducer ||

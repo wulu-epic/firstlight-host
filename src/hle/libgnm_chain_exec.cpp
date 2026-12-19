@@ -224,7 +224,11 @@ void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
 void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
                         void* flipBuf) {
-    constexpr int kMaxPasses = 32;
+    // The in-engine UI phase's plan lists carry 40-50 chain passes
+    // (the LDR display chain's fill/combine/root/writer sequence plus
+    // the engine's own composites); a 32-pass cap broke before the
+    // display writer's position every flip (G12-342).
+    constexpr int kMaxPasses = 64;
     int rendered = 0;
     uint64_t lastTarget = 0;
     bool sawHdrFilter = false;
