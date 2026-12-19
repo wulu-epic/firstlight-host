@@ -18,6 +18,18 @@ constexpr uint64_t kBufferFillPs = 0x16da9f100ull;
 constexpr uint64_t kHdrCompositePs = 0x16da8d500ull;
 constexpr uint64_t kCompositePs = 0x16da92000ull;
 constexpr uint64_t kAtlasPs = 0x16da98f00ull;
+// The LDR display chain (G12-329/331): the clear/fill PS doubles for
+// several pages; the 17c9d00->1799f00 copy; the chain-root combine
+// (entry storage 17a1f00 + ebb000 + the live 17e9b00/17d9c00 HDR
+// targets -> 17c9d00); the 17d9c00 writer (1799f00 + 185ff80 +
+// 1855900 -> 17d9c00). The writer's PS identity SHIFTS per boot
+// (G12-328: 16da91000, G12-329: 16da88700) - its route matches the
+// measured sampler signature, not the address.
+constexpr uint64_t kLdrFillPs = 0x16da9f400ull;
+constexpr uint64_t kLdrCopyPs = 0x16da80000ull;
+constexpr uint64_t kLdrCombinePs = 0x16da8c000ull;
+constexpr uint64_t kDisplayWriterPsA = 0x16da88700ull;
+constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
 // The upstream HDR producer (G12-104/112/129): reads the R32F
 // eb200000 image and two reloaded descriptors, writes the 960x540
 // float16 page #10 consumes.
@@ -44,8 +56,11 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.scalarBytes = kVideoScalarBytes;
         return route;
     }
-    if (plan.psProgramAddress == kBufferFillPs) {
-        // ud0..3 = a gfx8 V# naming the four color dwords.
+    if (plan.psProgramAddress == kBufferFillPs ||
+        plan.psProgramAddress == kLdrFillPs) {
+        // ud0..3 = a gfx8 V# naming the four color dwords (the LDR
+        // fill's V# base is a host-side staging pointer; the executor
+        // reads through it in-process).
         const auto color = DecodeGnmBufferDescriptor(ud.first<4>());
         if (!color) return route;
         route.cls = ChainPassClass::kBufferFill;
@@ -78,13 +93,46 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
         return route;
     }
-    if (plan.psProgramAddress == kCompositePs) {
+    if (plan.psProgramAddress == kCompositePs ||
+        plan.psProgramAddress == kLdrCopyPs) {
         // The inline T# ud0..7 names the pass-to-pass input (a chain
         // target written earlier this frame).
         const auto src = DecodeGnmImageDescriptor(ud.first<8>());
         if (!src) return route;
         route.cls = ChainPassClass::kComposite;
         route.inputPage = src->baseAddress >> 8;
+        return route;
+    }
+    if (plan.psProgramAddress == kLdrCombinePs ||
+        plan.psProgramAddress == kDisplayWriterPsA ||
+        plan.psProgramAddress == kDisplayWriterPsB) {
+        // The LDR display writers (G12-331): a producer-shape pass
+        // whose descriptor table rides s12:s13. The measured inline
+        // sampler signature (892/fff000/<lod>/0) gates the class -
+        // the 17d9c00 writer identity shifts per boot, so the address
+        // list covers the observed pair and the signature keeps the
+        // admission honest.
+        const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t descPtr = ud[12] | (uint64_t{ud[13]} << 32);
+        const bool sampler = ud[8] == 0x892 && ud[9] == 0xfff000 &&
+                             (ud[10] == 0x05000000 ||
+                              ud[10] == 0x05500000 ||
+                              ud[10] == 0x06500000) && ud[11] == 0;
+        if (!entry || !sampler || entry->type != 9 ||
+            entry->depth != 1 || entry->baseLevel != 0 ||
+            entry->lastLevel != 0 || descPtr < 0x1000000ull ||
+            (entry->baseAddress >> 8) == plan.mrtBasePage) {
+            return route;
+        }
+        const auto& swizzle = entry->destinationSelect;
+        const bool swap = swizzle[0] == 6 && swizzle[1] == 5 &&
+                          swizzle[2] == 4 && swizzle[3] == 7;
+        route.cls = ChainPassClass::kDisplayWriter;
+        route.inputPage = entry->baseAddress >> 8;
+        route.descPtrAddr = descPtr;
+        route.texSwapRedBlue = swap;
+        route.texWidth = entry->width;
+        route.texHeight = entry->height;
         return route;
     }
     if (plan.psProgramAddress == kHdrFilterPs) {

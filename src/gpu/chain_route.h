@@ -26,6 +26,11 @@ enum class ChainPassClass {
     kAtlas,         // the UI-atlas quad (samples a BC1/BC3 texture)
     kHdrCombine,    // #13: two HDR targets and two scalar sources
     kHdrFilter,     // #14: point-sampled HDR target and scalar buffer
+    kDisplayWriter, // the LDR display-chain writers (G12-329/331): a
+                    // producer-shape pass feeding the fullscreen
+                    // triangle #42; entry T# + an s12:s13 descriptor
+                    // table; the PS identity shifts per boot, so the
+                    // route matches the measured sampler signature
 };
 
 struct ChainRoute {

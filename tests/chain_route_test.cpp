@@ -342,3 +342,84 @@ TEST(chain_route_menu_hdr_filter_uses_captured_resources) {
     plan.mrtBasePage = ud[0];
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
+
+TEST(chain_route_ldr_combine_uses_measured_descriptor_table) {
+    using namespace fl::gpu;
+    // The G12-331 chain-root capture (PS16da8c000, draw=1): the entry
+    // storage T#, the inline sampler, and the s12:s13 table pointer.
+    uint32_t ud[16] = {0x017a1f00, 0x00c00000, 0x710dc77f, 0x94e00f2e,
+                       0x00efe000, 0, 0, 0, 0x892, 0xfff000,
+                       0x05000000, 0, 0xea808390, 0, 6, 0x20077fac};
+    auto plan = PlanWithPs(0x16da8c000ull, ud);
+    plan.color0.info = 0x40f30;
+    plan.mrtBasePage = 0x017c9d00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kDisplayWriter);
+    CHECK_EQ(route.inputPage, 0x17a1f00ull);
+    CHECK_EQ(route.descPtrAddr, 0xea808390ull);
+    CHECK(route.texSwapRedBlue);
+    // The sampler signature gates the class (fail closed).
+    plan.userDataPs[10] = 0x07500000;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.userDataPs[10] = ud[10];
+    // Self-target sampling stays unroutable.
+    plan.mrtBasePage = ud[0];
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
+TEST(chain_route_display_writer_accepts_both_boot_identities) {
+    using namespace fl::gpu;
+    // G12-329 draw=4 (PS16da88700): the 1799f00 entry + the 06500000
+    // sampler + the e9e20170 table.
+    uint32_t ud[16] = {0x01799f00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
+                       0x00efe000, 0, 0, 0, 0x892, 0xfff000,
+                       0x06500000, 0, 0xe9e20170, 0, 7, 0x20077fac};
+    auto plan = PlanWithPs(0x16da88700ull, ud);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x017d9c00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kDisplayWriter);
+    CHECK_EQ(route.inputPage, 0x1799f00ull);
+    CHECK_EQ(route.descPtrAddr, 0xe9e20170ull);
+    // The G12-328 identity (PS16da91000) with its measured words.
+    ud[0] = 0x01855900;
+    ud[1] = 0x1c500000;
+    ud[2] = 0x710dc77f;
+    ud[3] = 0x94e0022c;
+    ud[12] = 0;
+    for (int i = 0; i < 16; ++i) plan.userDataPs[i] = ud[i];
+    plan.psProgramAddress = 0x16da91000ull;
+    plan.mrtBasePage = 0x017d9c00;
+    // No table pointer in the 12-word capture -> the s12:s13 words
+    // were zero in that capture; the route fails closed without one.
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    ud[12] = 0xe9e20170;
+    for (int i = 0; i < 16; ++i) plan.userDataPs[i] = ud[i];
+    route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kDisplayWriter);
+    CHECK_EQ(route.inputPage, 0x1855900ull);
+}
+
+TEST(chain_route_ldr_copy_and_fill_route_through_their_families) {
+    using namespace fl::gpu;
+    // The 17c9d00 -> 1799f00 copy (G12-332 slot capture).
+    uint32_t copy[16] = {0x017c9d00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
+                         0x00efe000, 0, 0, 0, 0x892, 0xfff000,
+                         0x06500000, 0, 0, 0, 0, 0};
+    auto plan = PlanWithPs(0x16da80000ull, copy);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x01799f00;
+    auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kComposite);
+    CHECK_EQ(route.inputPage, 0x17c9d00ull);
+    // The fill (16da9f400): ud0..3 name the color V# (a host staging
+    // pointer in the captures).
+    uint32_t fill[16] = {0xc8eb2390, 0x00100000, 9, 0x20077fac,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    plan = PlanWithPs(0x16da9f400ull, fill);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x01799f00;
+    route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kBufferFill);
+    CHECK_EQ(route.scalarAddr, 0xc8eb2390ull);
+}
