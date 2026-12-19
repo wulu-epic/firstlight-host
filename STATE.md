@@ -3,13 +3,17 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-17, G12-328; HEAD 2502137 plus uncommitted work.
-- **Latest run:** G12-328 is no longer running; its exit cause is not
-  established. G12-327 was stopped after the real #42 descriptor and zero
-  raw source sample were captured. No visible menu is confirmed.
-- **Tests:** clang fl_host/fl_tests and CTest 5/5 pass, including scan
-  boundary/unaligned and shared-FH concurrency regressions. MSVC historical.
+- **Last synced:** 2026-12-19, G12-329/330; HEAD d085be6 plus the docs
+  commit.
+- **Latest run:** G12-330 captured the G12-329 writer identity's window
+  and 16-word user data + descriptor table, then was stopped at ~t+25min
+  with the title loop presenting. No crash. No visible menu is confirmed.
+- **Tests:** clang fl_host/fl_tests and CTest 5/5 pass, including the new
+  V_SQRT_F32 translation test and the V_SQRT_F32 name row. MSVC historical.
 - **Build:** clang build-clang; MSVC build.bat.
+- **Run flags (live):** FL_G12_ATLAS_ROUTE=1 FL_G11_PEEL=1 and
+  FL_DIAG_GPU_TARGET=1 for the target-draw census. Omitting
+  FL_G11_PEEL re-triggers the #11 VK_ERROR_DEVICE_LOST (G12-329).
 - **Binary boundary:** G12-314 includes FH locking, renderer job-slot
   serialization/completion and blocked zero scan. Draw censuses are in rebuilt
   G12-315; G12-314 predates them.
@@ -23,21 +27,40 @@ Draw1/4 each had 27/518400 nonzero 16-bit values; hashes changed.
 No fatal/device loss observed; sparse output has no useful pixels yet.
 #12 history reuse continues. G12-319 was stopped to test #14.
 
+G12-329/330: V_SQRT_F32 (VOP1 51) is IMPLEMENTED and tested (087fea2);
+the G12-328 #41 writer window (PS16da91000) now translates fully
+offline (1764 SPIR-V words with a scalar binding at s12 + the observed
+group codes). The writer's program identity SHIFTS per boot (G12-330:
+PS16da88700/VS16da98a00, a different, larger shader with one V_SQRT
+at d049) - route by shape, not address. #42's fullscreen triangle
+(kAtlasPs 16da98f00) is ALREADY routed and executes every frame; its
+input is what stays zero. The LDR display chain maps THREE unrouted
+upstream links: 17a1f00 (entry storage, sampled zero) -> 16da8c000 ->
+17c9d00 (the UI/atlas composite, count=120 draws) -> ... -> 1799f00 ->
+17d9c00 (the writer) -> ebd700 (routed) -> flip. Routing the writer
+alone cannot make the menu visible.
+
 ## Current investigation
 
-The likely upstream #41 PS16da91000 needs VOP1 opcode 51 (sqrt), which
-the translator currently rejects. G328 captured shader windows under the
-user temp directory; actual runtime resource bindings remain unverified.
-The prior scene_probe.cpp reconstruction after disk exhaustion may omit
-pre-existing edits; G12-283's async_mountsize log was partially truncated.
+The 17d9c00 display-source gate. The fullscreen triangle #42 (routed,
+executing) samples 17d9c00 - all zero because the page's writer never
+routes. The writer's identity shifts per boot; its measured descriptor
+shape is stable (inline T# 1799f00 + sampler 892/fff000/06500000 + an
+s12/s13 descriptor-table pointer to 1855900 (fmt 5/7) and 185ff80
+(fmt 10/0), all 1920x1080 tile 14). The chain's upstream (17a1f00
+entry storage -> 16da8c000 -> 17c9d00 -> 1799f00) is unrouted; the
+entry storage sampled zero in every menu11-input pass so far.
+
+G12-328's prior scene_probe.cpp reconstruction after disk exhaustion
+may omit pre-existing edits; G12-283's async_mountsize log was
+partially truncated.
 
 
 Phase 3 remains open. Splash video presentation was verified in G12-210.
 The menu render path has executed and presented frames under the #11 peel
-(G12-198), but visible menu content remains unconfirmed. The peel produces
-zero #11 output. Current source routes #11 as kMenuProducer; the old
-kUnknown classification is superseded. G12-313 screenshot was near-black
-with cursor. G12-314 initial cls6 was zero.
+(G12-198, FL_G11_PEEL=1); the peel produces zero #11 output. Current
+source routes #11 as kMenuProducer and #42 as kAtlas. G12-313
+screenshot was near-black with cursor. G12-314 initial cls6 was zero.
 
 G12-313 read world_title.xpps fully, then faulted in a FIOS worker
 (0xc0000005 at guest 0x21a30a). FUN_0021a220 dereferenced an absent
@@ -219,18 +242,31 @@ No visible menu.
 
 ## Open producer work
 
-#11 loop lowering still needs correct output beyond the body-once peel.
-#13/#14 GPU execution verified in G12-320; useful displayed content remains unconfirmed. #22 packed-half edges remain open. The #12
+The 17d9c00 writer route (shape-keyed, kProduce-family, RGBA8-unorm +
+RG16F inputs), then the 1799f00 and 17c9d00 upstream links. #11 loop
+lowering still needs correct output beyond the body-once peel.
+#13/#14 GPU execution verified in G12-320; useful displayed content
+remains unconfirmed. #22 packed-half edges remain open. The #12
 guarded HDR atlas route requires validated producer pixels. Preserve
-format 12/7 tile14 checks.
+format 12/7 tile14 checks where they were measured.
 
 ## Next actions
 
-1. Run the new diagnostics and inspect post-#14 display results,
-   finite RGB/NaN counts and candidate packets. Investigate repeated WEM opens without assuming a leak.
-2. Investigate FIOS selected-entry lifetime/eligibility and validate
-   renderer changes in live runs. Keep causal claims bounded by evidence.
-3. Continue #11 lowering and remaining producer bindings as above.
+1. Route the 17d9c00 writer by shape (target page + count3/prim4 +
+   the 892/fff000/06500000 sampler signature + the s12/s13 table
+   pointer), reusing EnsureProduceInputs' upload machinery; add
+   VK_FORMAT_R8G8B8A8_UNORM (fmt 10/0) and VK_FORMAT_R16G16_SFLOAT
+   (fmt 5/7) to ProduceVkFormat. Key BuildPipeline's interface on the
+   psud signature (the writer address shifts per boot).
+2. Extend the g4-prog walk cap (64) and re-dump the G12-330 writer
+   (PS16da88700) to verify its full shader translates before trusting
+   a live render.
+3. Route the intermediate pass into 1799f00, then the 17a1f00 ->
+   17c9d00 upstream, each link only after its input pass routes
+   (chain inputs are chain targets). Sample the entry storage across
+   the whole run before assuming it stays zero.
+4. Verify the actual flip buffer (nonblack counts per [g12-display])
+   and the menu's visibility.
 
 ## Retrieval map
 

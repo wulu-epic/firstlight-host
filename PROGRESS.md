@@ -5767,3 +5767,106 @@ existing clang build passed 5/5 at session close. The user requested that
 all remaining working-tree changes be committed and pushed, then work stop.
 The earlier scene_probe.cpp reconstruction after disk exhaustion may omit
 pre-existing edits; logs/g12_283_async_mountsize.log was partially truncated.
+
+### G12-329 session: V_SQRT_F32 lands; the writer identity shifts per boot; the LDR display chain maps three links deeper
+
+Session arc (2026-12-19): the handoff named PS16da91000's VOP1 opcode 51
+(sqrt) as the translation blocker. This session implemented it, validated
+the captured shader end to end, captured the writer's runtime resources,
+and discovered the display chain's real shape.
+
+IMPLEMENTATION / TEST: V_SQRT_F32 (VOP1 51) emits GLSL.std.450 Sqrt (31);
+the VOP3 form (op 435) joins the modifier-guard list like rcp/fract/floor
+(087fea2). TDD: gcn_spirv_ps_sqrt_emits_glsl_sqrt + the V_SQRT_F32 name
+row. Byte-truth: %TEMP%/fl_g328_41_ps.bin (the G12-328 PS16da91000
+window) holds TWO V_SQRT_F32 plus V_MOV_B32/V_RCP_F32 (all supported).
+The full G12-328 window then TRANSLATES with a scalar-buffer binding at
+s12 + the observed image/sampler group codes: 1764 SPIR-V words, and its
+VS (fl_g328_41_vs.bin) translates clean (525 words). The scratch harness
+lives in %TEMP%/fl_harness (shader_check.cpp/desc_decode.cpp, not
+committed); it mirrors TranslateProgram's OrbShdr scan + endpgm walk.
+
+RUN: G12-329 (logs/g12_329_writer41.log) launched WITHOUT FL_G11_PEEL:
+[g12-menu11] failed at the render queue with VK_ERROR_DEVICE_LOST (-4).
+G12-328's log carries zero DEVICE_LOST lines and no peel mentions - the
+peel flag was active there. FACT: live runs need FL_G12_ATLAS_ROUTE=1
+FL_G11_PEEL=1 (plus FL_DIAG_GPU_TARGET=1 for the target-draw census).
+
+RUN: G12-329b (logs/g12_329_writer41b.log, both flags) ran the title
+loop with ZERO device loss. [g12-display-path] shows the same eight
+executed passes as G12-322 (cls5 eb2000->184b100 ... cls3
+ebd700->ecd600); [g12-display] nonblack=0 throughout; #11 readback
+rgb-finite-nonzero=0. #42's fullscreen-triangle pipeline (vs=16da9e300
+ps=16da98f00) BUILDS and executes every frame (kAtlasPs = 0x16da98f00
+was already routed - the G12-324 "skipped" state is superseded; its
+INPUT is what stays zero).
+
+FACT / IDENTITY SHIFT: the 17d9c00 writer's program address is NOT
+stable across boots. G12-328: vs=16da9b000 ps=16da91000 (the captured
+%TEMP% windows). G12-329b/G12-330: vs=16da98a00 ps=16da88700, drawing
+EVERY frame (35+ [gpu-target-draw] captures, count=3 prim=4, input T#
+1799f00, 1920x1080 fmt10/0, sampler 892/fff000/06500000/0) - never
+routing, no pipeline, no g4-prog dump until the trace list grew
+(d085be6). G12-330 captured the new identity's window.
+
+RUN / CAPTURE: [g12-writer41] (G12-330 logs/g12_330_writer_window.log)
+logged the writer's full 16 user words + 64-byte descriptor table:
+psud0..7 = the inline T# (1799f00 1920x1080 fmt 10/0 tile 14 swizzle
+[6,5,4,7]), psud8..11 = the inline sampler (892/fff000/06500000/0),
+psud12/13 = a host-side table pointer (0xea820170). Table words 0..7 =
+a T# for 1855900 (1920x1080 fmt 5/7 = 16_16 float, swizzle [4,5,0,1]),
+words 8..15 = a T# for 185ff80 (fmt 10/0). desc_decode.exe pins those
+formats (GNM 10/0 = RGBA8 unorm, 5/7 = RG16F).
+
+STRUCTURE: the G12-330 writer shader (g4-prog dump, code 158 dwords,
+walk capped at 64 insts) is NOT the G12-328 shader (45 insts, endpgm
+d58): the engine runs different writer code per boot. Its decode shows
+VINTRP interps, S_LOAD_DWORDX8/X4 from s12 (the table), five
+IMAGE_SAMPLE + two IMAGE_SAMPLE_LZ, ONE V_SQRT_F32 (d049 - the same
+opcode gap this session fixed), V_MAD_F32 chains, two
+S_CBRANCH_EXECNZ (forward targets d38->d50, d51->d148 - both within
+PlanFlow's supported shapes; the harness PlanFlow probe returns OK),
+and unnamed words past the walk's 64-inst cap.
+
+CHAIN MAP (the material discovery): the LDR display chain is three
+unrouted links LONGER than the writer:
+17a1f00 (guest entry storage) -> 16da8c000 -> 17c9d00 (the UI/atlas
+composite; count=120 draws from ps=15c68b700 and family) -> ... ->
+1799f00 (writer input) -> 17d9c00 (the writer) -> ebd700 (#42, routed)
+-> ecd600/ec5680 (routed composite) -> flip.
+Routing the writer alone cannot complete it: 1799f00 is a GPU-rendered
+target with no host chain image, and 17c9d00's own upstream is
+unrouted. [g12-menu11-input] samples the entry storage 17a1f0000
+(16.7MB) as ZERO in every logged pass - the same zero-entry state as
+G12-315/316; whether the engine fills it later in boot is UNKNOWN.
+
+HYPOTHESIS TABLE (the 17d9c00-zero gate):
+| cause | supporting | contradicting | test | expected | cost |
+|---|---|---|---|---|---|
+| The writer pass never routes (no class admits it) | #42 pipeline executes yet its input reads zero; the writer has no pipeline/g4-prog dump until traced | none observed | route it by shape, run live | 17d9c00 becomes nonzero | the route + executor wiring below |
+| The entry storage 17a1f00 is empty (content never loads) | menu11-input samples zero 16.7MB | the engine may fill it after the sampled moments | sample entry storage across the whole run; census after menu data loads | nonzero after the title data streams in | one instrumented run |
+| The writer's G12-330 shader needs more opcode support past d077 | unnamed decodes past the 64-inst cap | the G12-328 sibling translated fully | extend the dump cap or bisect live | at most a few opcodes | small |
+
+NEXT ACTIONS (ordered):
+1. Route the writer by SHAPE, not address (target page 17d9c00 +
+   count3/prim4 + the 892/fff000/06500000 sampler signature at ud8..11
+   + the s12/s13 table pointer): a kProduce-family class reusing
+   EnsureProduceInputs' upload machinery, with VkFormat_R8G8B8A8_UNORM
+   (fmt 10/0) and VK_FORMAT_R16G16_SFLOAT (fmt 5/7) added to
+   ProduceVkFormat. The BuildPipeline interface keys on the psud
+   signature (the address shifts per boot).
+2. Route the intermediate pass 17c9d00 -> 1799f00 (identity from the
+   live log) and then the 17a1f00/17c9d00 upstream as its evidence
+   firms up - each link needs the pass BEFORE it routed (chain inputs
+   are chain targets).
+3. Extend the g4-prog walk cap (64) and re-dump the G12-330 writer to
+   verify the whole shader translates before trusting a live render.
+4. Then verify the actual flip buffer (nonblack counts per
+   [g12-display]) and the menu's visibility.
+
+Caveats: the scratch window reconstruction from interleaved logs is
+corrupt past d045 (log lines from other threads split d-lines); the
+isa walk in the log is authoritative. logs/g12_329_writer41.log
+(188MB) and g12_329_writer41b.log (262MB) are kept for the retrieval
+map. The G12-330 run was stopped at ~t+25min with the title loop
+presenting; no crash.
