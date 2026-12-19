@@ -440,3 +440,28 @@ TEST(chain_route_ldr_copy_names_entry_and_descriptor_table) {
     plan.mrtBasePage = 0x017c9d00;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
+
+TEST(chain_route_display_triangle_routes_as_composite) {
+    using namespace fl::gpu;
+    // G12-348: the atlas program's display-triangle instance samples
+    // the LDR writer's BGRA8 output (17d9c00, fmt 10/0) - a live
+    // chain target, not a BC texture. It routes through the composite
+    // path so the executor binds the live target's view.
+    uint32_t ud[16] = {0x017d9c00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
+                       0x00efe000, 0, 0, 0, 0x892, 0xfff000,
+                       0x05000000, 0, 0, 0, 0, 0};
+    auto plan = PlanWithPs(0x16da98f00ull, ud);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x0ebd700;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kComposite);
+    CHECK_EQ(route.inputPage, 0x17d9c00ull);
+    // The BC texture instance still routes as the atlas (the
+    // measured BC words: fmt 35, 1x1, type from 84d00fac).
+    const uint32_t bcUd[16] = {0x016007f1, 0x02300000, 0x00000000,
+                               0x84d00fac, 0, 0, 0, 0, 0x892,
+                               0xfff000, 0x05500000, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 16; ++i) plan.userDataPs[i] = bcUd[i];
+    auto bc = RouteChainPass(plan);
+    CHECK(bc.cls == ChainPassClass::kAtlas);
+}

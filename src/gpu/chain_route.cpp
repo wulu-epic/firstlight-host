@@ -269,6 +269,17 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
             route.texPointSampler = ud[10] == 0x05000000;
             return route;
         }
+        if (tex->dataFormat == 10 && tex->numberFormat == 0) {
+            // The display triangle instance (G12-348): the same
+            // program samples the LDR display chain's BGRA8 writer
+            // output (17d9c00) - a live chain target, not a BC
+            // texture. Route it through the composite path (the
+            // pipeline iface already maps this PS to the composite
+            // bindings).
+            route.cls = ChainPassClass::kComposite;
+            route.inputPage = tex->baseAddress >> 8;
+            return route;
+        }
         route.cls = ChainPassClass::kAtlas;
         route.texAddr = tex->baseAddress;
         route.texWidth = tex->width;

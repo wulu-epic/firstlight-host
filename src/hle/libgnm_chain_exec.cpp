@@ -617,7 +617,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             route.cls == fl::gpu::ChainPassClass::kMenuProducer ||
             route.cls == fl::gpu::ChainPassClass::kAtlasHdr ||
             route.cls == fl::gpu::ChainPassClass::kHdrCombine ||
-            route.cls == fl::gpu::ChainPassClass::kHdrFilter) {
+            route.cls == fl::gpu::ChainPassClass::kHdrFilter ||
+            route.cls == fl::gpu::ChainPassClass::kDisplayWriter ||
+            route.cls == fl::gpu::ChainPassClass::kLdrCopy) {
             // Bounded once-per-class HDR readback: the producer chain's
             // intermediates have no display path - the nonzero census
             // and checksum are the execution verdict (the flip
@@ -628,11 +630,16 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             static unsigned atlasHdrRead = 0;
             static unsigned combineRead = 0;
             static unsigned filterRead = 0;
-            unsigned& reads = route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
-                              route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
-                              route.cls == fl::gpu::ChainPassClass::kHdrCombine ? combineRead :
-                              route.cls == fl::gpu::ChainPassClass::kHdrFilter ? filterRead :
-                              route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead : hdrRead;
+            static unsigned writerRead = 0;
+            static unsigned copyRead = 0;
+            unsigned& reads =
+                route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
+                route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
+                route.cls == fl::gpu::ChainPassClass::kHdrCombine ? combineRead :
+                route.cls == fl::gpu::ChainPassClass::kHdrFilter ? filterRead :
+                route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead :
+                route.cls == fl::gpu::ChainPassClass::kDisplayWriter ? writerRead :
+                route.cls == fl::gpu::ChainPassClass::kLdrCopy ? copyRead : hdrRead;
             const unsigned draw = ++reads;
             if (draw == 1 || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
@@ -641,9 +648,19 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                        static_cast<unsigned>(route.cls), draw);
                 const uint32_t rw = plan.color0.width;
                 const uint32_t rh = plan.color0.height;
-                std::vector<uint16_t> pixels(size_t{rw} * rh * 4);
+                // The readback bytes follow the pass's own target
+                // format (the float16 intermediates carry 8 bytes per
+                // pixel, the BGRA8 display chain 4 - G12-348's copy
+                // and writer write BGRA8 pages).
+                const bool fmt16 =
+                    fl::gpu::ProduceVkFormat((plan.color0.info >> 2) & 31,
+                                             (plan.color0.info >> 8) & 7) ==
+                    VK_FORMAT_R16G16B16A16_SFLOAT;
+                const size_t readBytes =
+                    size_t{rw} * rh * (fmt16 ? 8u : 4u);
+                std::vector<uint16_t> pixels(readBytes / 2);
                 if (renderer.ChainReadback(plan.mrtBasePage, pixels.data(),
-                                           pixels.size() * 2, rw, rh)) {
+                                           readBytes, rw, rh)) {
                     size_t nonzero = 0;
                     for (uint16_t v : pixels) nonzero += v != 0;
                     uint64_t hash = 1469598103934665603ull;
