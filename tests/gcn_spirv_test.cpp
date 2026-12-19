@@ -441,7 +441,6 @@ TEST(gcn_spirv_v_subrev_f32_reverses_sources) {
 
     std::vector<uint32_t> module;
     CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
-
     uint32_t loaded[2]{};
     uint32_t loadCount = 0;
     bool reversedSubtract = false;
@@ -1976,4 +1975,28 @@ TEST(gcn_spirv_ps_rejects_stream_exceeding_pinned_vgpr_allocation) {
     CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
     iface.vgprCount = 300;  // beyond the architectural 256
     CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
+}
+
+TEST(gcn_spirv_ps_sop2_not_b64_inverts_exec) {
+    // G12-331: the LDR display writer's second sample loop inverts
+    // the exec mask - S_NOT_B64 EXEC, EXEC measured at writer d050
+    // (0x8AFE7E1E: op 21, dst 126, src0 126 = exec, src1 30).
+    // Before this test the opcode translated as unsupported and the
+    // writer's full PS failed closed. The program carries a branch so
+    // the structured flow emitter walks it (the branchless path's
+    // EmitPsOne skips scalar ops).
+    using namespace fl::shaders;
+    static const uint32_t code[] = {
+        0x8AFE7E1Eu,  // s_not_b64 exec, exec
+        0xBF880001u,  // s_cbranch_execnz +1 -> d3
+        0x7E000202u,  // v_mov_b32 v1, v2 (filler)
+        0xBF810000u,  // s_endpgm
+    };
+    GcnInst insts[8];
+    const uint32_t n = DecodeAll(code, 4, insts);
+    CHECK_EQ(n, 3u);  // endpgm terminates the walk
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 200u));  // OpNot on the inverted pair
+    CHECK(HasOpWord(module, 62u));   // the exec store
 }

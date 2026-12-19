@@ -64,6 +64,16 @@ TEST(gcn_decode_opcode_extraction_per_encoding) {
     CHECK_EQ(DecodeInst(kMovVcchi).opcode, 3);
 }
 
+TEST(gcn_decode_sop2_not_b64_measured_word) {
+    // G12-331: the LDR display writer's second sample loop inverts
+    // the exec mask - S_NOT_B64 EXEC, EXEC measured at writer d050
+    // (0x8AFE7E1E = op 21<<23 | 126<<16 | 126<<8 | 30).
+    const auto inst = DecodeInst(0x8AFE7E1Eu);
+    CHECK(inst.encoding == InstEncoding::SOP2);
+    CHECK_EQ(inst.opcode, 21);
+    CHECK_EQ(inst.lengthDwords, 1);
+}
+
 TEST(gcn_decode_binary_info_tail_walk) {
     // The L148 law: the OrbShdr tail sits at (code[1] + 1) * 2 dwords
     // when code[0] is the s_mov_vcchi head token (the fast path),

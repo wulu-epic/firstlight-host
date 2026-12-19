@@ -3,6 +3,9 @@
 // operand reads). See gcn_spirv_ctx.h for the contract and the
 // number provenance.
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "shaders/gcn_spirv_ctx.h"
 
 #include <cstring>
@@ -934,6 +937,16 @@ bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
             const uint32_t selHi[3] = {cond, aHi, bHi};
             SStore(dst, w.EmitOp(tU32, kOpSelect, selLo, 3));
             SStoreHi(dst, w.EmitOp(tU32, kOpSelect, selHi, 3));
+            return true;
+        }
+        case 21: {  // s_not_b64: dst = ~src0 (the writer's second
+                    // sample loop inverts the exec mask: G12-331)
+            if ((dst & 1u) != 0 ||
+                (dst >= 104 && dst != 106 && dst != 126)) return false;
+            uint32_t aLo = 0, aHi = 0;
+            if (!ScalarPair(inst, 0, &aLo, &aHi)) return false;
+            SStore(dst, w.EmitOp(tU32, kOpNot, &aLo, 1));
+            SStoreHi(dst, w.EmitOp(tU32, kOpNot, &aHi, 1));
             return true;
         }
         case 15:   // s_and_b64
