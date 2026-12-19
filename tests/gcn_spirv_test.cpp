@@ -1030,6 +1030,25 @@ TEST(gcn_spirv_ps_fract_and_floor) {
     }
 }
 
+TEST(gcn_spirv_ps_sqrt_emits_glsl_sqrt) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::VOP1;
+    inst.opcode = 51;
+    inst.src[0] = {fl::shaders::OperandField::VectorGpr, 1};
+    inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 2};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool found = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) == 12 && module[i + 4] == 31u) found = true;
+    }
+    CHECK(found);
+    inst.encoding = fl::shaders::InstEncoding::VOP3;
+    inst.opcode = 435;
+    inst.hex = 1ull << 8;
+    CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+}
+
 TEST(gcn_spirv_ps_reciprocal_divides_one_by_source) {
     GcnInst inst{};
     inst.encoding = fl::shaders::InstEncoding::VOP1;

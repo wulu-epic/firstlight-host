@@ -97,6 +97,7 @@ constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
 constexpr uint32_t kGlslPackHalf2x16 = 58;
 constexpr uint32_t kGlslUnpackHalf2x16 = 62;
+constexpr uint32_t kGlslSqrt = 31;
 constexpr uint32_t kGlslInverseSqrt = 32;
 constexpr uint32_t kGlslFMin = 37;
 constexpr uint32_t kGlslFMax = 40;

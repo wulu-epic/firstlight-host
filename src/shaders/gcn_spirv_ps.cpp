@@ -268,7 +268,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             return c.EmitValueOp(inst, enc, op);
         }
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
-            (op == 260 || op == 416 || op == 420 || op == 426) &&
+            (op == 260 || op == 416 || op == 420 || op == 426 || op == 435) &&
             Vop3HasModifiers(inst)) return false;
         if (op >= 256 && op < 320) {
             enc = static_cast<uint32_t>(InstEncoding::VOP2);

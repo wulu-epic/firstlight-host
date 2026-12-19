@@ -66,6 +66,7 @@ const char* Vop1Name(uint32_t op) {
     case 1: return "V_MOV_B32";
     case 37: return "V_EXP_F32";
     case 39: return "V_LOG_F32";
+    case 51: return "V_SQRT_F32";
     default: return nullptr;
     }
 }

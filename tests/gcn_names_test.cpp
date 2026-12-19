@@ -41,6 +41,7 @@ TEST(gcn_names_movie_and_atlas_surface) {
         {InstEncoding::VOP1, 1, "V_MOV_B32"},
         {InstEncoding::VOP1, 37, "V_EXP_F32"},
         {InstEncoding::VOP1, 39, "V_LOG_F32"},
+        {InstEncoding::VOP1, 51, "V_SQRT_F32"},
         {InstEncoding::VOP2, 0, "V_CNDMASK_B32"},
         {InstEncoding::VOP2, 3, "V_ADD_F32"},
         {InstEncoding::VOP2, 8, "V_MUL_F32"},

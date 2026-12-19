@@ -627,6 +627,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             VStore(inst.dst[0].code, ExtInst1(tF32, kGlslInverseSqrt, value));
             return true;
         }
+        case 51: {  // v_sqrt_f32: exact square root (G12-328: the
+                    // upstream #41 writer PS16da91000 uses it)
+            const uint32_t value = SrcF32(inst, 0, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code, ExtInst1(tF32, kGlslSqrt, value));
+            return true;
+        }
         case 5: {  // v_cvt_f32_i32: (float)(int)src0
             const uint32_t bits = SrcU32(inst, 0, &ok);
             if (!ok) return false;
