@@ -15,7 +15,8 @@ constexpr uint32_t kExpPos0 = 12;       // the position export target
 constexpr uint32_t kExpParamBase = 32;  // target 32+ = param space
 
 bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
-               uint32_t outPos, uint32_t outParam0) {
+               uint32_t outPos, uint32_t outParam0, uint32_t outParam1,
+               uint32_t scalarBuf, uint32_t scalarSgpr) {
     uint32_t enc = static_cast<uint32_t>(inst.encoding);
     uint32_t op = inst.opcode;
     if (inst.encoding == InstEncoding::SOPP &&
@@ -53,6 +54,16 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
             c.VStore(inst.src[1].code + comp,
                      c.w.EmitOp(c.tF32, kOpCompositeExtract, ex, 2));
         }
+        return true;
+    }
+    case static_cast<uint32_t>(InstEncoding::SMRD): {
+        // The S_BUFFER family (G12-348): the display writer's VS
+        // dereferences the V# at its ud words 4..5 (base s4) - the
+        // same 256-byte-texel law the PS's scalar sites use.
+        if (inst.opcode < 8 || inst.opcode > 15 || !inst.smrdImm ||
+            inst.src[0].code != scalarSgpr || scalarBuf == 0)
+            return false;
+        c.EmitScalarBufferLoad(inst, scalarBuf);
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::VOP3): {
@@ -104,8 +115,13 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
         if (inst.expTarget >= kExpParamBase &&
             inst.expTarget < kExpParamBase + 32) {
             // The param space: target 32+k = the varying at k. The
-            // movie VS exports param 0 only.
-            if (inst.expTarget != kExpParamBase) return false;
+            // movie VS exports param 0 only; the display writer's VS
+            // also exports param 1 (G12-348).
+            const uint32_t param = inst.expTarget - kExpParamBase;
+            const uint32_t outParam =
+                param == 0 ? outParam0
+                           : (param == 1 ? outParam1 : 0);
+            if (outParam == 0) return false;
             uint32_t built[4] = {0, 0, 0, 0};
             for (uint32_t comp = 0; comp < 4; ++comp) {
                 if ((inst.expEn & (1u << comp)) == 0) {
@@ -120,7 +136,7 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
                                         built[3]};
             const uint32_t vec =
                 c.w.EmitOp(c.tV4, kOpCompositeConstruct, vecOps, 4);
-            c.w.OpStore(outParam0, vec);
+            c.w.OpStore(outParam, vec);
             return true;
         }
         return false;
@@ -142,8 +158,19 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     if (!c.PinVectorRegisters(iface.vgprCount)) return false;
     const uint32_t outPos = c.RegPosV4();  // BuiltIn Position only
     const uint32_t outParam0 = c.RegOutV4(iface.param0Location);
+    // The second param only declares when the caller maps it (the
+    // RegOutV4 id 0 would alias the first output's location 0).
+    uint32_t outParam1 = 0;
+    if (iface.param1Location != 0xFFFFFFFFu)
+        outParam1 = c.RegOutV4(iface.param1Location);
     const uint32_t texBufVar = c.RegTexBuf(iface.texBufSet,
                                            iface.texBufBinding);
+    // The VS scalar buffer (the S_BUFFER V#) only when mapped.
+    uint32_t scalarBuf = 0;
+    const uint32_t scalarSgpr = iface.scalarSgpr;
+    if (iface.scalarBinding != 0xFFFFFFFFu)
+        scalarBuf = c.RegScalarBuf(iface.texBufSet,
+                                   iface.scalarBinding);
     const uint32_t vertIdx = c.RegVertexIndex();
     c.RegUserData(8);  // the VS's s0..s7 = the block's second half
     // G7-54: v_cndmask_b32 reads vcc (Load(vccVar, tBool) in
@@ -168,7 +195,8 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
         c.VStore(0, c.w.EmitOp(c.tF32, kOpBitcast, &idx, 1));
     }
     for (uint32_t i = 0; i < count; ++i) {
-        if (!EmitVsOne(c, insts[i], texBufVar, outPos, outParam0)) {
+        if (!EmitVsOne(c, insts[i], texBufVar, outPos, outParam0,
+                       outParam1, scalarBuf, scalarSgpr)) {
             return false;
         }
     }

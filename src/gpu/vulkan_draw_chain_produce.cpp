@@ -39,6 +39,7 @@ size_t RowBytes(uint32_t pitch, VkFormat format) {
     const uint32_t bpp = format == VK_FORMAT_R32_SFLOAT ? 4
         : format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8
         : format == VK_FORMAT_R8_UINT ? 1
+        : format == VK_FORMAT_R8_UNORM ? 1
         : format == VK_FORMAT_B8G8R8A8_UNORM ? 4
         : format == VK_FORMAT_R16G16_SFLOAT ? 4 : 0;
     return static_cast<size_t>(pitch) * bpp;
@@ -960,6 +961,38 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     std::memcpy(produceS2Map_,
                 reinterpret_cast<const void*>(route.descPtrAddr),
                 kProduceS2Bytes);
+    // The writer's VS scalar texel (binding 16): the V# at the VS ud
+    // words 4..5 (G12-348 - the VS's S_BUFFER site dereferences it,
+    // same texel law as the PS's sites).
+    const uint64_t vsAddr =
+        static_cast<uint64_t>(plan.userDataVs[4]) |
+        (static_cast<uint64_t>(plan.userDataVs[5] & 0xFFu) << 32);
+    if (vsAddr < 0x1000000ull ||
+        !fl::hle::ReadableRange(vsAddr, kProduceS2Bytes)) {
+        job_.failureStage = "writer vs scalar range";
+        return false;
+    }
+    if (writerVsScalar_.buffer == VK_NULL_HANDLE) {
+        if (!AllocBuffer(kProduceS2Bytes,
+                         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                         &writerVsScalar_.buffer, &writerVsScalar_.memory,
+                         &writerVsScalar_.mapped)) {
+            job_.failureStage = "writer vs scalar allocation";
+            return false;
+        }
+        VkBufferViewCreateInfo view{
+            VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        view.buffer = writerVsScalar_.buffer;
+        view.format = VK_FORMAT_R32_UINT;
+        view.range = kProduceS2Bytes;
+        if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                   &writerVsScalar_.view) != VK_SUCCESS) {
+            job_.failureStage = "writer vs scalar view";
+            return false;
+        }
+    }
+    std::memcpy(writerVsScalar_.mapped,
+                reinterpret_cast<const void*>(vsAddr), kProduceS2Bytes);
     // The second scalar V# (binding 11): the writer's S_BUFFER site
     // (d064) reads the buffer descriptor at table words 24..27; the
     // root's S_BUFFER site (d065) reads the one at words 28..31. The
@@ -1043,6 +1076,13 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     w11.descriptorCount = 1;
     w11.pTexelBufferView = &writerS11_.view;
     rt_.vkUpdateDescriptorSets(device_, 1, &w11, 0, nullptr);
+    VkWriteDescriptorSet w16{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w16.dstSet = dset_;
+    w16.dstBinding = 16;
+    w16.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    w16.descriptorCount = 1;
+    w16.pTexelBufferView = &writerVsScalar_.view;
+    rt_.vkUpdateDescriptorSets(device_, 1, &w16, 0, nullptr);
     *outEntryView = writerViews_[0];
     return true;
 }
@@ -1175,6 +1215,22 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     if (writerS11_.memory != VK_NULL_HANDLE) {
         rt_.vkFreeMemory(device_, writerS11_.memory, nullptr);
         writerS11_.memory = VK_NULL_HANDLE;
+    }
+    if (writerVsScalar_.view != VK_NULL_HANDLE) {
+        rt_.vkDestroyBufferView(device_, writerVsScalar_.view, nullptr);
+        writerVsScalar_.view = VK_NULL_HANDLE;
+    }
+    if (writerVsScalar_.buffer != VK_NULL_HANDLE) {
+        rt_.vkDestroyBuffer(device_, writerVsScalar_.buffer, nullptr);
+        writerVsScalar_.buffer = VK_NULL_HANDLE;
+    }
+    if (writerVsScalar_.mapped != nullptr) {
+        rt_.vkUnmapMemory(device_, writerVsScalar_.memory);
+        writerVsScalar_.mapped = nullptr;
+    }
+    if (writerVsScalar_.memory != VK_NULL_HANDLE) {
+        rt_.vkFreeMemory(device_, writerVsScalar_.memory, nullptr);
+        writerVsScalar_.memory = VK_NULL_HANDLE;
     }
     for (auto& slot : copyOwned_) {
         if (slot.view != VK_NULL_HANDLE)

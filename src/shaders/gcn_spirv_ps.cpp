@@ -126,21 +126,6 @@ bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
     return true;
 }
 
-void EmitScalarBufferLoad(GcnSpirvCtx& c, const GcnInst& inst,
-                          uint32_t buffer) {
-    const uint32_t image = c.Load(buffer, c.tScalarBuf);
-    for (uint32_t i = 0; i < inst.smrdCount; ++i) {
-        const uint32_t index = c.w.ConstU32(c.tU32, inst.smrdOffset + i);
-        const uint32_t fetch[] = {image, index};
-        const uint32_t texel = c.w.EmitOp(c.tUVec4, kOpImageFetch, fetch, 2);
-        const uint32_t lane[] = {texel, 0};
-        const uint32_t dst = inst.dst[0].code + i;
-        c.sPredicates[dst & ~1u] = 0;
-        c.sLoaded[dst] = c.w.EmitOp(c.tU32, kOpCompositeExtract, lane, 2);
-        c.sConstSet[dst] = 0;
-    }
-}
-
 bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                const uint32_t* inputVars, uint32_t inputAttrCount,
                uint32_t imgVar, uint32_t sampVar, uint32_t outVar, bool unsignedImage) {
@@ -828,7 +813,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             const auto& inst = insts[i];
             if (inst.encoding == InstEncoding::SMRD) {
                 if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
-                EmitScalarBufferLoad(c, inst, scalarBuffers[i]);
+                c.EmitScalarBufferLoad(inst, scalarBuffers[i]);
                 continue;
             }
             const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;

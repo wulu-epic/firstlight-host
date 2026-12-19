@@ -527,4 +527,19 @@ void GcnSpirvCtx::Finish(std::vector<uint32_t>* out) {
     *out = w.Take();
 }
 
+void GcnSpirvCtx::EmitScalarBufferLoad(const GcnInst& inst,
+                                       uint32_t buffer) {
+    const uint32_t image = Load(buffer, tScalarBuf);
+    for (uint32_t i = 0; i < inst.smrdCount; ++i) {
+        const uint32_t index = w.ConstU32(tU32, inst.smrdOffset + i);
+        const uint32_t fetch[] = {image, index};
+        const uint32_t texel = w.EmitOp(tUVec4, kOpImageFetch, fetch, 2);
+        const uint32_t lane[] = {texel, 0};
+        const uint32_t dst = inst.dst[0].code + i;
+        sPredicates[dst & ~1u] = 0;
+        sLoaded[dst] = w.EmitOp(tU32, kOpCompositeExtract, lane, 2);
+        sConstSet[dst] = 0;
+    }
+}
+
 }  // namespace fl::shaders

@@ -52,6 +52,15 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   fl::shaders::VsSpirvIntr vsIface{};
   vsIface.texBufBinding = 2;
   vsIface.param0Location = 0;
+  // The display-writer pair's VS (G12-348): it exports a second
+  // param (target 33 = varying 1) and dereferences the V# at its ud
+  // words 4..5 (S_BUFFER base s4) - the VS scalar texel at binding
+  // 16. Other VSes keep the fail-closed defaults.
+  if (psAddr == kDisplayWriterPsA || psAddr == kDisplayWriterPsB) {
+    vsIface.param1Location = 1;
+    vsIface.scalarSgpr = 4;
+    vsIface.scalarBinding = 16;
+  }
   // G12-200: the caller's rsrc1 pins the VGPR allocation (G12-189's
   // fail-closed law) - a stream reaching past its allocation is a
   // hard translation error instead of silent corruption.

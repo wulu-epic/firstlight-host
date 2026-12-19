@@ -208,6 +208,11 @@ struct GcnSpirvCtx {
     uint32_t RegSampler(uint32_t set, uint32_t binding);
     uint32_t RegTexBuf(uint32_t set, uint32_t binding);
     uint32_t RegScalarBuf(uint32_t set, uint32_t binding);
+    // The SMRD S_BUFFER family (op 8..15, immediate): R32_UINT texel
+    // fetches at the instruction's dword offset; the results land in
+    // the sLoaded cache (the PS's and VS's scalar law - G12-348 moves
+    // it here for the display writer's vertex shader).
+    void EmitScalarBufferLoad(const GcnInst& inst, uint32_t buffer);
     uint32_t RegVcc();
     uint32_t RegVertexIndex();
     // The user-data push-constant block: one float[16] array in a

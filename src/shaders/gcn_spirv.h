@@ -48,6 +48,13 @@ struct VsSpirvIntr {
     uint32_t texBufSet = 0;       // the tbuffer (uniform texel buffer)
     uint32_t texBufBinding = 0;
     uint32_t param0Location = 0;  // the EXP target-32 varying
+    // The EXP target-33 varying (G12-348: the display writer's VS
+    // exports two params). 0xFFFFFFFF = target 33 unsupported.
+    uint32_t param1Location = 0xFFFFFFFFu;
+    // The VS's S_BUFFER base (the V# at the ud words the PS's scalar
+    // law dereferences). 0xFFFFFFFF = the SMRD family unsupported.
+    uint32_t scalarSgpr = 0xFFFFFFFFu;
+    uint32_t scalarBinding = 0xFFFFFFFFu;
     // The caller-pinned VGPR allocation (rsrc1's VGPRS field, see
     // GcnSpirvIntr::vgprCount). 0 = unpinned.
     uint32_t vgprCount = 0;

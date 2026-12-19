@@ -313,6 +313,8 @@ class VulkanDrawRenderer {
   ProduceImage menu11History_;
   Menu11Buffer menu11Scalars_[3];
   Menu11Buffer writerS11_;    // the writer family's second scalar V#
+  Menu11Buffer writerVsScalar_;  // the writer's VS scalar texel (the
+                                 // V# at the VS ud words 4..5, b16)
   Menu11Buffer copyS10_;      // the display copy's second scalar V#
                               // (table words 48..51; words 52..55 share
                               // writerS11_ at binding 11)

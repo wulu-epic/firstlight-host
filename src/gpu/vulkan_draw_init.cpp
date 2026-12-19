@@ -108,7 +108,7 @@ bool VulkanDrawRenderer::Init() {
     return false;
   }
   // The stage-independent pipeline scaffolding.
-  VkDescriptorSetLayoutBinding binds[15] = {};
+  VkDescriptorSetLayoutBinding binds[16] = {};
   binds[0].binding = 0;  // the PS sampled image
   binds[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   binds[0].descriptorCount = 1;
@@ -151,9 +151,13 @@ bool VulkanDrawRenderer::Init() {
                VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   binds[14] = {14, VK_DESCRIPTOR_TYPE_SAMPLER, 1,
                VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  // The display writer's VS scalar texel (G12-348): the V# at the
+  // VS ud words 4..5, dereferenced by the VS's S_BUFFER site.
+  binds[15] = {16, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1,
+               VK_SHADER_STAGE_VERTEX_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dli{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  dli.bindingCount = 15;
+  dli.bindingCount = 16;
   dli.pBindings = binds;
   if (rt_.vkCreateDescriptorSetLayout(device_, &dli, nullptr, &dsl_) !=
       VK_SUCCESS) {
