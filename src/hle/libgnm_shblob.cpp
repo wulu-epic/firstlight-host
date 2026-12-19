@@ -47,8 +47,11 @@ bool AtlasProgramTraceEnabled(uint64_t addr) {
         0x16dab7100ull, 0x16da8ab00ull, 0x16da8de00ull,
         0x16da99300ull, 0x16da9a000ull, 0x16da92800ull,
         // G12-329: the #41 upstream writer pair and the #42 skipped
-        // fullscreen-triangle pair (the display-source chain).
+        // fullscreen-triangle pair (the display-source chain). The
+        // 17d9c00 writer identity shifts per boot (G12-328 saw
+        // 16da91000, G12-329 saw 16da88700) - both are traced.
         0x16da91000ull, 0x16da9b000ull, 0x16da98f00ull,
+        0x16da88700ull, 0x16da98a00ull,
     };
     bool target = false;
     for (const uint64_t program : kPrograms) target |= program == addr;

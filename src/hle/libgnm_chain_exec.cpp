@@ -182,16 +182,22 @@ void TraceMenu13Inputs(const fl::gpu::DrawPlan& plan) {
 // copies the LAST pass's result into the flip buffer the present
 // uploads. Probe-gated; bounded to the first passes of a frame.
 void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
-    if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16da91000ull) return;
+    if (!AtlasRouteTraceEnabled()) return;
+    // Both observed 17d9c00 writer identities (G12-328: 16da91000,
+    // G12-329: 16da88700 - the engine's shader allocation order shifts).
+    if (plan.psProgramAddress != 0x16da91000ull &&
+        plan.psProgramAddress != 0x16da88700ull) return;
     static unsigned draws = 0;
     const unsigned draw = ++draws;
     if (draw != 1 && draw != 4 && draw != 16) return;
     const auto* u = plan.userDataPs;
     const uint64_t ptr = u[12] | (uint64_t{u[13]} << 32);
-    FL_LOG("[g12-writer41] draw=%u mrt=%x cb=%x extent=%ux%u "
+    FL_LOG("[g12-writer41] draw=%u mrt=%x cb=%x extent=%ux%u ps=%llx "
            "psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
            draw, plan.mrtBasePage, plan.color0.info, plan.color0.width,
-           plan.color0.height, u[0], u[1], u[2], u[3], u[4], u[5], u[6],
+           plan.color0.height,
+           static_cast<unsigned long long>(plan.psProgramAddress),
+           u[0], u[1], u[2], u[3], u[4], u[5], u[6],
            u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
     if (!ReadableRange(ptr, 64)) {
         FL_LOG("[g12-writer41] table=%llx unreadable",
