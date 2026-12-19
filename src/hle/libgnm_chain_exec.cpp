@@ -183,10 +183,13 @@ void TraceMenu13Inputs(const fl::gpu::DrawPlan& plan) {
 // uploads. Probe-gated; bounded to the first passes of a frame.
 void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
     if (!AtlasRouteTraceEnabled()) return;
-    // Both observed 17d9c00 writer identities (G12-328: 16da91000,
-    // G12-329: 16da88700 - the engine's shader allocation order shifts).
+    // The LDR display-chain writers. Both observed 17d9c00 writer
+    // identities (G12-328: 16da91000, G12-329: 16da88700 - the
+    // engine's shader allocation order shifts) and the chain-root
+    // pass 16da8c000 (17a1f00 -> 17c9d00).
     if (plan.psProgramAddress != 0x16da91000ull &&
-        plan.psProgramAddress != 0x16da88700ull) return;
+        plan.psProgramAddress != 0x16da88700ull &&
+        plan.psProgramAddress != 0x16da8c000ull) return;
     static unsigned draws = 0;
     const unsigned draw = ++draws;
     if (draw != 1 && draw != 4 && draw != 16) return;
@@ -199,6 +202,11 @@ void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
            static_cast<unsigned long long>(plan.psProgramAddress),
            u[0], u[1], u[2], u[3], u[4], u[5], u[6],
            u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    if (ptr < 0x1000000ull) {
+        FL_LOG("[g12-writer41] table=%llx absent",
+               static_cast<unsigned long long>(ptr));
+        return;
+    }
     if (!ReadableRange(ptr, 64)) {
         FL_LOG("[g12-writer41] table=%llx unreadable",
                static_cast<unsigned long long>(ptr));

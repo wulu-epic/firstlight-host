@@ -52,6 +52,8 @@ bool AtlasProgramTraceEnabled(uint64_t addr) {
         // 16da91000, G12-329 saw 16da88700) - both are traced.
         0x16da91000ull, 0x16da9b000ull, 0x16da98f00ull,
         0x16da88700ull, 0x16da98a00ull,
+        // G12-331: the LDR chain root (17a1f00 -> 17c9d00).
+        0x16da8c000ull, 0x16da9a300ull,
     };
     bool target = false;
     for (const uint64_t program : kPrograms) target |= program == addr;
@@ -181,9 +183,9 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     // at s_endpgm or the code boundary; literal dwords are consumed).
     const uint32_t endpgmAt = fl::shaders::WalkInstructionsToEndpgm(
         w, tailAt);
-    fl::shaders::GcnInst isa[64];
+    fl::shaders::GcnInst isa[256];
     uint32_t isaCount = 0;
-    for (uint32_t d = 0; d < endpgmAt && isaCount < 64;) {
+    for (uint32_t d = 0; d < endpgmAt && isaCount < 256;) {
         const fl::shaders::GcnInst inst =
             fl::shaders::DecodeInstruction(w + d, tailAt - d);
         if (inst.encoding == fl::shaders::InstEncoding::SOPP &&
@@ -201,7 +203,7 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     // subset). Cached per (program hash, layout hash) - a shader
     // the engine re-references never retranslates (architecture.md
     // "on first sight (cached)").
-    if (isaCount > 0 && isaCount < 64) {
+    if (isaCount > 0 && isaCount < 256) {
         std::vector<uint32_t> module;
         const bool translated = fl::shaders::TranslateCached(
             isa, isaCount, isPs, &module);
