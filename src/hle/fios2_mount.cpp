@@ -96,11 +96,19 @@ bool Fios2Mount::AddArchiveMount(const std::string& guestMount,
     mount->bytes = std::move(bytes);
     auto* st = archiveState_.get();
     std::lock_guard lock(st->mutex);
+    // A remount of the same file at the same mount point is
+    // idempotent success, not a failure: the archive-ops kick-spawn
+    // worker can race the game's synchronous mount of the same psarc
+    // (G12-333: the 115-byte english_b_p cache archive mounted on the
+    // worker thread, then the engine's sync mount -> the old
+    // "already mounted" rejection stalled the title loop - the
+    // engine waits for the mount that "failed"). Distinct origins
+    // coexist at one mount point (the multi-archive entry search
+    // below; G12-332: music_a + music_b + the english pair all at
+    // /in_archive).
     for (const auto& a : st->archives) {
-        if (a->mount == guestMount && a->origin == hostPsarcPath) {
-            if (err != nullptr) *err = "fios2: archive already mounted at '" + guestMount + "'";
-            return false;
-        }
+        if (a->mount == guestMount && a->origin == hostPsarcPath)
+            return true;
     }
     st->archives.push_back(std::move(mount));
     return true;
@@ -154,7 +162,12 @@ bool Fios2Mount::ResolveImpl(const std::string& relPath, std::string* out,
         }
     }
     if (hit != nullptr) {
-        const std::string cacheKey = hit->mount + entryName;
+        // The cache key includes the archive's origin: distinct
+        // archives coexist at one mount point, so the same
+        // (mount, entry) pair from a different origin must not serve
+        // the other archive's extracted bytes.
+        const std::string cacheKey =
+            hit->origin + hit->mount + entryName;
         {
             std::lock_guard lock(st->extractMutex);
             for (const auto& [k, v] : st->extracted) {

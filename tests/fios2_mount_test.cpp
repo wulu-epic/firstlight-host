@@ -240,3 +240,22 @@ TEST(fios2_archive_mount_rejects_bad_input_and_misses) {
 }
 
 }  // namespace
+
+TEST(fios2_archive_mount_remount_same_file_is_idempotent_success) {
+    // G12-333: the archive-ops kick-spawn worker raced the engine's
+    // synchronous mount of the same psarc (english_b_p.psarc); the
+    // old "already mounted" rejection failed the mount and the title
+    // loop stalled waiting on it. A same-(mount, origin) remount must
+    // succeed without duplicating the archive entry.
+    TempTree tmp;
+    const auto psarc = WriteSyntheticPsarc(tmp.root / "a", "/d/x.wem", "X");
+    fl::hle::Fios2Mount mount;
+    std::string err, resolved;
+    CHECK(mount.AddArchiveMount("/in_archive", psarc.string(), &err));
+    CHECK(mount.AddArchiveMount("/in_archive", psarc.string(), &err));
+    CHECK_EQ(mount.ArchiveMountCount(), (size_t)1);
+    CHECK(mount.Resolve("/in_archive/d/x.wem", &resolved, &err));
+    std::ifstream f(resolved, std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(f)), {});
+    CHECK_EQ(contents, "X");
+}
