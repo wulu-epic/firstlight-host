@@ -2000,3 +2000,27 @@ TEST(gcn_spirv_ps_sop2_not_b64_inverts_exec) {
     CHECK(HasOpWord(module, 200u));  // OpNot on the inverted pair
     CHECK(HasOpWord(module, 62u));   // the exec store
 }
+
+TEST(gcn_spirv_ps_ttracedata_is_a_flow_noop) {
+    // G12-347: the LDR display copy (16da80000, 180 insts) opens with
+    // S_TTRACEDATA (SOPP 22, a profiling trace emission). The flow
+    // planner treated it as an unsupported branch shape and the
+    // copy's translate failed closed, stalling the chain at the copy
+    // every flip. The planner now walks it as a no-op.
+    using namespace fl::shaders;
+    static const uint32_t code[] = {
+        0xBF960000u,  // s_ttracedata (the copy's measured op-22 no-op)
+        0x8AFE7E1Eu,  // s_not_b64 exec, exec
+        0xBF880001u,  // s_cbranch_execnz +1 -> d4
+        0x7E000202u,  // v_mov_b32 v1, v2
+        0xBF810000u,  // s_endpgm
+    };
+    GcnInst insts[8];
+    const uint32_t n = DecodeAll(code, 5, insts);
+    CHECK_EQ(n, 4u);
+    std::vector<uint32_t> module;
+    // n+1: the trailing zero GcnInst decodes as s_nop - the branch's
+    // target (d4) must sit inside the walked dword range.
+    CHECK(TranslatePsToSpirv(insts, n + 1, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 200u));  // OpNot: the loop body emitted
+}

@@ -35,6 +35,9 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
         case 0:  // s_nop
         case 1:  // s_endpgm
         case 12: // s_waitcnt
+        case 22: // s_ttracedata: a profiling trace emission, no-op for
+                 // rendering (the LDR display copy opens with it,
+                 // G12-347)
             continue;
         case 5:
         case 6:
