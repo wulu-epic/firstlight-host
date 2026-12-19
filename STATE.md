@@ -3,20 +3,57 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-19, G12-329/330; HEAD d085be6 plus the docs
-  commit.
-- **Latest run:** G12-330 captured the G12-329 writer identity's window
-  and 16-word user data + descriptor table, then was stopped at ~t+25min
-  with the title loop presenting. No crash. No visible menu is confirmed.
-- **Tests:** clang fl_host/fl_tests and CTest 5/5 pass, including the new
-  V_SQRT_F32 translation test and the V_SQRT_F32 name row. MSVC historical.
+- **Last synced:** 2026-12-19, G12-347; HEAD f575ddc.
+- **Latest run:** G12-347 reached the in-engine UI phase and executed the
+  LDR chain through the ROOT (16da8c000 pipeline built + rendered every
+  flip, 23+ builds) and advanced to the COPY (16da80000), which fails
+  "build pipeline" (its PS translate is unimplemented). The chain loop
+  breaks at the copy every flip, so the WRITER (16da88700 -> 17d9c00)
+  is reached but never executes yet.
+- **Tests:** clang fl_host/fl_tests and CTest 5/5 pass, including the
+  V_SQRT_F32, S_NOT_B64 and S_TTRACEDATA translation tests. MSVC historical.
 - **Build:** clang build-clang; MSVC build.bat.
 - **Run flags (live):** FL_G12_ATLAS_ROUTE=1 FL_G11_PEEL=1 and
   FL_DIAG_GPU_TARGET=1 for the target-draw census. Omitting
   FL_G11_PEEL re-triggers the #11 VK_ERROR_DEVICE_LOST (G12-329).
+- **Run variance:** roughly half the runs stall early in the fios2 IO
+  pump (request ~#88-94 delivered, the game never enqueues again, the
+  title loop spins fences). The archive remount fix (884cecd) removed
+  one stall cause; the residual race is un-diagnosed. Just relaunch.
 - **Binary boundary:** G12-314 includes FH locking, renderer job-slot
   serialization/completion and blocked zero scan. Draw censuses are in rebuilt
   G12-315; G12-314 predates them.
+
+G12-342..347 (THIS SESSION, see PROGRESS.md for detail):
+- kDisplayWriter ROUTED by shape (7568f1d): both writer identities
+  (16da88700/16da91000) + the chain root (16da8c000) + the copy
+  (16da80000 -> kComposite) + the fill (16da9f400 -> kBufferFill).
+- S_NOT_B64 (SOP2 21) implemented (c61531e) - the writer's second
+  sample loop inverts EXEC; the writer PS translates 8269 SPIR-V
+  words, the root 7129 (verified offline against clean live dumps at
+  %TEMP%/fl_harness/{writer_ps,root_ps}.bin).
+- The display-writer executor path (ec90ee8): EnsureDisplayWriterInputs
+  (4 image slots incl. the root's table+16, live-chain-target binding
+  with swap views, the 256-byte table texel at b8, the second scalar
+  V# texel at b11 (writer words 24..27, root words 28..31), the
+  loaded-sampler binding at b9) + per-program ifaces in BuildPipeline
+  + the produce format pairs (12,0)/(10,0)/(5,7).
+- The fios2 remount fix (884cecd): a same-(mount,origin) archive
+  remount is idempotent success (the archive-ops kick-spawn worker
+  raced the engine's english_b_p.psarc sync mount and the rejection
+  stalled the title loop forever).
+- The chain starvation fixes (f575ddc): kChainTargets 16 -> 32 (the
+  UI phase's 40+ pages filled the pool - the combine failed every
+  flip), kMaxPasses 32 -> 64 (the 40-50-pass lists broke before the
+  writer's position), and the target-format law (the pass's own
+  color0.info pair names the page's format - the fill's B8G8R8A8 vs
+  the root's RGBA16F for 17c9d00 killed the root every flip).
+  With these the ROOT executes every flip (G12-346/347).
+- S_TTRACEDATA (SOPP 22) is a flow no-op (fd81c6f): the copy opens
+  with it; the copy's FLOW now plans, its DeclarePsResources remains
+  (the measured census: images s0/s4/s6, samplers s1/s2/s7/s8, two
+  table walks, four S_BUFFER bases). The copy's clean 8KB dump sits at
+  %TEMP%/fl_harness/copy_ps.bin.
 
 G12-315/316 guest entry was zero. G12-317 validated #12 history reuse;
 #11 outputs remained zero. Guest history no longer represents bound
@@ -42,14 +79,30 @@ alone cannot make the menu visible.
 
 ## Current investigation
 
+The 16da80000 COPY's PS translation. The LDR chain executes through
+17a1f00 -> root(16da8c000, EXECUTING) -> 17c9d00, then the copy
+(16da80000: 17c9d00 -> 1799f00, 180 insts, endpgm d240) fails
+"build pipeline" (translate=0): its flow PLANS (S_TTRACEDATA is now a
+no-op) but DeclarePsResources needs its binding iface. Measured
+census (shader_check, %TEMP%/fl_harness/copy_ps.bin): image groups
+s0/s4/s6 (sgpr 0/16/24), sampler groups s1/s2/s7/s8 (sgpr
+4/8/28/32), s12 table loads at offs 0/8/16/24/32/40/44/52, S_BUFFER
+bases s36/s0 (the V# at table words 52..55), s24 and s16 (image descs
+reused as buffer bases). sgpr0 epoch 0 = the ud entry T#, epoch 1 =
+words 52..55; sgpr16 epochs 0/1/2 = words 0..7/24..31/32..39. The
+copy's draw shape: input=17c9d00 mrt=1799f00 cbinfo=8828 (10/0),
+count3 prim4, ud8..11 sampler 00000880/fff000/05000000. Once the
+copy translates + binds, the chain reaches the WRITER
+(16da88700 -> 17d9c00) whose executor path is ALREADY IMPLEMENTED
+(EnsureDisplayWriterInputs + the kLdrWriter iface) and verified
+offline (8269 SPIR-V words).
+
 The 17d9c00 display-source gate. The fullscreen triangle #42 (routed,
 executing) samples 17d9c00 - all zero because the page's writer never
 routes. The writer's identity shifts per boot; its measured descriptor
 shape is stable (inline T# 1799f00 + sampler 892/fff000/06500000 + an
 s12/s13 descriptor-table pointer to 1855900 (fmt 5/7) and 185ff80
-(fmt 10/0), all 1920x1080 tile 14). The chain's upstream (17a1f00
-entry storage -> 16da8c000 -> 17c9d00 -> 1799f00) is unrouted; the
-entry storage sampled zero in every menu11-input pass so far.
+(fmt 10/0), all 1920x1080 tile 14).
 
 G12-328's prior scene_probe.cpp reconstruction after disk exhaustion
 may omit pre-existing edits; G12-283's async_mountsize log was
@@ -242,31 +295,33 @@ No visible menu.
 
 ## Open producer work
 
-The 17d9c00 writer route (shape-keyed, kProduce-family, RGBA8-unorm +
-RG16F inputs), then the 1799f00 and 17c9d00 upstream links. #11 loop
-lowering still needs correct output beyond the body-once peel.
+The 16da80000 copy's binding iface (the census is in Current
+investigation; verify with shader_copy.exe against copy_ps.bin), then
+the WRITER's live execution + its 17d9c00 readback verdict. The #11
+loop lowering still needs correct output beyond the body-once peel.
 #13/#14 GPU execution verified in G12-320; useful displayed content
 remains unconfirmed. #22 packed-half edges remain open. The #12
 guarded HDR atlas route requires validated producer pixels. Preserve
 format 12/7 tile14 checks where they were measured.
 
 ## Next actions
-
-1. Route the 17d9c00 writer by shape (target page + count3/prim4 +
-   the 892/fff000/06500000 sampler signature + the s12/s13 table
-   pointer), reusing EnsureProduceInputs' upload machinery; add
-   VK_FORMAT_R8G8B8A8_UNORM (fmt 10/0) and VK_FORMAT_R16G16_SFLOAT
-   (fmt 5/7) to ProduceVkFormat. Key BuildPipeline's interface on the
-   psud signature (the writer address shifts per boot).
-2. Extend the g4-prog walk cap (64) and re-dump the G12-330 writer
-   (PS16da88700) to verify its full shader translates before trusting
-   a live render.
-3. Route the intermediate pass into 1799f00, then the 17a1f00 ->
-   17c9d00 upstream, each link only after its input pass routes
-   (chain inputs are chain targets). Sample the entry storage across
-   the whole run before assuming it stays zero.
-4. Verify the actual flip buffer (nonblack counts per [g12-display])
-   and the menu's visibility.
+1. Build the copy's iface from the measured census (images
+   {0,0,e0}/{0,0,e1}? + {16,b,e0..2} + {24,b,e0}; samplers {4,b},{8,b},
+   {28,b},{32,b}; scalars: the s12 sites -> the table texel, the
+   S_BUFFER sites (dwords ~18/19/50/65/77/163) -> the V# texels),
+   verify with shader_copy.exe (the harness at %TEMP%/fl_harness),
+   add the BuildPipeline branch + the executor slots (the copy needs a
+   THIRD table walk + two more texel buffers beyond writerS11_).
+2. Relaunch live (watch for the fios2 stall - relaunch on stall);
+   verify the copy renders and the WRITER executes (the
+   [g12-writer-pass]/[g12-chain-fail] logs name any stage).
+3. Read back 17d9c00 nonblack (the writer's output) - the display
+   chain's verdict - then #42's atlas (already routed) samples real
+   content.
+4. Verify the flip buffer (nonblack counts per [g12-display]) and
+   the menu's visibility.
+5. Diagnose the residual fios2 pump stall (request ~#88-94 delivered,
+   the game never re-enqueues; ~half the runs).
 
 ## Retrieval map
 

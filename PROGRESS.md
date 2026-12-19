@@ -5870,3 +5870,72 @@ isa walk in the log is authoritative. logs/g12_329_writer41.log
 (188MB) and g12_329_writer41b.log (262MB) are kept for the retrieval
 map. The G12-330 run was stopped at ~t+25min with the title loop
 presenting; no crash.
+
+## G12-342..347 (2026-12-19) - the LDR chain's executor path lands; the chain starves through the in-engine phase and recovers
+
+Evidence: logs/g12_342_probe.log..g12_347_probe.log (census + probes);
+clean live dumps %TEMP%/fl_harness/{writer_ps,root_ps,copy_ps}.bin
+(dump_window.exe ReadProcessMemory against a running flboot; log-
+derived dumps are corrupt from interleaving). Commits: 7568f1d
+(kDisplayWriter route), ec90ee8 (executor path), 884cecd (fios2
+remount), c61531e (S_NOT_B64), fd81c6f (S_TTRACEDATA), f575ddc
+(chain starvation).
+
+G12-342 measured the in-engine phase: plan lists of 40-50 chain
+passes, 40+ distinct render pages. Two cap failures followed:
+"chain target pool full" (kChainTargets 16) and lists breaking before
+the writer's position (kMaxPasses 32). Both raised (32/64, f575ddc).
+
+G12-343 measured the page-format conflict: the fill creates 17c9d00
+as B8G8R8A8 while the root's color0 requires 16_16_16_16 float for
+the same page; the second EnsureChainTarget returned null every flip
+and the chain loop broke at the root. LAW: the pass's own color0.info
+pair (ProduceVkFormat) names the page's format; class defaults are
+the fallback.
+
+G12-344/345: with the pool/passes/format fixes the ROOT
+(16da8c000) built its pipeline ("pipeline built vs=16da9a300
+ps=16da8c000") and executed every flip (23+ builds in G12-346).
+The chain then advanced to the COPY (16da80000), which fails
+"build pipeline" (ps translate=0, vs=16da9b100).
+
+G12-347 root table (ea808390, 16 words): 0..7=T# ebb000 (fmt 1/4
+R8), 8..15=T# 17e9b00 (the live 480x270 target), 16..23=T# 17d9c00,
+28..31=V# ca6d5d20. Writer table (e9e20170): 0..7=T# 1855900 (5/7
+RG16F), 8..15=T# 185ff80 (10/0), 16..23 samplers, 24..27=V# c8f1b800.
+Root: 95 insts, images s0/s4/s7/s9, samplers s2/s5, IMAGE_LOAD_MIP on
+ebb000 (sgpr16 group -> unsigned), 7129 SPIR-V words. Writer: 121
+insts, images s0/s4(e0+e1)/s8, samplers s2/s5/s6, one V_SQRT at
+d049, S_NOT_B64 at d050, 8269 words.
+
+G12-347 copy census (shader_copy.exe ps copy_ps.bin): 180 insts,
+endpgm at dword 240, flow PLANS after S_TTRACEDATA became a no-op
+(fd81c6f); DeclarePsResources remains. Images s0/s4/s6 (sgpr
+0/16/24), samplers s1/s2/s7/s8 (sgpr 4/8/28/32), s12 table loads at
+offs 0/8/16/24/32/40/44/52, S_BUFFER bases s36/s0 (the V# at table
+words 52..55), s24/s16 (image descs reused as buffer bases). Epochs:
+sgpr0 = {0: the ud entry T#, 1: words 52..55}, sgpr16 = {0: words
+0..7, 1: words 24..31, 2: words 32..39}, sgpr24 = words 8..15. Draw
+shape: input=17c9d00 mrt=1799f00 cbinfo=8828 (fmt 10/0), count3
+prim4, ud8..11 sampler 00000880/fff000/05000000.
+
+G12-347 fios2 stall variance: roughly half the runs stall in the
+IO pump (requests ~#88-94 delivered, the game never enqueues again,
+the title loop spins fences). The same-origin archive remount fix
+(884cecd) removed one stall cause (english_b_p.psarc PARSE-FAIL);
+the residual race is undiagnosed. Relaunching clears it.
+
+Tests: CTest 5/5 at each commit (the new S_TTRACEDATA flow test +
+the S_NOT_B64 pair + the kDisplayWriter route trio). Note: the flow
+tests pass n+1 insts so a branch target at the endpgm dword stays in
+range (the trailing zero GcnInst decodes as s_nop).
+
+NEXT (ordered):
+1. The copy's binding iface (the census above; verify with
+   shader_copy.exe), the BuildPipeline branch + the executor slots
+   (a third table walk + two more texel buffers beyond writerS11_).
+2. Relaunch live; verify the copy renders and the WRITER executes
+   ([g12-writer-pass]/[g12-chain-fail] name the stage).
+3. Read back 17d9c00 nonblack - the writer's output verdict.
+4. Verify the flip buffer and the menu's visibility.
+5. Diagnose the residual fios2 pump stall.
