@@ -5939,3 +5939,77 @@ NEXT (ordered):
 3. Read back 17d9c00 nonblack - the writer's output verdict.
 4. Verify the flip buffer and the menu's visibility.
 5. Diagnose the residual fios2 pump stall.
+
+## G12-348 (2026-12-19) - the LDR display chain executes end to end; the writer produces content
+
+Evidence: logs/g12_348.log..g12_348k.log; the clean live dumps
+%TEMP%/fl_harness/{copy_ps.bin,writer_vs.bin,copy_table.bin}; the
+def-use trace copy_trace.exe + the epoch replication in
+shader_copy.exe. Commits: 0d4b8a6 (the copy's executor path),
+fed5fcd (the writer VS), fbf9606 (the triangle route + the census).
+
+G12-348a measured the copy's def-use census (copy_trace.exe over the
+clean 8KB dump): 180 insts, endpgm d240, SIX images (the ud entry +
+five table T#s at words 0..7/8..15/16..23/24..31/32..39; the group-0
+second use is EPOCH 7 - the S_BUFFER destinations bump the version
+tracker, not just the S_LOADs), four sampler groups (sgpr32 = words
+44..47; sgpr28 + the i143-reloaded sgpr4 both = words 40..43; sgpr8 =
+the ud inline), five scalar sites (the s12 table; S_BUFFER bases
+s36/s0/s24 -> the V# at words 52..55, s16 -> words 48..51). The
+offline harness translates the whole shader to 10,844 SPIR-V words.
+
+G12-348b dumped the copy's live table (ea820040): t0 = 17e9b00
+(480x270 RGBA16F), t8 = 17eeb00 (480x270 RGBA16F), t16 = cbf9d0
+(64x64 R8 UNORM tile 8), t24/t32 = f1268c (a 4x4x4 BGRA8 TYPE-10 3D
+constant texture, TWICE), samplers 0892/fff000/0a500000 x2, V#s
+ca71a480 (15 dwords) + ca71a680 (5 dwords). The type-10 texture binds
+as a 2D slice-0 view - a once-logged approximation; larger shapes
+fail closed. ProduceVkFormat gained (1,0) R8_UNORM; RowBytes gained
+R8_UNORM (bytes=0 failed the guest-range gate).
+
+G12-348c measured the writer pair's VS (16da98a00, 14 insts): it
+exports POS + TWO params (EXP targets 12/33/32) and dereferences the
+V# at its ud words 4..5 (S_BUFFER base s4, off 16, count 2). The VS
+path gained param1Location + scalarSgpr/scalarBinding (the SMRD
+S_BUFFER family through the shared EmitScalarBufferLoad, moved into
+GcnSpirvCtx) and binding 16 (a VERTEX texel buffer). Offline: 663
+SPIR-V words. Live: the writer pair's pipeline built 67 times with
+zero chain fails.
+
+G12-348d found the atlas program's SECOND instance: 16da98f00's
+pre-UI instance samples the HDR chain (fmt 12/7 -> kAtlasHdr); its
+display instance samples the writer's BGRA8 output 17d9c00 (fmt
+10/0). The BGRA8 instance routes kComposite (the pipeline iface
+already maps the PS; the composite executor's live binding applies).
+
+G12-348e VERDICT (the display-path trace i=11..21 + the readback
+census): the chain executes END TO END every flip - ROOT (17a1f00 ->
+17c9d00) -> fill -> COPY (17c9d00 -> 1799f00, 4,146,966/4,147,200
+nonzero = 99.97%) -> WRITER (1799f00 -> 17d9c00, 2,069,760/4,147,200
+= 50%) -> atlas triangle (17d9c00 -> ebd700 AND -> 1867f00) ->
+composite (ebd700 -> ec5680) -> flip. The flip reads black because:
+(1) the ROOT's input (the 17a1f00 entry storage) is near-empty
+(5,760/8,294,400 nonzero) - its writer sits OUTSIDE the plan list (a
+TC upload or an earlier-phase render; the fills only touch
+17c9d00/17eeb00/185ff80/1799f00/ebd700); (2) the fill at i=20
+re-clears ebd700 black BEFORE the final composite at i=21 samples it
+(the engine's own clear-then-composite order - the composite's input
+should be re-ordered or the fill's role re-read; the atlas ALSO
+writes 1867f00 which may be the real composite input - check
+16da92000's ud T#).
+
+NEXT (ordered):
+1. Find the 17a1f00 entry storage's writer: scan the PM4 stream for
+   DMA/copy/compute writes into page 17a1f00 (and its extent), or an
+   earlier-phase pass. The UI atlas's content lives there.
+2. Check 16da92000's ud T# - if it names 1867f00 (the atlas's second
+   target), the fill-then-composite order at ebd700 is a red
+   herring.
+3. Then the flip's nonblack verdict and the menu's visibility.
+4. Diagnose the pre-UI spin stall (g12_348d: 40MB of pre-UI loops,
+   the UI phase never loading; ~1 in 4 runs).
+
+Tests: CTest 5/5 at each commit (the kLdrCopy route test + the
+atlas/composite split test). The route test's BC instance restores
+the full measured 16-word ud - a partial-word mutation decodes to
+kUnknown (the descriptor's dims/type words matter).
