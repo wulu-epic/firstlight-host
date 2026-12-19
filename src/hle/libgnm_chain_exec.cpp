@@ -181,6 +181,32 @@ void TraceMenu13Inputs(const fl::gpu::DrawPlan& plan) {
 // names - a target rendered earlier this frame or guest memory) and
 // copies the LAST pass's result into the flip buffer the present
 // uploads. Probe-gated; bounded to the first passes of a frame.
+void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
+    if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16da91000ull) return;
+    static unsigned draws = 0;
+    const unsigned draw = ++draws;
+    if (draw != 1 && draw != 4 && draw != 16) return;
+    const auto* u = plan.userDataPs;
+    const uint64_t ptr = u[12] | (uint64_t{u[13]} << 32);
+    FL_LOG("[g12-writer41] draw=%u mrt=%x cb=%x extent=%ux%u "
+           "psud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+           draw, plan.mrtBasePage, plan.color0.info, plan.color0.width,
+           plan.color0.height, u[0], u[1], u[2], u[3], u[4], u[5], u[6],
+           u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    if (!ReadableRange(ptr, 64)) {
+        FL_LOG("[g12-writer41] table=%llx unreadable",
+               static_cast<unsigned long long>(ptr));
+        return;
+    }
+    uint32_t table[16]{};
+    std::memcpy(table, reinterpret_cast<const void*>(ptr), sizeof(table));
+    FL_LOG("[g12-writer41] table=%llx words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+           static_cast<unsigned long long>(ptr), table[0], table[1], table[2],
+           table[3], table[4], table[5], table[6], table[7], table[8],
+           table[9], table[10], table[11], table[12], table[13], table[14],
+           table[15]);
+}
+
 void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
                         void* flipBuf) {
@@ -193,6 +219,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     for (const auto& plan : plans) {
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
+        TraceWriter41Inputs(plan);
         if (rendered >= kMaxPasses) break;
         // The fullscreen composite passes and the UI-atlas quads are
         // the two executed title shapes (the route decides which).

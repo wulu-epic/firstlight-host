@@ -46,6 +46,9 @@ bool AtlasProgramTraceEnabled(uint64_t addr) {
     constexpr uint64_t kPrograms[] = {
         0x16dab7100ull, 0x16da8ab00ull, 0x16da8de00ull,
         0x16da99300ull, 0x16da9a000ull, 0x16da92800ull,
+        // G12-329: the #41 upstream writer pair and the #42 skipped
+        // fullscreen-triangle pair (the display-source chain).
+        0x16da91000ull, 0x16da9b000ull, 0x16da98f00ull,
     };
     bool target = false;
     for (const uint64_t program : kPrograms) target |= program == addr;
