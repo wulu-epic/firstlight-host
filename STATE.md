@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-19, G12-348; HEAD fbf9606.
+- **Last synced:** 2026-12-19, G12-349; HEAD bd7e37c.
 - **Latest run:** G12-347 reached the in-engine UI phase and executed the
   LDR chain through the ROOT (16da8c000 pipeline built + rendered every
   flip, 23+ builds) and advanced to the COPY (16da80000), which fails
@@ -79,31 +79,22 @@ alone cannot make the menu visible.
 
 ## Current investigation
 
-The 17a1f00 ENTRY STORAGE's content. The LDR display chain now
-executes END TO END every flip (root 16da8c000 -> copy 16da80000 ->
-writer 16da88700 -> the atlas triangle 16da98f00's BGRA8 instance ->
-the composite 16da92000 -> flip) with zero [g12-chain-fail] lines.
-The readback census (cls 11/12): the copy writes 99.97% of 1799f00,
-the writer 50% of 17d9c00 - the writer PRODUCES content. The flip
-still reads black because the ROOT's input (the 17a1f00 entry
-storage, 16.7MB) is near-empty: 5,760/8,294,400 nonzero 16-bit
-values. No plan-list pass writes 17a1f00 (the fills touch
-17c9d00/17eeb00/185ff80/1799f00/ebd700 only) - its writer sits
-outside the chain (a TC/DMA upload or an earlier-phase render).
-Secondary: the engine fills ebd700 black (i=20) before the final
-composite (i=21) samples it, but the atlas ALSO writes 1867f00 -
-check whether 16da92000's ud T# names 1867f00 instead.
-
-G12-348's key facts (see PROGRESS.md for the full census):
-- The copy's table (ea820040): five T#s (17e9b00/17eeb00 480x270
-  RGBA16F, cbf9d0 64x64 R8, f1268c 4x4x4 TYPE-10 3D BGRA8 twice),
-  two samplers, two V#s (ca71a480/ca71a680). The type-10 texture
-  binds as a 2D slice-0 view (a once-logged approximation).
-- The writer's VS (16da98a00): POS + TWO params (EXP 12/33/32) + the
-  S_BUFFER V# at its ud words 4..5. The VS path now supports param1 +
-  the scalar texel (binding 16, writerVsScalar_).
-- The epoch tracker counts S_BUFFER destinations too - the copy's
-  group-0 second MIMG is epoch 7, not 4.
+The FILL family's sub-rect/scissor law. The LDR display chain
+executes END TO END with zero [g12-chain-fail], the ROOT's output
+reached 78% nonzero (6,422,652/8,294,400, clamped white HDR) in the
+g12_349d boot - the 17a1f00 entry storage FILLS IN during some boots
+(the earlier "empty" verdict was boot-timing-dependent). But the
+fills at i=12..15 execute AFTER the root (i=11) and BEFORE the copy
+(i=16), overwriting the root's render with their clear color - the
+copy then samples the post-fill page (a near-black uniform). Either
+the fills carry a scissor the host ignores or the plan-list order
+differs from the engine's semantic order. The fill's color law is
+V#-relative offset 32 (the PS's S_BUFFER site; the texel model is
+already correct); the VALUES read as negative floats
+((-1,-1,0,1) at ca69a1e0+32) - re-measure the fill's cbinfo before
+trusting the parse. The present composite (16da92000) is a
+SINGLE-image shader (one MIMG, no SMRD sites - live-dumped); the
+session's second-image guess was reverted (bd7e37c).
 
 ## Open producer work
 

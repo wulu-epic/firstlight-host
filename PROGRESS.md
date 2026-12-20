@@ -6013,3 +6013,61 @@ Tests: CTest 5/5 at each commit (the kLdrCopy route test + the
 atlas/composite split test). The route test's BC instance restores
 the full measured 16-word ud - a partial-word mutation decodes to
 kUnknown (the descriptor's dims/type words matter).
+
+## G12-349 (2026-12-19, late) - the entry storage fills in; the fill/composite color laws measured
+
+Evidence: logs/g12_349.log..g12_349e.log; live dumps
+%TEMP%/fl_harness/{composite_ps.bin,composite_trace.txt,fill_ps.bin,
+fillv2.bin,fillv2c.bin,fillv3.bin}. Commit: bd7e37c.
+
+G12-349a measured the present composite (16da92000): a 14-inst
+SINGLE-image shader - one IMAGE_SAMPLE of the ud T# (ebd700) with
+the inline sampler, NO SMRD sites. The session's second-image guess
+(ud12's memory as a T# table) was wrong - that address holds buffer
+descriptors - and the slot gate failed every flip. REVERTED
+(bd7e37c). The display-path order varies per frame: mostly
+atlas -> 1867f00, fill -> ebd700, composite samples ebd700.
+
+G12-349b VERDICT SHIFT: in the g12_349d boot the ROOT's output
+reached 6,422,652/8,294,400 nonzero 16-bit values (78%, head
+7fff 7fff 7fff 7fff = clamped white HDR) - the 17a1f00 ENTRY
+STORAGE FILLS IN during some boots. The previous "entry storage is
+empty" verdict was boot-timing-dependent: earlier runs read it too
+early. The chain's content path is ALIVE end to end.
+
+G12-349c measured the fill family's color law: the fill PS (16da9f400)
+opens with S_BUFFER_LOAD_DWORDX4 base=s0 off=32 - the color = the
+V#-relative offset 32 (dwords 8..11), NOT offset 0 (the earlier
+"V# of four dwords" reading was the vertex data: ca69a1e0+0 =
+3.0,-1.0,0.0,1.0 floats = fullscreen-triangle positions). The
+executor's texel model (chainSView_ = 256 bytes from the V# base) is
+already correct. The color VALUES at ca69a1e0+32 = bf800000 bf800000
+00000000 3f800000 = (-1.0,-1.0,0.0,1.0) floats - negative components
+into an f16 target; c8e8a290+32 = zeros (the ebd700 fill = black,
+matching its rb head=ff000000). The fill's cbinfo/numberFormat law
+for 17c9d00 needs re-measurement before trusting the color parse.
+
+G12-349d the copy's output after the fills = 0x02000303-uniform
+(near-black transparent) - the copy sampled the POST-FILL 17c9d00:
+the fills at i=12..15 execute AFTER the root (i=11) and BEFORE the
+copy (i=16), overwriting the root's render. Either the fills carry a
+scissor/sub-rect the host ignores, or the plan-list order differs
+from the engine's semantic order. This is now the PRIMARY blocker:
+the root's content is destroyed between its render and the copy's
+sample.
+
+NEXT (ordered):
+1. The fill's sub-rect/scissor law: does the fill draw cover the
+   whole page or a region? (The fill's V# record count 9, stride
+   0x100000 hints at a region list.) Check DrawPlan for scissor
+   state and whether the fill's draw honors it.
+2. Re-measure the fill's cbinfo for 17c9d00 (the -1.0 components
+   suggest a format mismatch in the parse, not the write).
+3. The composite's flip verdict with a clean chain (bd7e37c's
+   build): the composite samples ebd700 - if the atlas's ebd700
+   write survives (see 1), the flip should go nonblack.
+4. The 17a1f00 entry storage's boot-timing: sample it across the
+   whole run (bounded, every N flips) to pin when it fills.
+
+Tests: CTest 5/5 at bd7e37c (the reverted route keeps the legacy
+composite test).
