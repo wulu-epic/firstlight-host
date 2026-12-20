@@ -6071,3 +6071,48 @@ NEXT (ordered):
 
 Tests: CTest 5/5 at bd7e37c (the reverted route keeps the legacy
 composite test).
+
+## G12-349 (cont.) - THE MENU'S CONTENT CHAIN FOUND: the unrouteed UI passes into ebd700
+
+Evidence: logs/g12_349f.log, logs/g12_349g.log. Commit: 5f51737.
+
+G12-349e the per-page fill census: the 16da9f100 fill's output for
+ebd700 = opaque black (0,0,0,1) - the nonblack16 count was the
+ALPHA halfwords (the earlier "green" reading was a uint16/byte
+order mistake; every fill/clear in the chain writes opaque black).
+The 16da9f400 fills for 17c9d00/17eeb00/185ff80/1799f00 = all
+zeros. The produce census extended to kComposite: ecd600/ec5680 =
+opaque black with fnv=792bed5a3f02a383 IDENTICAL to the
+gate0-flip checksum - the video-out buffers (registered pages
+ec5680/ecd600, the [g12-vout] lines) receive exactly the
+composite's output. The presentation wiring is CORRECT; the
+composite faithfully samples a black ebd700.
+
+G12-349f THE FIND: the engine renders MULTIPLE content passes
+into ebd700 after the clear, each a full plan in the executor's
+flow (the gpu-target-draw trace): ps=16dabfe00 sampling 17d9c00
+(THE WRITER'S OUTPUT - the UI atlas), ps=1799e9100 sampling
+1797c00, ps=16da90200 sampling cbf9d0 (the 64x64 R8 tile),
+ps=16da8e400 sampling eb2000, and a prim=13 rect-list (16da87800)
+- each with a real blend state (61000501, 40000501, 40000400,
+40000104). RouteChainPass classifies NONE of them; the executor
+drops every kUnknown pass (libgnm_chain_exec.cpp:278), so ebd700
+holds only the clear color when the composite samples it. THE
+MENU'S CONTENT IS IN THESE DROPPED PASSES.
+
+NEXT (ordered):
+1. Route the ebd700 content passes as a generic UI-draw class:
+   sample the ud T# (the 16-word law is shared with the fills),
+   full-rect draw, target-format law for the color0 pair. The
+   sampled surfaces are all LIVE chain targets (17d9c00/1797c00/
+   cbf9d0/eb2000) - the executor's ensure/produce machinery
+   applies unchanged.
+2. Translate the blend states (0x61000501, 0x40000501,
+   0x40000400, 0x40000104 - CB_BLEND0_CONTROL color/alpha
+   equations + factors) into the pipeline's blend attachments.
+   Without them the rect-list/UI layers composite wrong.
+3. The 16da87800 rect list (prim=13, count=0) needs the rect
+   list draw mode (or its equivalent expansion).
+4. Then the composite's grade math (the pow/log/exp path in
+   16da92000's PS) gets REAL content to grade and the flip
+   shows the menu.

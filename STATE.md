@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-19, G12-349; HEAD bd7e37c.
+- **Last synced:** 2026-12-19, G12-349 (e/f); HEAD 5f51737.
 - **Latest run:** G12-347 reached the in-engine UI phase and executed the
   LDR chain through the ROOT (16da8c000 pipeline built + rendered every
   flip, 23+ builds) and advanced to the COPY (16da80000), which fails
@@ -79,22 +79,19 @@ alone cannot make the menu visible.
 
 ## Current investigation
 
-The FILL family's sub-rect/scissor law. The LDR display chain
-executes END TO END with zero [g12-chain-fail], the ROOT's output
-reached 78% nonzero (6,422,652/8,294,400, clamped white HDR) in the
-g12_349d boot - the 17a1f00 entry storage FILLS IN during some boots
-(the earlier "empty" verdict was boot-timing-dependent). But the
-fills at i=12..15 execute AFTER the root (i=11) and BEFORE the copy
-(i=16), overwriting the root's render with their clear color - the
-copy then samples the post-fill page (a near-black uniform). Either
-the fills carry a scissor the host ignores or the plan-list order
-differs from the engine's semantic order. The fill's color law is
-V#-relative offset 32 (the PS's S_BUFFER site; the texel model is
-already correct); the VALUES read as negative floats
-((-1,-1,0,1) at ca69a1e0+32) - re-measure the fill's cbinfo before
-trusting the parse. The present composite (16da92000) is a
-SINGLE-image shader (one MIMG, no SMRD sites - live-dumped); the
-session's second-image guess was reverted (bd7e37c).
+THE MENU'S CONTENT CHAIN (G12-349f): the engine renders multiple
+content passes into ebd700 after the clear - 16dabfe00 sampling
+17d9c00 (the writer's UI output), 1799e9100 sampling 1797c00,
+16da90200 sampling cbf9d0, 16da8e400 sampling eb2000, and a
+prim=13 rect list (16da87800) - each with real blend states
+(61000501, 40000501, 40000400, 40000104). RouteChainPass drops
+them all as kUnknown (libgnm_chain_exec.cpp:278), so ebd700 =
+the clear color (opaque black) when the composite samples it, and
+the flip (video-out pages ec5680/ecd600, wired correctly) is
+black. Next: a generic UI-draw route class (sample the ud T#,
+full-rect, target-format law) + CB blend-state translation +
+rect-list draw mode; then 16da92000's grade math gets real
+content and the menu shows.
 
 ## Open producer work
 
