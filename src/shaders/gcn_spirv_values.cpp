@@ -259,6 +259,16 @@ void GcnSpirvCtx::EmitScalarOp(const GcnInst& inst) {
                              ? inst.dst[0].code
                              : 0xFFFFFFFFu;
     if (dst < 104) sPredicates[dst & ~1u] = 0;
+    if (inst.encoding == InstEncoding::SOPK && inst.opcode == 0) {
+        // s_movk_i32 sD, simm16 (G12-349w): the non-imm S_BUFFER
+        // loads' offset SGPRs are defined by this op - track it.
+        if (dst < 104) {
+            sConst[dst] = static_cast<uint32_t>(inst.sopkSimm);
+            sConstSet[dst] = 1;
+            sLoaded[dst] = 0;
+        }
+        return;
+    }
     if (inst.encoding == InstEncoding::SOP1 && inst.opcode == 3) {
         // s_mov_b32 sD, SSRC0: track literal / float-immediate /
         // scalar-copy sources; anything else = unknown.

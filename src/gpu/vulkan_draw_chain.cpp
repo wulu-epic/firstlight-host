@@ -311,6 +311,31 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                           route.cls == ChainPassClass::kAtlasHdr ||
                           route.cls == ChainPassClass::kHdrCombine ||
                           route.cls == ChainPassClass::kHdrFilter;
+    if (route.cls == ChainPassClass::kUiDraw) {
+      // The UI VS's scalar texel (binding 16): the V# at the VS ud
+      // words 4..5 (the SMRD base s4 - the writer's exact shape,
+      // G12-349r). The buffer is the writer family's (allocated in
+      // its upload path; the writer precedes every UI pass in a
+      // frame) and re-memcpys per pass (the one-submit law).
+      const uint64_t uiVsAddr =
+          static_cast<uint64_t>(job_.plan.userDataVs[4]) |
+          (static_cast<uint64_t>(job_.plan.userDataVs[5] & 0xFFu) << 32);
+      if (writerVsScalar_.buffer == VK_NULL_HANDLE ||
+          uiVsAddr < 0x1000000ull ||
+          !fl::hle::ReadableRange(uiVsAddr, 256)) {
+        // G12-349u: log the offending V# words (bounded) - the UI
+        // VS's ud layout may differ from the writer's s4 law.
+        static unsigned uiVsRangeLogged = 0;
+        if (uiVsRangeLogged++ < 8) {
+          FL_LOG("[g12-uidraw-range] vs45=%08x,%08x addr=%llx",
+                 job_.plan.userDataVs[4], job_.plan.userDataVs[5],
+                 static_cast<unsigned long long>(uiVsAddr));
+        }
+        return fail("ui vs scalar range");
+      }
+      std::memcpy(writerVsScalar_.mapped,
+                  reinterpret_cast<const void*>(uiVsAddr), 256);
+    }
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
       // The texture fallback (G12-349f): the sampled page is a guest

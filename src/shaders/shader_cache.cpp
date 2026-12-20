@@ -119,6 +119,14 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
                                  vsIface->texBufBinding),
                              vsIface->param0Location),
                         vsIface->vgprCount);
+        // G12-349r: the scalar mapping is part of the interface too -
+        // a stale entry from a different scalarSgpr/binding serves a
+        // module that reads the wrong texel buffer.
+        ifaceHash = Mix(Mix(ifaceHash, vsIface->scalarSgpr),
+                        vsIface->scalarBinding);
+        if (vsIface->param1Location != 0xFFFFFFFFu) {
+            ifaceHash = Mix(ifaceHash, vsIface->param1Location);
+        }
     } else if (isPs && psIface != nullptr) {
         ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->samplerSet),
                              psIface->samplerBinding),

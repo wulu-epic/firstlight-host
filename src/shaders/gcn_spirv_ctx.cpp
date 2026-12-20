@@ -528,10 +528,11 @@ void GcnSpirvCtx::Finish(std::vector<uint32_t>* out) {
 }
 
 void GcnSpirvCtx::EmitScalarBufferLoad(const GcnInst& inst,
-                                       uint32_t buffer) {
+                                       uint32_t buffer,
+                                       uint32_t baseOffset) {
     const uint32_t image = Load(buffer, tScalarBuf);
     for (uint32_t i = 0; i < inst.smrdCount; ++i) {
-        const uint32_t index = w.ConstU32(tU32, inst.smrdOffset + i);
+        const uint32_t index = w.ConstU32(tU32, baseOffset + i);
         const uint32_t fetch[] = {image, index};
         const uint32_t texel = w.EmitOp(tUVec4, kOpImageFetch, fetch, 2);
         const uint32_t lane[] = {texel, 0};

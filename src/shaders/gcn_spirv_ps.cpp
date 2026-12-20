@@ -813,7 +813,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             const auto& inst = insts[i];
             if (inst.encoding == InstEncoding::SMRD) {
                 if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
-                c.EmitScalarBufferLoad(inst, scalarBuffers[i]);
+                c.EmitScalarBufferLoad(inst, scalarBuffers[i],
+                                       inst.smrdOffset);
                 continue;
             }
             const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;

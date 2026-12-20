@@ -6,6 +6,8 @@
 
 #include "shaders/gcn_spirv.h"
 
+#include "base/log.h"
+
 #include "shaders/gcn_spirv_ctx.h"
 
 namespace fl::shaders {
@@ -29,6 +31,10 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
     case static_cast<uint32_t>(InstEncoding::SOPP):
     case static_cast<uint32_t>(InstEncoding::SOPK):
     case static_cast<uint32_t>(InstEncoding::SOP2):
+        // The scalar stream: no-ops in a straight line EXCEPT the
+        // s_mov constant tracking (G12-349v) - the non-imm S_BUFFER
+        // loads' offset SGPRs are constants defined by this stream.
+        c.EmitScalarOp(inst);
         return true;  // the scalar stream - no-ops in a straight line
     case static_cast<uint32_t>(InstEncoding::MTBUF): {
         // tbuffer_load_format_* = a uniform texel buffer fetch; the
@@ -59,11 +65,33 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
     case static_cast<uint32_t>(InstEncoding::SMRD): {
         // The S_BUFFER family (G12-348): the display writer's VS
         // dereferences the V# at its ud words 4..5 (base s4) - the
-        // same 256-byte-texel law the PS's scalar sites use.
-        if (inst.opcode < 8 || inst.opcode > 15 || !inst.smrdImm ||
-            inst.src[0].code != scalarSgpr || scalarBuf == 0)
+        // same 256-byte-texel law the PS's scalar sites use. The
+        // non-imm form (G12-349v: the UI VS family's shape - the
+        // offset = an SGPR constant set by the s_mov stream above)
+        // resolves the offset through the tracked scalar constants.
+        if (inst.opcode < 8 || inst.opcode > 15 || scalarBuf == 0 ||
+            inst.src[0].code != scalarSgpr) {
+            static unsigned smrdFail = 0;
+            if (smrdFail++ < 8) {
+                FL_LOG("[vs-smrd-fail] op=%u imm=%d src0=%u ssgpr=%u "
+                       "sbuf=%u",
+                       inst.opcode, inst.smrdImm ? 1 : 0,
+                       inst.src[0].code, scalarSgpr, scalarBuf);
+            }
             return false;
-        c.EmitScalarBufferLoad(inst, scalarBuf);
+        }
+        uint32_t baseOffset = 0;
+        if (inst.smrdImm) {
+            baseOffset = inst.smrdOffset;
+        } else {
+            if (inst.srcCount < 2 ||
+                inst.src[1].field != OperandField::ScalarGpr ||
+                inst.src[1].code >= 104 ||
+                !c.sConstSet[inst.src[1].code])
+                return false;
+            baseOffset = c.sConst[inst.src[1].code];
+        }
+        c.EmitScalarBufferLoad(inst, scalarBuf, baseOffset);
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::VOP3): {
@@ -197,6 +225,19 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     for (uint32_t i = 0; i < count; ++i) {
         if (!EmitVsOne(c, insts[i], texBufVar, outPos, outParam0,
                        outParam1, scalarBuf, scalarSgpr)) {
+            // G12-349l: name the failing instruction (bounded) - the
+            // UI VS family's unhandled opcode/shape is the device-
+            // lost hunt's first gate.
+            static unsigned vsFailLogged = 0;
+            if (vsFailLogged++ < 8) {
+                FL_LOG("[vs-translate-fail] i=%u/%u enc=%u op=%u "
+                       "src0=%u hex=%016llx",
+                       i, count,
+                       static_cast<uint32_t>(insts[i].encoding),
+                       insts[i].opcode,
+                       insts[i].src[0].code,
+                       static_cast<unsigned long long>(insts[i].hex));
+            }
             return false;
         }
     }

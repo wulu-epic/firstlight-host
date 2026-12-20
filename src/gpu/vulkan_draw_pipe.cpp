@@ -60,6 +60,16 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     vsIface.param1Location = 1;
     vsIface.scalarSgpr = 4;
     vsIface.scalarBinding = 16;
+  } else {
+    // G12-349r: the UI VS family's S_BUFFER base = s4 - the SAME
+    // shape as the display writer's VS (measured
+    // [vs-translate-fail] src0=4 in the device-lost hunt). The ud
+    // words 4..5 = the scalar V#, the executor's b16 law already
+    // reads those words. A VS without an SMRD site is unaffected
+    // (the SPIR-V declares the binding only when the site exists)
+    // and base-s!=4 VSes still fail closed.
+    vsIface.scalarSgpr = 4;
+    vsIface.scalarBinding = 16;
   }
   // G12-200: the caller's rsrc1 pins the VGPR allocation (G12-189's
   // fail-closed law) - a stream reaching past its allocation is a
