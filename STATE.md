@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-19, G12-349 (through i); HEAD 5d730c9.
+- **Last synced:** 2026-12-20, G12-349 (through y); HEAD 86a0937.
 - **Latest run:** G12-347 reached the in-engine UI phase and executed the
   LDR chain through the ROOT (16da8c000 pipeline built + rendered every
   flip, 23+ builds) and advanced to the COPY (16da80000), which fails
@@ -79,20 +79,20 @@ alone cannot make the menu visible.
 
 ## Current investigation
 
-The kUiDraw DEVICE LOST (G12-349k). The UI content chain routes
-now: the generic kUiDraw fallthrough classifies the menu's UI
-passes (16da98300/eb2000 -> 1852100, 16daa0000, 16da8e800,
-16da8e400 -> ebd700, 16da96100; the trace = [g12-uidraw]), the
-executor serves chain-target inputs through the composite path
-and guest-texture inputs through the atlas upload (EnsureChainTex).
-But the first UI-phase flip under FL_G12_UIDRAW=1 hits
-VK_ERROR_DEVICE_LOST right after vs=16da98c00 (16da98300's VS)
-fails SPIR-V translation, and the flip stream freezes black. The
-class is therefore ENV-GATED (FL_G12_UIDRAW=1; dormant = clean).
-Next: bisect the texture fallback vs the pipeline family, dump
-the failing VS/PS pair (16da98c00/16da85100) in the harness,
-then the blend states (61000501/40000501/40000400/40000104).
-The main chain is UNAFFECTED (0 fails with the gate off).
+THE UI-FRAME DEVICE LOST (G12-349y). The kUiDraw infra works: the
+VS family's non-imm S_BUFFER loads translate (the s_mov/s_movk
+tracking + the base-s4 = the writer's shape), the shader cache's
+VS iface hash covers the scalar mapping, the pipelines BUILD. With
+FL_G12_UIDRAW=1 the first UI-phase frame ends in
+VK_ERROR_DEVICE_LOST detected at the next queue wait EVEN THOUGH
+the kUiDraw pass itself fails the scalar range check BEFORE any
+GPU work - the fault is asynchronous from the UI frame's OTHER
+new GPU ops (the suspects: a new BC texture upload in the atlas
+path, a new kComposite binding, the cascade targets through
+another class). Gate off = clean (0 fails). Next: bisect the UI
+frame's passes one class at a time, split the uidraw-range log,
+log every EnsureChainTex recreation in the UI frame, then the
+blend states (61000501/40000501/40000400/40000104).
 
 ## Open producer work
 

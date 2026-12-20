@@ -6164,3 +6164,51 @@ NEXT (ordered):
    81 attempts in g12_349j).
 4. Then the blend states (61000501/40000501/40000400/40000104)
    for correct layer compositing.
+
+## G12-349 (cont. 3) - the VS non-imm S_BUFFER loads; the device lost isolated to the UI frame
+
+Evidence: logs/g12_349n..z.log. Commit: 86a0937.
+
+G12-349r the failing instruction = an SMRD at i=4, base s4 (the
+[vs-smrd-fail] log) - the display writer's EXACT shape. The
+original fail = the NON-IMM SMRD form (the offset = an SGPR
+constant), rejected by the VS translator's imm-only check.
+
+G12-349v the fix: the VS's scalar stream = EmitScalarOp (the PS's
+tracking law) + the SMRD case accepts the non-imm form when the
+offset SGPR's constant is tracked; EmitScalarOp tracks s_movk_i32
+(SOPK op 0) which it previously INVALIDATED; EmitScalarBufferLoad
+gains the baseOffset parameter. The pipeline for the UI VSes now
+BUILDS.
+
+G12-349x the shader cache's VS iface hash = extended with
+scalarSgpr/scalarBinding/param1Location (a stale entry from a
+different mapping served a module reading the wrong texel buffer).
+
+G12-349u the executor's kUiDraw branch fills the b16 scalar texel
+from the VS ud words 4..5 and fails closed on a range violation
+(the first UI pass's V# = ca6ba260,00100000 - the fill-V# region,
+sane-looking; the exact failing condition of the check needs a
+split log - the buffer-null vs the unreadable-range branches).
+
+G12-349y THE DEVICE LOST ISOLATED: with FL_G12_UIDRAW=1 the first
+UI-phase frame ends in VK_ERROR_DEVICE_LOST detected at the NEXT
+queue wait, even though the kUiDraw pass FAILS the range check
+BEFORE any GPU work of its own - the fault is ASYNCHRONOUS from
+one of the UI frame's OTHER new GPU ops. The suspects (ordered):
+(1) a new BC texture upload in the atlas path (a new format/tile
+mode in the UI frame), (2) a new kComposite binding garbage (a
+new T# in the movie-route check), (3) the 1852100/1854500/1854f00
+cascade targets through some other class. The gate off = clean
+(0 chain-fails, 0 device lost - g12_349z).
+
+NEXT (ordered):
+1. Bisect the UI frame: with the flag on, log EVERY pass's
+   class+ps in the first UI frame (unbounded, one frame), then
+   disable the suspected classes one at a time.
+2. Split the [g12-uidraw-range] log (buffer-null vs range) and
+   fix the range law (the V# region may need a wider readable
+   mapping check).
+3. The atlas's new texture upload: log the format/tile/extent of
+   every EnsureChainTex recreation in the UI frame.
+4. Then the blend states (61000501/40000501/40000400/40000104).
