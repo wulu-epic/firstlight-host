@@ -586,27 +586,44 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                    plan.mrtBasePage, plan.psProgramAddress};
         // G12-205: the fill pass's own output census - its result is
         // the composite's whole input, so the display verdict starts
-        // here. psud + the rendered target, bounded to the first two
-        // passes.
-        if (plan.psProgramAddress == 0x16da9f100ull) {
+        // here. G12-349: keyed per TARGET PAGE (the 17c9d00/17eeb00
+        // fills use the OTHER fill program, 16da9f400, whose color
+        // law was unmeasured) - the first fill per page, up to 8.
+        if (plan.psProgramAddress == 0x16da9f100ull ||
+            plan.psProgramAddress == 0x16da9f400ull) {
+            static uint64_t fillSeenPages[8] = {};
             static unsigned fillLogged = 0;
-            if (fillLogged++ < 2) {
-                std::vector<uint32_t> fillFrame(
+            bool firstFillOnPage = true;
+            for (auto& seen : fillSeenPages)
+                if (seen == plan.mrtBasePage) firstFillOnPage = false;
+            if (firstFillOnPage && fillLogged < 8) {
+                fillSeenPages[fillLogged % 8] = plan.mrtBasePage;
+                ++fillLogged;
+                // Format-aware readback bytes (17c9d00/17eeb00 are
+                // RGBA16F pages - 8 bytes per pixel; the BGRA8 pages
+                // are 4 - G12-349).
+                const bool fmt16 =
+                    fl::gpu::ProduceVkFormat((plan.color0.info >> 2) & 31,
+                                             (plan.color0.info >> 8) & 7) ==
+                    VK_FORMAT_R16G16B16A16_SFLOAT;
+                const size_t readBytes =
                     static_cast<size_t>(plan.color0.width) *
-                    plan.color0.height);
+                    plan.color0.height * (fmt16 ? 8u : 4u);
+                std::vector<uint16_t> fillFrame(readBytes / 2);
                 const bool rb = renderer.ChainReadback(
-                    plan.mrtBasePage, fillFrame.data(),
-                    fillFrame.size() * 4);
+                    plan.mrtBasePage, fillFrame.data(), readBytes,
+                    plan.color0.width, plan.color0.height);
                 unsigned fnz = 0;
-                for (uint32_t px : fillFrame) {
-                    fnz += (px & 0xffffffu) != 0;
+                for (uint16_t px : fillFrame) {
+                    fnz += px != 0;
                 }
-                FL_LOG("[g12-fill] rb=%d mrt=%x %ux%u nonblack=%u "
-                       "head=%08x %08x psud=%08x,%08x,%08x,%08x "
+                FL_LOG("[g12-fill] rb=%d mrt=%x %ux%u fmt=%u nonblack16=%u "
+                       "head=%04x %04x %04x %04x psud=%08x,%08x,%08x,%08x "
                        "%08x,%08x,%08x,%08x",
                        rb ? 1 : 0, plan.mrtBasePage, plan.color0.width,
-                       plan.color0.height, fnz, fillFrame[0],
-                       fillFrame[1], plan.userDataPs[0], plan.userDataPs[1],
+                       plan.color0.height, fmt16 ? 16u : 8u, fnz,
+                       fillFrame[0], fillFrame[1], fillFrame[2],
+                       fillFrame[3], plan.userDataPs[0], plan.userDataPs[1],
                        plan.userDataPs[2], plan.userDataPs[3],
                        plan.userDataPs[4], plan.userDataPs[5],
                        plan.userDataPs[6], plan.userDataPs[7]);
@@ -619,7 +636,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             route.cls == fl::gpu::ChainPassClass::kHdrCombine ||
             route.cls == fl::gpu::ChainPassClass::kHdrFilter ||
             route.cls == fl::gpu::ChainPassClass::kDisplayWriter ||
-            route.cls == fl::gpu::ChainPassClass::kLdrCopy) {
+            route.cls == fl::gpu::ChainPassClass::kLdrCopy ||
+            route.cls == fl::gpu::ChainPassClass::kComposite) {
             // Bounded once-per-class HDR readback: the producer chain's
             // intermediates have no display path - the nonzero census
             // and checksum are the execution verdict (the flip
