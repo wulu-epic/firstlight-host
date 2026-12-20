@@ -252,6 +252,18 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // The per-program routing (chain_route.cpp): each composite
         // program carries its own resource surface.
         auto route = fl::gpu::RouteChainPass(plan);
+        if (route.cls == fl::gpu::ChainPassClass::kUiDraw) {
+            static unsigned uiTraced = 0;
+            if (uiTraced++ < 16) {
+                FL_LOG("[g12-uidraw] ps=%llx vs=%llx in=%llx mrt=%x "
+                       "count=%u prim=%x",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(plan.vsProgramAddress),
+                       static_cast<unsigned long long>(route.inputPage),
+                       plan.mrtBasePage, plan.vertexCount,
+                       plan.primitiveType);
+            }
+        }
         if (AtlasRouteTraceEnabled() &&
             (plan.psProgramAddress == 0x16da83100ull || plan.psProgramAddress == 0x16da8ab00ull)) {
             static bool traced13 = false, traced14 = false;
@@ -276,6 +288,21 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
         }
         if (route.cls == fl::gpu::ChainPassClass::kUnknown) continue;
+        // kUiDraw serves either a live chain target or a guest
+        // texture (the executor's texture fallback); only a failure
+        // inside the render fails closed. G12-349k: env-gated - the
+        // first UI runs hit VK_ERROR_DEVICE_LOST in the submit path
+        // (the texture upload or the pipeline shape is still wrong),
+        // so the class stays dormant unless the probe flag is set.
+        if (route.cls == fl::gpu::ChainPassClass::kUiDraw) {
+            static bool uiEnabled = []() {
+                char v[8] = {0};
+                return GetEnvironmentVariableA("FL_G12_UIDRAW", v,
+                                               sizeof v) != 0 &&
+                       v[0] == '1';
+            }();
+            if (!uiEnabled) continue;
+        }
         if (route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
             (!fl::gpu::IsTitleAtlasPass(plan) || !renderer.HasChainTarget(route.inputPage)))
             continue;
@@ -637,7 +664,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             route.cls == fl::gpu::ChainPassClass::kHdrFilter ||
             route.cls == fl::gpu::ChainPassClass::kDisplayWriter ||
             route.cls == fl::gpu::ChainPassClass::kLdrCopy ||
-            route.cls == fl::gpu::ChainPassClass::kComposite) {
+            route.cls == fl::gpu::ChainPassClass::kComposite ||
+            route.cls == fl::gpu::ChainPassClass::kUiDraw) {
             // Bounded once-per-class HDR readback: the producer chain's
             // intermediates have no display path - the nonzero census
             // and checksum are the execution verdict (the flip

@@ -465,3 +465,42 @@ TEST(chain_route_display_triangle_routes_as_composite) {
     auto bc = RouteChainPass(plan);
     CHECK(bc.cls == ChainPassClass::kAtlas);
 }
+
+TEST(chain_route_ui_draw_covers_unknown_content_passes) {
+    using namespace fl::gpu;
+    // G12-349f: the engine renders several UI content passes into
+    // ebd700 after the clear (the gpu-target-draw trace: ps=
+    // 16dabfe00 sampling 17d9c00, 1799e9100 sampling 1797c00,
+    // 16da90200 sampling cbf9d0, 16da8e400 sampling eb2000). Their
+    // ud law is the composite's: ud0..7 = one T# naming a live chain
+    // target, ud8..11 = the inline sampler. The generic fallthrough
+    // routes them so the executor binds the target's view and draws
+    // the fullscreen triangle; the rect-list passes (prim=13) and
+    // anything not naming a sane T# stay unroutable (fail closed).
+    uint32_t ud[16] = {0x017d9c00, 0x00a00000, 0x710dc77f, 0x94e00f2e,
+                       0x00efe000, 0, 0, 0, 0x892, 0xfff000,
+                       0x05000000, 0, 0, 0, 0, 0};
+    auto plan = PlanWithPs(0x16dabfe00ull, ud);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x0ebd700;
+    plan.primitiveType = 4;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kUiDraw);
+    CHECK_EQ(route.inputPage, 0x17d9c00ull);
+    // A second content program routes the same way (the law is the
+    // ud shape, not the program address).
+    plan.psProgramAddress = 0x1799e9100ull;
+    plan.userDataPs[0] = 0x01797c00;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUiDraw);
+    // Self-target sampling stays unroutable.
+    plan.mrtBasePage = 0x01797c00;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.mrtBasePage = 0x0ebd700;
+    // The rect-list passes have no fullscreen-triangle expansion yet.
+    plan.primitiveType = 13;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.primitiveType = 4;
+    // A bogus T# (undecodable) stays unroutable.
+    plan.userDataPs[3] = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}

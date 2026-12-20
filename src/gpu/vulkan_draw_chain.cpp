@@ -304,12 +304,37 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     inputView = entryView;
   } else if (route.cls == ChainPassClass::kComposite ||
       route.cls == ChainPassClass::kHdrComposite || route.cls == ChainPassClass::kAtlasHdr ||
-      route.cls == ChainPassClass::kHdrCombine || route.cls == ChainPassClass::kHdrFilter) {
+      route.cls == ChainPassClass::kHdrCombine || route.cls == ChainPassClass::kHdrFilter ||
+      route.cls == ChainPassClass::kUiDraw) {
     auto* in = FindChainTarget(route.inputPage);
     const bool hdrInput = route.cls == ChainPassClass::kHdrComposite ||
                           route.cls == ChainPassClass::kAtlasHdr ||
                           route.cls == ChainPassClass::kHdrCombine ||
                           route.cls == ChainPassClass::kHdrFilter;
+    if (route.cls == ChainPassClass::kUiDraw &&
+        (in == nullptr || !in->valid)) {
+      // The texture fallback (G12-349f): the sampled page is a guest
+      // texture (eb2000, the UI's static atlas), not a chain target -
+      // upload it through the atlas path.
+      bool upload = false;
+      uint64_t texAddr = 0;
+      uint32_t texW = 0, texH = 0;
+      size_t texBytes = 0;
+      if (!EnsureChainTex(route, &upload, &texAddr, &texW, &texH,
+                          &texBytes)) {
+        return fail("ui texture setup");
+      }
+      inputView = chainTexView_;
+      if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) {
+        return fail("ui texture guest range");
+      }
+      if (upload) {
+        std::memcpy(stageMap_, reinterpret_cast<const void*>(texAddr),
+                    texBytes);
+      }
+      sampleBarrier = upload;
+      sampleImage = chainTexImage_;
+    } else {
     if (in == nullptr || !in->valid || (hdrInput &&
                           in->format != VK_FORMAT_R16G16B16A16_SFLOAT))
       return fail("composite input target missing or incompatible");
@@ -334,6 +359,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     sampleBarrier = in->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     sampleImage = in->img;
+    }
   } else if (route.cls == ChainPassClass::kAtlas) {
     bool upload = false;
     uint64_t texAddr = 0;
@@ -550,7 +576,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
        route.cls == ChainPassClass::kHdrComposite ||
        route.cls == ChainPassClass::kAtlasHdr ||
        route.cls == ChainPassClass::kHdrCombine ||
-       route.cls == ChainPassClass::kHdrFilter) && sampleBarrier) {
+       route.cls == ChainPassClass::kHdrFilter ||
+       route.cls == ChainPassClass::kUiDraw) && sampleBarrier) {
     Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,

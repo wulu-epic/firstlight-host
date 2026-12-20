@@ -34,6 +34,9 @@ enum class ChainPassClass {
     kLdrCopy,       // the LDR display-chain copy (16da80000, G12-348):
                     // 17c9d00 -> 1799f00; samples the ud entry T# plus
                     // five table images and dereferences two V#s
+    kUiDraw,        // the generic UI content pass (G12-349f): an
+                    // unrouted program whose ud T# names a live chain
+                    // target - fullscreen triangle, no blend yet
 };
 
 struct ChainRoute {

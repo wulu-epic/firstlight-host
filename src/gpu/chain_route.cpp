@@ -297,6 +297,36 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.texTileMode = tex->tileMode;
         return route;
     }
+    // The generic UI content pass (G12-349f): after every program-
+    // specific route missed, a triangle-strip draw whose ud T#
+    // decodes sanely (type 9, one level, non-self, sane page) and
+    // whose inline sampler rides ud8..11 routes as a fullscreen
+    // draw of the sampled chain target. This covers the ebd700
+    // UI layers the engine composites after the clear (the writer's
+    // 17d9c00, the 1797c00 glyphs, the cbf9d0/eb2000 tiles). The
+    // executor re-checks HasChainTarget (fail closed); rect lists
+    // (prim=13) stay unroutable until the draw mode exists.
+    if (plan.primitiveType == 4) {
+        const auto src = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t page = src ? (src->baseAddress >> 8) : 0;
+        if (src && src->type == 9 && src->depth == 1 &&
+            src->baseLevel == 0 && src->lastLevel == 0 &&
+            page >= 0x100000ull && page != plan.mrtBasePage) {
+            route.cls = ChainPassClass::kUiDraw;
+            route.inputPage = page;
+            // The texture path: when the sampled page is not a live
+            // chain target the executor uploads the guest texture
+            // (the atlas law) - eb2000, the UI's static texture
+            // atlas, is exactly that case (G12-349f).
+            route.texAddr = src->baseAddress;
+            route.texWidth = src->width;
+            route.texHeight = src->height;
+            route.texDataFormat = src->dataFormat;
+            route.texNumberFormat = src->numberFormat;
+            route.texTileMode = src->tileMode;
+            return route;
+        }
+    }
     return route;
 }
 
