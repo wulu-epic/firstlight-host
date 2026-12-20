@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-19, G12-349 (e/f); HEAD 5f51737.
+- **Last synced:** 2026-12-19, G12-349 (through i); HEAD 5d730c9.
 - **Latest run:** G12-347 reached the in-engine UI phase and executed the
   LDR chain through the ROOT (16da8c000 pipeline built + rendered every
   flip, 23+ builds) and advanced to the COPY (16da80000), which fails
@@ -79,19 +79,20 @@ alone cannot make the menu visible.
 
 ## Current investigation
 
-THE MENU'S CONTENT CHAIN (G12-349f): the engine renders multiple
-content passes into ebd700 after the clear - 16dabfe00 sampling
-17d9c00 (the writer's UI output), 1799e9100 sampling 1797c00,
-16da90200 sampling cbf9d0, 16da8e400 sampling eb2000, and a
-prim=13 rect list (16da87800) - each with real blend states
-(61000501, 40000501, 40000400, 40000104). RouteChainPass drops
-them all as kUnknown (libgnm_chain_exec.cpp:278), so ebd700 =
-the clear color (opaque black) when the composite samples it, and
-the flip (video-out pages ec5680/ecd600, wired correctly) is
-black. Next: a generic UI-draw route class (sample the ud T#,
-full-rect, target-format law) + CB blend-state translation +
-rect-list draw mode; then 16da92000's grade math gets real
-content and the menu shows.
+The kUiDraw DEVICE LOST (G12-349k). The UI content chain routes
+now: the generic kUiDraw fallthrough classifies the menu's UI
+passes (16da98300/eb2000 -> 1852100, 16daa0000, 16da8e800,
+16da8e400 -> ebd700, 16da96100; the trace = [g12-uidraw]), the
+executor serves chain-target inputs through the composite path
+and guest-texture inputs through the atlas upload (EnsureChainTex).
+But the first UI-phase flip under FL_G12_UIDRAW=1 hits
+VK_ERROR_DEVICE_LOST right after vs=16da98c00 (16da98300's VS)
+fails SPIR-V translation, and the flip stream freezes black. The
+class is therefore ENV-GATED (FL_G12_UIDRAW=1; dormant = clean).
+Next: bisect the texture fallback vs the pipeline family, dump
+the failing VS/PS pair (16da98c00/16da85100) in the harness,
+then the blend states (61000501/40000501/40000400/40000104).
+The main chain is UNAFFECTED (0 fails with the gate off).
 
 ## Open producer work
 

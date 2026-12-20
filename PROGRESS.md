@@ -6116,3 +6116,51 @@ NEXT (ordered):
 4. Then the composite's grade math (the pow/log/exp path in
    16da92000's PS) gets REAL content to grade and the flip
    shows the menu.
+
+## G12-349 (cont. 2) - the kUiDraw route class lands (env-gated); the device lost is the gate
+
+Evidence: logs/g12_349h..m.log. Commit: 5d730c9.
+
+G12-349g the generic fallthrough ROUTES: the UI passes admitted
+by IsTitleChainPass/IsTitleProducerPass (1920x1080, count=3,
+prim=4, kind=Auto) route as kUiDraw after the program-specific
+routes miss. The g12-uidraw trace shows the LIVE classification:
+16da98300 (in=eb2000 -> 1852100), 16daa0000 (1852100 ->
+1854500), 16da8e800 (1852100 -> 1854f00/1854500), 16da8e400
+(eb2000 -> ebd700), 16da96100 (eb2000 -> 1855900), 16da85100
+(17c9d00 -> 17e9b00). The UI cascade = eb2000 (the static UI
+texture atlas, a GUEST TEXTURE not a chain target) ->
+16da98300 renders into 1852100 -> the 1854500/1854f00
+composites -> 16da8e400 layers into ebd700.
+
+G12-349h the texture fallback: kUiDraw with no live chain target
+uploads the guest texture through EnsureChainTex (the atlas
+law). eb2000's desc word1=0x1c400000 is accepted by
+ChainVulkanFormat but the first UI run died:
+vs=16da98c00 (16da98300's VS) FAILS SPIR-V translation
+(ps translate=1 words=594, vs translate=0) and the queue wait
+right after the failed build returns VK_ERROR_DEVICE_LOST. The
+loss = the first UI-phase flip, surfaces at
+[g12-readback] queue wait rc=-4, and the flip stream freezes
+(black, fnv=792bed5a... unchanged). The culprit = the UI
+submit shape (the texture upload's format/layout or the new
+pipeline family) - NOT yet isolated.
+
+G12-349i the gate: kUiDraw executes only under FL_G12_UIDRAW=1;
+dormant, the chain runs clean (0 chain-fails, 0 device lost,
+the flip unchanged). The class's INFRA (route, test, executor
+wiring, census) is committed; the hunt for the device lost =
+the next slice.
+
+NEXT (ordered):
+1. The device lost under FL_G12_UIDRAW=1: bisect the texture
+   fallback vs the cascade render (a pass that SKIPS the texture
+   path - 16daa0000's in=1852100 - isolates the pipeline-family
+   hypothesis). Check eb2000's tile mode first: a TILED texture
+   uploaded as linear = wrong content but should not crash.
+2. vs=16da98c00's translation failure (the UI VS family's new
+   opcode or shape - dump and trace it in the harness).
+3. ps=16da85100's translation failure (the other UI PS,
+   81 attempts in g12_349j).
+4. Then the blend states (61000501/40000501/40000400/40000104)
+   for correct layer compositing.
