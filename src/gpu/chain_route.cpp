@@ -6,6 +6,8 @@
 
 #include "gpu/gnm_image_descriptor.h"
 
+#include "../hle/libgnm_queue.h"
+
 namespace fl::gpu {
 
 namespace {
@@ -90,7 +92,13 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     }
     if (plan.psProgramAddress == kCompositePs) {
         // The inline T# ud0..7 names the pass-to-pass input (a chain
-        // target written earlier this frame).
+        // target written earlier this frame). The live dump (G12-349)
+        // shows the present composite is a SINGLE-image shader - one
+        // MIMG of the ud T# with the inline sampler, no SMRD sites -
+        // so no descriptor-table walk here (an earlier guess bound a
+        // second image from ud12's memory and failed the slot decode;
+        // the table at that address holds buffer descriptors, not a
+        // T#).
         const auto src = DecodeGnmImageDescriptor(ud.first<8>());
         if (!src) return route;
         route.cls = ChainPassClass::kComposite;

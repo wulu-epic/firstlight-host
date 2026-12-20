@@ -56,6 +56,10 @@ VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
     if (dataFormat == 1 && numberFormat == 0)
         return VK_FORMAT_R8_UNORM;  // the copy's 64x64 table slot
                                     // (cbf9d0, G12-348)
+    if (dataFormat == 3 && numberFormat == 0)
+        return VK_FORMAT_R8G8_UNORM;  // the video's UV plane (the
+                                      // present composite's second
+                                      // table image, G12-349)
     if (dataFormat == 12 && numberFormat == 7)
         return VK_FORMAT_R16G16B16A16_SFLOAT;
     // The LDR display chain (G12-331): the entry storage is 16_16_16_16
