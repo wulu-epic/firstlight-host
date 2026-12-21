@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G385 early-video stall observed; cause unproven;
+- **Last synced:** 2026-12-20, G12-350; HEAD d98156f.
   baseline HEAD 93dcdcc.
 - **Recent runs:** G350 PID 27584 stopped after over four minutes
   in early boot without reaching the relevant UI boundary. It used the
@@ -50,42 +50,18 @@ implemented V_SQRT_F32. These historical findings remain in PROGRESS.md.
 
 ## Current investigation
 
-G12-349y/z: kUiDraw routes UI content passes but is gated by
-FL_G12_UIDRAW=1. The VS non-imm S_BUFFER translation and cache mapping
-fixes allow pipelines to build. The first UI frame reports asynchronous
-VK_ERROR_DEVICE_LOST at the next queue wait. EnsureVbuf runs before the
-kUiDraw range check and can submit a copy before rejection. The fix now
-checks end/submit/wait results and logs the boundary. Gate-off is clean.
-A source-level readback capacity bug was also found and fixed with
-grow-on-demand allocation. A larger target could exceed the original
-staging capacity. Its relation to device loss remains unproven.
-G350 used the old binary and did not reach the UI boundary. G351 crashed
-on a guest null read before UI. G352 reached UI with successful vbuf
-boundary and readback growth. Its scalar guard reports a readable VS
-address but absent buffer, mapping and view. Independent UI scalar
-allocation and binding 16 pass TDD and full CTest 5/5. G353 passed
-the UI scalar guard, then failed on unsupported atlas data format.
-Another shader's descriptor for eb2000 is 1920x1080 fmt 4/num7 tile0;
-the failing UI descriptor was not logged in G353. G355 logged
-eb200000, 1920x1080, pitch 2048, fmt 4/num 7, tile 0. Source
-content was not measured. A new zero-only tiled R32 path scans the
-full pitch*height range and clears the image only if zero. Nonzero
-content fails closed. Upload transfer/barrier handling was corrected.
-TDD and CTest 5/5 pass. G356 passed first UI scalar/texture setup and
-sequencing reached the next UI draw. G356 was stopped; G357 runs
-with FL_FLOW_TRACE=1 to diagnose PS 16daa0000. G357 localized the
-failure to DeclareScalarBuffers. Detailed reject logging built
-successfully. G358 identified a missing mapping: PS 16daa0000 d46
-S_BUFFER_LOAD_DWORDX4 base s52 imm1 dst s20 count4. The default mapping
-only covers s12. G359 traced s52 to d41 S_LOAD_DWORDX4 from s12 table+8 dwords;
-d46 reads s20:23 through s52 at imm e0. G360 logs bounded s12 table
-contents. Log: logs/g12_360_table.log.
-while VS translates. No first-pass pixel census is available. No tiled
-source nonzero, validation error or device loss reported so far.
-
-Candidates include EnsureVbuf submission/ordering, texture upload, and
-other classes' bindings or cascade targets. No candidate is confirmed. See the
-G12-349y standing evidence and ordered experiments in PROGRESS.md.
+THE UI TEXTURE ATLAS'S UPLOAD TIMING (G12-350). The device lost is
+GONE (the agent's EnsureVbuf submit-boundary fix - the rejected UI
+pass was submitting unchecked GPU work; every submit/wait now
+checked and logged). The UI cascade RENDERS WITH CONTENT (1852100
+= 100% nonzero, 1854500 = 100% nonzero). The composite's output is
+still black because 16da8e400's input texture eb2000 (the UI's
+R32 texture atlas, fmt 4/7) reads ALL-ZERO guest data - the
+engine fills it later than the first UI frames. Next: pin the
+eb2000 fill timing (bounded flip-keyed readbacks), 16da8de00's
+unsupported texture format, then the blend states
+(61000501/40000501/40000400/40000104), then the composite's grade
+math with real content.
 
 ## Open producer work
 

@@ -6820,3 +6820,47 @@ G385 remains running. Luna observed ~4k archive ADVANCE done,
 +0x74=0xffffffff, +0x6c=2 and zero audio-ready. G383 had 20 ADVANCE,
 +0x74=0 then audio-ready. Whether 0xffffffff is underflow or a sentinel
 remains unproven. Trace continues.
+
+## G12-350 (2026-12-20) - THE DEVICE LOST IS GONE; the UI cascade renders content (agent collaboration)
+
+Evidence: logs/g12_350a.log. Commit: d98156f (the peer agent's
+working tree, verified here: build green, ctest 686/686, the live
+run).
+
+G12-350a THE SOURCE CORRECTION (the agent's): my G12-349y claim
+"the kUiDraw pass fails before any GPU work" was WRONG - the
+chain calls EnsureVbuf BEFORE the scalar range guard, and
+EnsureVbuf recorded + submitted its staging copy with the
+VkResults IGNORED. The rejected UI pass DID submit GPU work, the
+staging copy = a genuine device-lost candidate. The agent's fix:
+every submit/wait boundary checked (SubmitAndWait reports both
+stages), every failure logged ([g12-vbuf] stage= rc=), and on a
+wait failure the staging buffer stays alive.
+
+G12-350b the MTBUF decode fix: dfmt = bits 22:19, nfmt = 25:23
+(the GCN3 layout; the old 17:14/20:18 = wrong) - tested.
+
+G12-350c the UI-effect resource layer: the on-demand b16 scalar
+alloc (the UI can run before any writer - my "the writer precedes
+every UI pass" assumption was also wrong), the tiled R32/fmt-12
+tile-14 footprint laws, the all-zero guest-data recognition, the
+readback pixel-byte helpers.
+
+G12-350d VERDICT (g12_350a): the UI cascade RENDERS WITH CONTENT -
+1852100 = 1036800/1036800 nonzero (960x540, head aaab 3eaa),
+1854500 = 259200/259200 (8b8b); ZERO device lost; the remaining
+chain-fail = 16da8de00 "unsupported atlas data format" (a new UI
+texture format, fail-closed). The composite's output = UNCHANGED
+(ebd700 still black): 16da8e400's input texture eb2000's GUEST
+DATA = all zeros - the engine has not filled the UI texture atlas
+yet (the CPU/DMA upload happens later or through a path we have
+not wired).
+
+NEXT (ordered):
+1. The eb2000 zero-data law: watch the page for the first nonzero
+   (bounded polling or a flip-keyed readback) - pin WHEN the
+   engine fills the UI texture atlas (the boot timing).
+2. 16da8de00's texture format: dump its T#, extend
+   ChainVulkanFormat or fail closed (keep it bounded).
+3. Then the blend states (61000501/40000501/40000400/40000104).
+4. Then the composite's grade math with real content.
