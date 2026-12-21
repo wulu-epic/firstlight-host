@@ -41,6 +41,11 @@ struct GcnSpirvIntr {
     // closed (G12-185: the #13 PS allocates 36 VGPRs and legitimately
     // reaches v35).
     uint32_t vgprCount = 0;
+    // Caller must validate a zero depth image and EQUAL/clamp sampler per draw.
+    bool zeroDepthEqual = false;
+    uint32_t typedBufferSgpr = UINT32_MAX;
+    uint32_t typedBufferBinding = 0;
+    uint32_t typedBufferRecords = 0;
 };
 
 // The movie-quad VS translation interface.
@@ -51,6 +56,7 @@ struct VsSpirvIntr {
     // The EXP target-33 varying (G12-348: the display writer's VS
     // exports two params). 0xFFFFFFFF = target 33 unsupported.
     uint32_t param1Location = 0xFFFFFFFFu;
+    uint32_t extraParamMask = 0;  // PARAM2..7 use matching locations
     // The VS's S_BUFFER base (the V# at the ud words the PS's scalar
     // law dereferences). 0xFFFFFFFF = the SMRD family unsupported.
     uint32_t scalarSgpr = 0xFFFFFFFFu;

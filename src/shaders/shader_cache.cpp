@@ -127,11 +127,15 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         if (vsIface->param1Location != 0xFFFFFFFFu) {
             ifaceHash = Mix(ifaceHash, vsIface->param1Location);
         }
+        ifaceHash = Mix(ifaceHash, vsIface->extraParamMask);
     } else if (isPs && psIface != nullptr) {
         ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->samplerSet),
                              psIface->samplerBinding),
                         psIface->vgprCount);
         ifaceHash = Mix(ifaceHash, psIface->outputLocation);
+        ifaceHash = Mix(ifaceHash, psIface->zeroDepthEqual ? 1u : 0u);
+        ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->typedBufferSgpr),
+                            psIface->typedBufferBinding), psIface->typedBufferRecords);
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->images.size()));
         for (const auto& image : psIface->images) {
             ifaceHash = Mix(Mix(ifaceHash, image.sgpr), image.binding);

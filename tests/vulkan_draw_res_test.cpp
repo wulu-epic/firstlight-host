@@ -1,7 +1,123 @@
 #include "gpu/vulkan_draw.h"
 #include "gpu/nonzero_scan.h"
+#include "gpu/vulkan_submit.h"
+#include "gpu/readback_capacity.h"
+#include "gpu/readback_format.h"
+#include "gpu/ui_scalar_prepare.h"
+#include "gpu/ui_texture_source.h"
+#include "gpu/ui_effect_resources.h"
+#include "gpu/ui_shader_interface.h"
 #include "test_harness.h"
 #include <vector>
+
+TEST(vulkan_ui_compare_vertex_exports_second_varying) {
+    CHECK(fl::gpu::UiShaderNeedsSecondVarying(0x16da85100ull));
+    CHECK(!fl::gpu::UiShaderNeedsSecondVarying(0x16da98300ull));
+}
+
+TEST(vulkan_readback_r32_is_diagnostic_only) {
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R32_SFLOAT, false), 0u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R32_SFLOAT, true), 4u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R8_UNORM, false), 0u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R8_UNORM, true), 1u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_B8G8R8A8_UNORM, false), 4u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16G16B16A16_SFLOAT, false), 8u);
+}
+
+TEST(vulkan_ui_effect_decodes_table_and_rejects_short_scalar) {
+    uint32_t table[16] = {0x017a1f00, 0x00c00000, 0x710dc77f, 0x94e00f2e,
+                          0x00efe000, 0, 0, 0,
+                          0xca6babf0, 0x00100000, 58, 0x20077fac};
+    const auto resources = fl::gpu::DecodeUiEffectTable(table);
+    CHECK(resources.has_value());
+    CHECK_EQ(resources->image.baseAddress, 0x17a1f0000ull);
+    CHECK_EQ(resources->scalar.baseAddress, 0xca6babf0ull);
+    CHECK_EQ(resources->scalar.ByteSize(), 928u);
+    table[10] = 56;
+    CHECK(!fl::gpu::DecodeUiEffectTable(table).has_value());
+    CHECK(fl::gpu::DecodeUiEffectTable(table, 21).has_value());
+    table[10] = 5;
+    CHECK(!fl::gpu::DecodeUiEffectTable(table, 21).has_value());
+}
+
+TEST(vulkan_ui_gather_table_decodes_both_images_and_scalar) {
+    uint32_t table[24] = {0x01852100, 0x1c400000, 0x7086c3bf, 0x94e00204,
+                          0x007fe000, 0, 0, 0,
+                          0x01854500, 0x00100000, 0x7086c3bf, 0x94e00204,
+                          0x007fe000, 0, 0, 0,
+                          0x892, 0xfff000, 0x06500000, 0,
+                          0xc8ebc760, 0x00100000, 58, 0x20077fac};
+    const auto resources = fl::gpu::DecodeUiGatherTable(table);
+    CHECK(resources.has_value());
+    CHECK_EQ(resources->images[0].baseAddress, 0x185210000ull);
+    CHECK_EQ(resources->images[1].baseAddress, 0x185450000ull);
+    CHECK_EQ(resources->images[1].dataFormat, 1u);
+    CHECK_EQ(resources->images[1].numberFormat, 0u);
+    CHECK_EQ(resources->scalar.ByteSize(), 928u);
+    table[22] = 57;
+    CHECK(!fl::gpu::DecodeUiGatherTable(table).has_value());
+}
+
+TEST(vulkan_ui_r32_tiled_payload_includes_pitch_padding) {
+    CHECK_EQ(fl::gpu::UiTiledR32Bytes(4, 7, 0, 1920, 1080, 2048), 8847360u);
+    CHECK_EQ(fl::gpu::UiTiledR32Bytes(4, 7, 0, 1920, 1080, 1919), 0u);
+    CHECK_EQ(fl::gpu::UiTiledR32Bytes(4, 0, 0, 1920, 1080, 2048), 0u);
+    CHECK_EQ(fl::gpu::UiTiledR32Bytes(4, 7, 8, 1920, 1080, 2048), 0u);
+    CHECK_EQ(fl::gpu::UiTiledR32PaddedBytes(4, 7, 0, 1920, 1080, 2048), 8912896u);
+}
+
+TEST(vulkan_ui_effect_zero_scan_covers_padded_tile_footprint) {
+    CHECK_EQ(fl::gpu::UiEffectTiledFootprint(12, 0, 14, 1920, 1080, 1920),
+             16711680u);
+    CHECK_EQ(fl::gpu::UiEffectTiledFootprint(12, 0, 14, 1920, 1080, 1919), 0u);
+    CHECK_EQ(fl::gpu::UiEffectTiledFootprint(12, 0, 8, 1920, 1080, 1920), 0u);
+}
+
+TEST(vulkan_ui_scalar_is_prepared_without_prior_writer) {
+    int ensure = 0, upload = 0, bind = 0;
+    CHECK(fl::gpu::PrepareUiScalar(true, [&] { ++ensure; return true; },
+                                   [&] { ++upload; }, [&] { ++bind; }));
+    CHECK_EQ(ensure, 1);
+    CHECK_EQ(upload, 1);
+    CHECK_EQ(bind, 1);
+    CHECK(!fl::gpu::PrepareUiScalar(true, [&] { ++ensure; return false; },
+                                    [&] { ++upload; }, [&] { ++bind; }));
+    CHECK_EQ(upload, 1);
+    CHECK_EQ(bind, 1);
+    CHECK(!fl::gpu::PrepareUiScalar(false, [&] { ++ensure; return true; },
+                                    [&] { ++upload; }, [&] { ++bind; }));
+    CHECK_EQ(ensure, 2);
+}
+
+TEST(vulkan_readback_grows_for_larger_previous_target) {
+    size_t capacity = 960u * 540u * 4u;
+    int allocations = 0;
+    const auto grow = [&](size_t bytes) { ++allocations; return bytes == 1920u * 1080u * 4u; };
+    CHECK(fl::gpu::EnsureReadbackCapacity(capacity, 1920u * 1080u * 4u, grow));
+    CHECK_EQ(capacity, 1920u * 1080u * 4u);
+    CHECK(fl::gpu::EnsureReadbackCapacity(capacity, 960u * 540u * 4u, grow));
+    CHECK_EQ(allocations, 1);
+    CHECK(!fl::gpu::EnsureReadbackCapacity(capacity, 1920u * 1080u * 8u, grow));
+    CHECK_EQ(capacity, 1920u * 1080u * 4u);
+}
+
+TEST(vulkan_upload_reports_submit_and_wait_failures) {
+    using namespace fl::gpu;
+    int waits = 0;
+    const auto wait = [&] { ++waits; return VK_SUCCESS; };
+    const auto rejected = SubmitAndWait([] { return VK_ERROR_DEVICE_LOST; }, wait);
+    CHECK_EQ(rejected.result, VK_ERROR_DEVICE_LOST);
+    CHECK(rejected.stage == QueueSubmitStage::Submit);
+    CHECK_EQ(waits, 0);
+    const auto lost = SubmitAndWait([] { return VK_SUCCESS; },
+                                    [] { return VK_ERROR_DEVICE_LOST; });
+    CHECK_EQ(lost.result, VK_ERROR_DEVICE_LOST);
+    CHECK(lost.stage == QueueSubmitStage::Wait);
+    const auto done = SubmitAndWait([] { return VK_SUCCESS; }, wait);
+    CHECK_EQ(done.result, VK_SUCCESS);
+    CHECK(done.stage == QueueSubmitStage::Complete);
+    CHECK_EQ(waits, 1);
+}
 
 TEST(vulkan_producer_nonzero_scan_finds_exact_first_byte) {
     std::vector<uint8_t> bytes(8195, 0);

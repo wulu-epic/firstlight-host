@@ -43,6 +43,7 @@ constexpr uint16_t kOpFSub = 131;
 constexpr uint16_t kOpSampledImage = 86;
 constexpr uint16_t kOpImageSampleImplicitLod = 87;
 constexpr uint16_t kOpImageSampleExplicitLod = 88;
+constexpr uint16_t kOpImageGather = 96;
 constexpr uint16_t kOpImageFetch = 95;
 constexpr uint16_t kOpSelect = 169;
 // The compare opcodes are contiguous in the core grammar (spirv.core
@@ -146,6 +147,10 @@ struct GcnSpirvCtx {
     uint32_t glsl = 0;
     uint32_t tF32 = 0, tU32 = 0, tI32 = 0, tBool = 0, tV2 = 0, tV4 = 0, tUVec2 = 0;
     uint32_t tImage2D = 0, tImage2DUint = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    bool zeroDepthEqual = false;
+    uint32_t psTypedBuffer = 0;
+    uint32_t psTypedSgpr = UINT32_MAX;
+    uint32_t psTypedRecords = 0;
     uint32_t tScalarBuf = 0, tUVec4 = 0;
     uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;

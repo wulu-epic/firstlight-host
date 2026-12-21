@@ -8,6 +8,7 @@
 #include "gpu/chain_route.h"
 #include "gpu/gnm_image_descriptor.h"
 #include "gpu/menu11_resources.h"
+#include "gpu/ui_shader_interface.h"
 
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
@@ -27,6 +28,31 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
                                        uint32_t psRsrc1) {
   const auto topology =
       ResolveDrawTopology(job_.plan.primitiveType, kind == InputKind::Movie);
+  if ((psAddr == 0x16daa0000ull || psAddr == 0x16da8e800ull ||
+       psAddr == 0x16da8e400ull || psAddr == 0x16da85100ull) &&
+      kind == InputKind::Chain) {
+    static bool tableLogged[4] = {};
+    bool& logged = tableLogged[psAddr == 0x16da85100ull ? 3 :
+                               psAddr == 0x16da8e400ull ? 2 :
+                               psAddr == 0x16da8e800ull ? 1 : 0];
+    const uint64_t table = job_.plan.userDataPs[12] |
+        (uint64_t{job_.plan.userDataPs[13]} << 32);
+    if (!logged && fl::hle::ReadableRange(table, 128)) {
+      logged = true;
+      const auto* words = reinterpret_cast<const uint32_t*>(table);
+      FL_LOG("[g12-ui-table] ps=%llx ptr=%llx ud12=%08x ud13=%08x",
+             static_cast<unsigned long long>(psAddr), static_cast<unsigned long long>(table), job_.plan.userDataPs[12],
+             job_.plan.userDataPs[13]);
+      for (unsigned i = 0; i < 16; i += 4)
+        FL_LOG("[g12-ui-ud] ps=%llx +%u %08x %08x %08x %08x",
+               static_cast<unsigned long long>(psAddr), i,
+               job_.plan.userDataPs[i], job_.plan.userDataPs[i + 1],
+               job_.plan.userDataPs[i + 2], job_.plan.userDataPs[i + 3]);
+      for (unsigned i = 0; i < 32; i += 4)
+        FL_LOG("[g12-ui-table] +%u %08x %08x %08x %08x", i,
+               words[i], words[i + 1], words[i + 2], words[i + 3]);
+    }
+  }
   if (!topology) return false;
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology);
@@ -52,11 +78,16 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   fl::shaders::VsSpirvIntr vsIface{};
   vsIface.texBufBinding = 2;
   vsIface.param0Location = 0;
+  if (psAddr == 0x16da8de00ull) {
+    vsIface.param1Location = 1;
+    vsIface.extraParamMask = 0x7c;  // PARAM2..6
+  }
   // The display-writer pair's VS (G12-348): it exports a second
   // param (target 33 = varying 1) and dereferences the V# at its ud
   // words 4..5 (S_BUFFER base s4) - the VS scalar texel at binding
   // 16. Other VSes keep the fail-closed defaults.
-  if (psAddr == kDisplayWriterPsA || psAddr == kDisplayWriterPsB) {
+  if (psAddr == kDisplayWriterPsA || psAddr == kDisplayWriterPsB ||
+      UiShaderNeedsSecondVarying(psAddr)) {
     vsIface.param1Location = 1;
     vsIface.scalarSgpr = 4;
     vsIface.scalarBinding = 16;
@@ -159,13 +190,50 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {32, 9}, {28, 14}, {4, 14}, {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kLdrCopyScalars[] = {
       {12, 8}, {36, 11}, {0, 11}, {24, 11}, {16, 10}};
+  static constexpr fl::shaders::PsResourceBinding kUiEffectImages[] = {
+      {0, 0}, {16, 4}};
+  static constexpr fl::shaders::PsResourceBinding kUiEffectScalars[] = {
+      {12, 8}, {52, 11}};
+  static constexpr fl::shaders::PsResourceBinding kUiThirdImages[] = {
+      {0, 0}, {12, 4}};
+  static constexpr fl::shaders::PsResourceBinding kUiThirdScalars[] = {
+      {12, 8}, {24, 11}};
+  static constexpr fl::shaders::PsResourceBinding kUiGatherImages[] = {
+      {0, 0, 0}, {0, 4, 1}, {8, 6, 0}};
+  static constexpr fl::shaders::PsResourceBinding kUiGatherSamplers[] = {
+      {8, 1}, {20, 9}};
+  static constexpr fl::shaders::PsResourceBinding kUiGatherScalars[] = {
+      {12, 8}, {24, 11}};
+  static constexpr fl::shaders::PsResourceBinding kUiCompareImages[] = {{0, 0}};
+  static constexpr fl::shaders::PsResourceBinding kUiCompareSamplers[] = {{24, 9}};
+  static constexpr fl::shaders::PsResourceBinding kUiCompareScalars[] = {{12, 8}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
   } else if (kind == InputKind::Chain) {
-    if (psAddr == 0x16dab7100ull) {
+    if (psAddr == 0x16da85100ull) {
+      psIface.images = kUiCompareImages;
+      psIface.samplers = kUiCompareSamplers;
+      psIface.scalarBuffers = kUiCompareScalars;
+      psIface.zeroDepthEqual = true;
+      psIface.typedBufferSgpr = 12;
+      psIface.typedBufferBinding = 10;
+      psIface.typedBufferRecords = 11;
+    } else if (psAddr == 0x16da8e400ull) {
+      psIface.images = kUiGatherImages;
+      psIface.samplers = kUiGatherSamplers;
+      psIface.scalarBuffers = kUiGatherScalars;
+    } else if (psAddr == 0x16da8e800ull) {
+      psIface.images = kUiThirdImages;
+      psIface.samplers = kChainSamplers;
+      psIface.scalarBuffers = kUiThirdScalars;
+    } else if (psAddr == 0x16daa0000ull) {
+      psIface.images = kUiEffectImages;
+      psIface.samplers = kChainSamplers;
+      psIface.scalarBuffers = kUiEffectScalars;
+    } else if (psAddr == 0x16dab7100ull) {
       psIface.images = kMenu11Images;
       psIface.samplers = kMenu11Samplers;
       psIface.scalarBuffers = kMenu11Scalars;
@@ -412,6 +480,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       readMem_ = VK_NULL_HANDLE;
       readMap_ = nullptr;
     }
+    readBytes_ = 0;
     if (pipe_ != VK_NULL_HANDLE) {
       rt_.vkDestroyPipeline(device_, pipe_, nullptr);
       pipe_ = VK_NULL_HANDLE;
@@ -453,6 +522,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
     return false;
   }
+  readBytes_ = colorBytes;
   stageBytes_ = bgraBytes;
   VkImageViewCreateInfo cvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   cvi.image = colorImage_;

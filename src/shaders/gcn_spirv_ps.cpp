@@ -40,10 +40,18 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
     for (uint32_t i = 0; i < count; ++i) {
         const auto& inst = insts[i];
         if (inst.encoding != InstEncoding::MIMG) continue;
+        if (inst.opcode == 47 && iface.zeroDepthEqual) {
+            if (inst.src[2].code != 4 || inst.src[3].code != 2 || imageEpochs[i] != 0)
+                return false;
+            continue;
+        }
         const uint32_t image = inst.src[2].code;
         const uint32_t sampler = inst.src[3].code;
-        if ((inst.opcode != 1 && inst.opcode != 32 && inst.opcode != 39) ||
+        if ((inst.opcode != 1 && inst.opcode != 32 && inst.opcode != 39 && inst.opcode != 71) ||
             image >= kResourceGroupCount || sampler >= kResourceGroupCount) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                std::fprintf(stderr, "flow: image reject i=%u op=%u image=%u sampler=%u epoch=%u\n",
+                             i, inst.opcode, image * 4, sampler * 4, imageEpochs[i]);
             return false;
         }
 
@@ -55,6 +63,10 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
             iface.samplers, sampler * 4, &PsResourceBinding::sgpr);
         if (imageBinding == iface.images.end() ||
             (inst.opcode != 1 && samplerBinding == iface.samplers.end())) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                std::fprintf(stderr, "flow: missing image binding i=%u op=%u image=%u epoch=%u sampler=%u imageFound=%d samplerFound=%d\n",
+                             i, inst.opcode, image * 4, imageEpochs[i], sampler * 4,
+                             imageBinding != iface.images.end(), samplerBinding != iface.samplers.end());
             return false;
         }
         if (imageBinding->unsignedImage && inst.opcode != 1) return false;
@@ -108,7 +120,14 @@ bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
         if (selected == iface.scalarBuffers.size()) selected = fallback;
         if (inst.opcode > 12 || !inst.smrdImm || base > 100 ||
             inst.dst[0].code + inst.smrdCount > 104 ||
-            selected == iface.scalarBuffers.size()) return false;
+            selected == iface.scalarBuffers.size()) {
+            if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                std::fprintf(stderr, "flow: scalar reject d=%u op=%u base=%u imm=%u dst=%u count=%u binding=%d\n",
+                             instDwords[i], inst.opcode, base, inst.smrdImm,
+                             inst.dst[0].code, inst.smrdCount,
+                             selected != iface.scalarBuffers.size());
+            return false;
+        }
         if (declared[selected] == 0) {
             for (size_t j = 0; j < declared.size(); ++j) {
                 if (declared[j] != 0 && iface.scalarBuffers[j].binding ==
@@ -211,6 +230,38 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             }
             return true;
         }
+        // VOP3 float operations can modify their first two operands.
+        if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
+            (op == 259 || op == 264 || op == 272 || op == 287)) {
+            constexpr uint64_t abs0 = 1ull << 8, abs1 = 1ull << 9;
+            constexpr uint64_t neg0 = 1ull << 61, neg1 = 1ull << 62;
+            if ((inst.hex & (kVop3ModifierMask & ~(abs0 | abs1 | neg0 | neg1 | (3ull << 59) | (1ull << 11)))) != 0)
+                return false;
+            uint32_t a = c.SrcF32(inst, 0, &ok);
+            uint32_t b = c.SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            if (inst.hex & abs0) a = c.ExtInst1(c.tF32, kGlslFAbs, a);
+            if (inst.hex & abs1) b = c.ExtInst1(c.tF32, kGlslFAbs, b);
+            if (inst.hex & neg0) a = c.w.EmitOp(c.tF32, kOpFNegate, &a, 1);
+            if (inst.hex & neg1) b = c.w.EmitOp(c.tF32, kOpFNegate, &b, 1);
+            const uint32_t ops[] = {a, b};
+            uint32_t value = op == 259 ? c.w.EmitOp(c.tF32, kOpFAdd, ops, 2) :
+                op == 264 ? c.w.EmitOp(c.tF32, kOpFMul, ops, 2) :
+                op == 272 ? c.ExtInst2(c.tF32, kGlslFMax, a, b) :
+                c.EmitSeparateMulAddF32(a, b, c.VLoad(inst.dst[0].code));
+            const uint32_t omod = static_cast<uint32_t>((inst.hex >> 59) & 3u);
+            if (omod != 0) {
+                const float scale = omod == 1 ? 2.0f : omod == 2 ? 4.0f : 0.5f;
+                const uint32_t mul[] = {value, c.w.ConstF32(c.tF32, scale)};
+                value = c.w.EmitOp(c.tF32, kOpFMul, mul, 2);
+            }
+            if (inst.hex & (1ull << 11))
+                value = c.ExtInst3(c.tF32, kGlslFClamp, value,
+                                    c.w.ConstF32(c.tF32, 0.0f),
+                                    c.w.ConstF32(c.tF32, 1.0f));
+            c.VStore(inst.dst[0].code, value);
+            return true;
+        }
         // v_sub_f32 with the VOP3 modifiers: the clamp = the saturate
         // (the #11 menu stream: v_sub_f32 1.0, v1 clamp).
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) && op == 260) {
@@ -220,7 +271,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             constexpr uint64_t kNegSrc1 = 1ull << 62;
             if ((inst.hex & (kVop3ModifierMask &
                              ~(kAbsSrc0 | kAbsSrc1 | kNegSrc0 | kNegSrc1 |
-                               (1ull << 11)))) != 0)
+                               (1ull << 11) | (3ull << 59)))) != 0)
                 return false;
             uint32_t a = c.SrcF32(inst, 0, &ok);
             uint32_t b = c.SrcF32(inst, 1, &ok);
@@ -233,6 +284,12 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                 b = c.w.EmitOp(c.tF32, kOpFNegate, &b, 1);
             const uint32_t ops[2] = {a, b};
             uint32_t result = c.w.EmitOp(c.tF32, kOpFSub, ops, 2);
+            const uint32_t omod = static_cast<uint32_t>((inst.hex >> 59) & 3u);
+            if (omod != 0) {
+                const float scale = omod == 1 ? 2.0f : omod == 2 ? 4.0f : 0.5f;
+                const uint32_t mul[] = {result, c.w.ConstF32(c.tF32, scale)};
+                result = c.w.EmitOp(c.tF32, kOpFMul, mul, 2);
+            }
             if ((inst.hex & (1ull << 11)) != 0) {
                 result = c.ExtInst3(c.tF32, kGlslFClamp, result,
                                     c.w.ConstF32(c.tF32, 0.0f),
@@ -283,7 +340,26 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::MIMG): {
-        if (op != 1 && op != 32 && op != 39) return false;
+        if (op == 47 && c.zeroDepthEqual) {
+            const uint32_t dmask = (inst.hex >> 8) & 0xfu;
+            constexpr uint64_t kUnsupportedFlags =
+                (1ull << 14) | (1ull << 16) | (1ull << 17);
+            const uint32_t addr = inst.src[0].code;
+            if (dmask == 0 || addr + 2 >= c.vRegCount ||
+                (inst.hex & kUnsupportedFlags) != 0) return false;
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < 4; ++i) count += (dmask >> i) & 1u;
+            if (inst.dst[0].code >= c.vRegCount || count > c.vRegCount - inst.dst[0].code)
+                return false;
+            const uint32_t compare[] = {c.VLoad(addr), c.w.ConstF32(c.tF32, 0.0f)};
+            const uint32_t equal = c.w.EmitOp(c.tBool, kOpFOrdEqual, compare, 2);
+            const uint32_t select[] = {equal, c.w.ConstF32(c.tF32, 1.0f),
+                                       c.w.ConstF32(c.tF32, 0.0f)};
+            const uint32_t result = c.w.EmitOp(c.tF32, kOpSelect, select, 3);
+            for (uint32_t i = 0; i < count; ++i) c.VStore(inst.dst[0].code + i, result);
+            return true;
+        }
+        if (op != 1 && op != 32 && op != 39 && op != 71) return false;
         // G12-195 live bisect V1 (FL_G11_NO_SAMPLE=1): stub every
         // image sample to a zero vector - no image or sampler access
         // at all. Bisects the live device loss: if the live run goes
@@ -300,7 +376,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                 const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
                 uint32_t dest0 = inst.dst[0].code;
                 for (uint32_t comp = 0; comp < 4; ++comp) {
-                    if ((dmask0 & (1u << comp)) == 0) continue;
+                    if (op != 71 && (dmask0 & (1u << comp)) == 0) continue;
                     c.VStore(dest0++, zero);
                 }
                 return true;
@@ -335,7 +411,16 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             const uint32_t uvOps[2] = {u0, u1};
             const uint32_t uv =
                 c.w.EmitOp(c.tV2, kOpCompositeConstruct, uvOps, 2);
-            if (op == 39) {
+            if (op == 71) {
+                const uint32_t dmask = (inst.hex >> 8) & 0xfu;
+                constexpr uint64_t kUnsupportedFlags =
+                    (1ull << 14) | (1ull << 16) | (1ull << 17);
+                if (dmask == 0 || (inst.hex & kUnsupportedFlags) != 0) return false;
+                uint32_t component = 0;
+                while ((dmask & (1u << component)) == 0) ++component;
+                const uint32_t gather[] = {si, uv, c.w.ConstU32(c.tU32, component)};
+                res = c.w.EmitOp(c.tV4, kOpImageGather, gather, 3);
+            } else if (op == 39) {
                 // IMAGE_SAMPLE_LZ ignores sampler LOD state and samples mip 0.
                 // SPIR-V Image Operands includes a literal Lod mask followed
                 // by the f32 LOD value ID.
@@ -353,15 +438,39 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         // every component store (the discarded-sample black).
         const uint32_t dmask = (inst.hex >> 8) & 0xFu;
         uint32_t destination = inst.dst[0].code;
-        uint32_t outputCount = 0;
-        for (uint32_t comp = 0; comp < 4; ++comp) outputCount += (dmask >> comp) & 1u;
+        uint32_t outputCount = op == 71 ? 4u : 0u;
+        if (op != 71)
+            for (uint32_t comp = 0; comp < 4; ++comp) outputCount += (dmask >> comp) & 1u;
         if (destination >= c.vRegCount || outputCount > c.vRegCount - destination) return false;
         for (uint32_t comp = 0; comp < 4; ++comp) {
-            if ((dmask & (1u << comp)) == 0) continue;
+            if (op != 71 && (dmask & (1u << comp)) == 0) continue;
             const uint32_t ex[2] = {res, comp};
             uint32_t component = c.w.EmitOp(unsignedImage ? c.tU32 : c.tF32, kOpCompositeExtract, ex, 2);
             if (unsignedImage) component = c.w.EmitOp(c.tF32, kOpBitcast, &component, 1);
             c.VStore(destination++, component);
+        }
+        return true;
+    }
+    case static_cast<uint32_t>(InstEncoding::MTBUF): {
+        if (op != 2 || c.psTypedBuffer == 0 || c.psTypedRecords == 0 ||
+            inst.src[2].code * 4 != c.psTypedSgpr || !inst.bufIdxen || inst.bufOffen ||
+            inst.bufOffset != 0 || inst.src[3].field != OperandField::ConstZero ||
+            inst.mtbufDfmt != 14 || inst.mtbufNfmt != 7 ||
+            inst.src[1].code + 3 > c.vRegCount) return false;
+        const uint32_t index = c.SrcU32(inst, 0, &ok);
+        if (!ok) return false;
+        const uint32_t bounds[] = {index, c.w.ConstU32(c.tU32, c.psTypedRecords)};
+        const uint32_t valid = c.w.EmitOp(c.tBool, kOpULessThan, bounds, 2);
+        const uint32_t selectIndex[] = {valid, index, c.w.ConstU32(c.tU32, 0)};
+        const uint32_t safeIndex = c.w.EmitOp(c.tU32, kOpSelect, selectIndex, 3);
+        const uint32_t buffer = c.Load(c.psTypedBuffer, c.tBufImage);
+        const uint32_t fetch[] = {buffer, safeIndex};
+        const uint32_t result = c.w.EmitOp(c.tV4, kOpImageFetch, fetch, 2);
+        for (uint32_t i = 0; i < 3; ++i) {
+            const uint32_t extract[] = {result, i};
+            const uint32_t value = c.w.EmitOp(c.tF32, kOpCompositeExtract, extract, 2);
+            const uint32_t selected[] = {valid, value, c.w.ConstF32(c.tF32, 0.0f)};
+            c.VStore(inst.src[1].code + i, c.w.EmitOp(c.tF32, kOpSelect, selected, 3));
         }
         return true;
     }
@@ -546,7 +655,8 @@ struct FlowEmitter {
         const uint32_t ordinal = static_cast<uint32_t>(at - insts);
         const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
         const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
-        if (hasSlots && images[ordinal] == 0) return false;
+        if (hasSlots && images[ordinal] == 0 &&
+            !(c.zeroDepthEqual && inst.opcode == 47)) return false;
         return EmitPsOne(c, inst, inputVars, inputAttrCount, images[ordinal],
                          samplers[sampler], outVar, unsignedImages[ordinal] != 0);
     }
@@ -749,9 +859,14 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     GcnSpirvCtx c;
     c.model = kModelFragment;
     c.hasFlow = flow;
+    c.zeroDepthEqual = iface.zeroDepthEqual;
+    c.psTypedSgpr = iface.typedBufferSgpr;
+    c.psTypedRecords = iface.typedBufferRecords;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;
     if (!c.PinVectorRegisters(iface.vgprCount)) return false;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
+    if (iface.typedBufferSgpr != UINT32_MAX && iface.typedBufferRecords != 0)
+        c.psTypedBuffer = c.RegTexBuf(iface.samplerSet, iface.typedBufferBinding);
     uint32_t inputVars[8] = {};
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
         if (attrUsed[a]) inputVars[a] = c.RegInV4(a);
@@ -821,6 +936,10 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
             if (!EmitPsOne(c, inst, inputVars, usedAttrs,
                            images[i], samplers[sampler], outVar, unsignedImages[i] != 0)) {
+                if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                    std::fprintf(stderr, "flow: nonflow reject i=%u d=%u enc=%u op=%u hex=%llx\n",
+                                 i, instDwords[i], static_cast<unsigned>(inst.encoding),
+                                 inst.opcode, static_cast<unsigned long long>(inst.hex));
                 return false;
             }
         }

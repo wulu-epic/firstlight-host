@@ -57,6 +57,8 @@ void VulkanDrawRenderer::DestroyChainTargets() {
     if (t.fb != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, t.fb, nullptr);
     if (t.swapView != VK_NULL_HANDLE)
       rt_.vkDestroyImageView(device_, t.swapView, nullptr);
+    if (t.monoView != VK_NULL_HANDLE)
+      rt_.vkDestroyImageView(device_, t.monoView, nullptr);
     if (t.view != VK_NULL_HANDLE)
       rt_.vkDestroyImageView(device_, t.view, nullptr);
     if (t.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, t.img, nullptr);

@@ -179,8 +179,8 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
             inst.bufOffset = Extract64(hex, 11, 0);
             inst.bufOffen = Extract64(hex, 12, 12) != 0;
             inst.bufIdxen = Extract64(hex, 13, 13) != 0;
-            inst.mtbufDfmt = Extract64(hex, 17, 14);
-            inst.mtbufNfmt = Extract64(hex, 20, 18);
+            inst.mtbufDfmt = Extract64(hex, 22, 19);
+            inst.mtbufNfmt = Extract64(hex, 25, 23);
             inst.src[0] = SrcV(Extract64(hex, 39, 32));  // vaddr
             inst.src[1] = SrcV(Extract64(hex, 47, 40));  // vdata
             inst.src[2] = SrcS(Extract64(hex, 52, 48));  // srsrc

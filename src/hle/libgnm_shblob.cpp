@@ -54,6 +54,10 @@ bool AtlasProgramTraceEnabled(uint64_t addr) {
         0x16da88700ull, 0x16da98a00ull,
         // G12-331: the LDR chain root (17a1f00 -> 17c9d00).
         0x16da8c000ull, 0x16da9a300ull,
+        0x16daa0000ull,
+        0x16da8e800ull,
+        0x16da8e400ull,
+        0x16da85100ull,
     };
     bool target = false;
     for (const uint64_t program : kPrograms) target |= program == addr;
@@ -117,13 +121,13 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     static unsigned dumpedPs = 0;
     static uint64_t seenVs[4] = {};
     static uint64_t seenPs[4] = {};
-    static uint64_t tracedVs[8] = {};
-    static uint64_t tracedPs[8] = {};
+    static uint64_t tracedVs[32] = {};
+    static uint64_t tracedPs[32] = {};
     const bool isPs = stage[0] == 'P';
     if (bypassCap) {
         if (!AtlasProgramTraceEnabled(addr)) return;
         uint64_t* traced = isPs ? tracedPs : tracedVs;
-        for (int k = 0; k < 8; ++k) {
+        for (int k = 0; k < 32; ++k) {
             if (traced[k] == addr) return;
             if (traced[k] == 0) {
                 traced[k] = addr;

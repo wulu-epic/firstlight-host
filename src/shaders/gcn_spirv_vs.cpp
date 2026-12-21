@@ -17,7 +17,7 @@ constexpr uint32_t kExpPos0 = 12;       // the position export target
 constexpr uint32_t kExpParamBase = 32;  // target 32+ = param space
 
 bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
-               uint32_t outPos, uint32_t outParam0, uint32_t outParam1,
+               uint32_t outPos, const uint32_t* outParams,
                uint32_t scalarBuf, uint32_t scalarSgpr) {
     uint32_t enc = static_cast<uint32_t>(inst.encoding);
     uint32_t op = inst.opcode;
@@ -146,9 +146,7 @@ bool EmitVsOne(GcnSpirvCtx& c, const GcnInst& inst, uint32_t texBufVar,
             // movie VS exports param 0 only; the display writer's VS
             // also exports param 1 (G12-348).
             const uint32_t param = inst.expTarget - kExpParamBase;
-            const uint32_t outParam =
-                param == 0 ? outParam0
-                           : (param == 1 ? outParam1 : 0);
+            const uint32_t outParam = param < 8 ? outParams[param] : 0;
             if (outParam == 0) return false;
             uint32_t built[4] = {0, 0, 0, 0};
             for (uint32_t comp = 0; comp < 4; ++comp) {
@@ -185,12 +183,14 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     if (!c.ConfigureVectorRegisters(insts, count)) return false;
     if (!c.PinVectorRegisters(iface.vgprCount)) return false;
     const uint32_t outPos = c.RegPosV4();  // BuiltIn Position only
-    const uint32_t outParam0 = c.RegOutV4(iface.param0Location);
+    uint32_t outParams[8] = {};
+    outParams[0] = c.RegOutV4(iface.param0Location);
     // The second param only declares when the caller maps it (the
     // RegOutV4 id 0 would alias the first output's location 0).
-    uint32_t outParam1 = 0;
     if (iface.param1Location != 0xFFFFFFFFu)
-        outParam1 = c.RegOutV4(iface.param1Location);
+        outParams[1] = c.RegOutV4(iface.param1Location);
+    for (uint32_t i = 2; i < 8; ++i)
+        if (iface.extraParamMask & (1u << i)) outParams[i] = c.RegOutV4(i);
     const uint32_t texBufVar = c.RegTexBuf(iface.texBufSet,
                                            iface.texBufBinding);
     // The VS scalar buffer (the S_BUFFER V#) only when mapped.
@@ -223,8 +223,8 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
         c.VStore(0, c.w.EmitOp(c.tF32, kOpBitcast, &idx, 1));
     }
     for (uint32_t i = 0; i < count; ++i) {
-        if (!EmitVsOne(c, insts[i], texBufVar, outPos, outParam0,
-                       outParam1, scalarBuf, scalarSgpr)) {
+        if (!EmitVsOne(c, insts[i], texBufVar, outPos, outParams,
+                       scalarBuf, scalarSgpr)) {
             // G12-349l: name the failing instruction (bounded) - the
             // UI VS family's unhandled opcode/shape is the device-
             // lost hunt's first gate.

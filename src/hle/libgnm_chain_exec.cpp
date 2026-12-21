@@ -239,6 +239,25 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
         if (rendered >= kMaxPasses) break;
+        if (AtlasRouteTraceEnabled() && plan.mrtBasePage == 0x17ed700u) {
+            static unsigned probes = 0;
+            if (probes++ < 4) {
+                const auto route = fl::gpu::RouteChainPass(plan);
+                FL_LOG("[g12-ui-producer] ps=%llx vs=%llx mrt=%x input=%llx cls=%u "
+                       "chain=%d atlas=%d producer=%d source-live=%d prim=%u count=%u "
+                       "ud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(plan.vsProgramAddress), plan.mrtBasePage,
+                       static_cast<unsigned long long>(route.inputPage), static_cast<unsigned>(route.cls),
+                       fl::gpu::IsTitleChainPass(plan), fl::gpu::IsTitleAtlasPass(plan),
+                       fl::gpu::IsTitleProducerPass(plan), renderer.HasChainTarget(route.inputPage),
+                       plan.primitiveType, plan.vertexCount,
+                       plan.userDataPs[0], plan.userDataPs[1], plan.userDataPs[2], plan.userDataPs[3],
+                       plan.userDataPs[4], plan.userDataPs[5], plan.userDataPs[6], plan.userDataPs[7],
+                       plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11],
+                       plan.userDataPs[12], plan.userDataPs[13], plan.userDataPs[14], plan.userDataPs[15]);
+            }
+        }
         // The fullscreen composite passes and the UI-atlas quads are
         // the two executed title shapes (the route decides which).
         // The upstream producer passes (triangle lists at sub-display
@@ -678,6 +697,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             static unsigned filterRead = 0;
             static unsigned writerRead = 0;
             static unsigned copyRead = 0;
+            static unsigned uiRead = 0;
             unsigned& reads =
                 route.cls == fl::gpu::ChainPassClass::kProduce ? produceRead :
                 route.cls == fl::gpu::ChainPassClass::kMenuProducer ? menuRead :
@@ -685,7 +705,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 route.cls == fl::gpu::ChainPassClass::kHdrFilter ? filterRead :
                 route.cls == fl::gpu::ChainPassClass::kAtlasHdr ? atlasHdrRead :
                 route.cls == fl::gpu::ChainPassClass::kDisplayWriter ? writerRead :
-                route.cls == fl::gpu::ChainPassClass::kLdrCopy ? copyRead : hdrRead;
+                route.cls == fl::gpu::ChainPassClass::kLdrCopy ? copyRead :
+                route.cls == fl::gpu::ChainPassClass::kUiDraw ? uiRead : hdrRead;
             const unsigned draw = ++reads;
             if (draw == 1 || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
@@ -698,21 +719,23 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 // format (the float16 intermediates carry 8 bytes per
                 // pixel, the BGRA8 display chain 4 - G12-348's copy
                 // and writer write BGRA8 pages).
-                const bool fmt16 =
-                    fl::gpu::ProduceVkFormat((plan.color0.info >> 2) & 31,
-                                             (plan.color0.info >> 8) & 7) ==
-                    VK_FORMAT_R16G16B16A16_SFLOAT;
+                const auto targetFormat = fl::gpu::ProduceVkFormat(
+                    (plan.color0.info >> 2) & 31, (plan.color0.info >> 8) & 7);
+                const bool fmt16 = targetFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
+                const bool fmt8 = route.cls == fl::gpu::ChainPassClass::kUiDraw &&
+                    (targetFormat == VK_FORMAT_R8_UNORM || targetFormat == VK_FORMAT_R8_UINT);
                 const size_t readBytes =
-                    size_t{rw} * rh * (fmt16 ? 8u : 4u);
-                std::vector<uint16_t> pixels(readBytes / 2);
+                    size_t{rw} * rh * (fmt16 ? 8u : fmt8 ? 1u : 4u);
+                std::vector<uint16_t> pixels((readBytes + 1) / 2);
                 if (renderer.ChainReadback(plan.mrtBasePage, pixels.data(),
-                                           readBytes, rw, rh)) {
+                                           readBytes, rw, rh,
+                                           route.cls == fl::gpu::ChainPassClass::kUiDraw)) {
                     size_t nonzero = 0;
                     for (uint16_t v : pixels) nonzero += v != 0;
                     uint64_t hash = 1469598103934665603ull;
                     const auto* bytes =
                         reinterpret_cast<const uint8_t*>(pixels.data());
-                    for (size_t i = 0; i < pixels.size() * 2; ++i) {
+                    for (size_t i = 0; i < readBytes; ++i) {
                         hash = (hash ^ bytes[i]) * 1099511628211ull;
                     }
                     if (route.cls == fl::gpu::ChainPassClass::kMenuProducer ||

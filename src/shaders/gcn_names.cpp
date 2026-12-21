@@ -78,6 +78,8 @@ const char* Vop2Name(uint32_t op) {
     case 4: return "V_SUB_F32";
     case 5: return "V_SUBREV_F32";
     case 8: return "V_MUL_F32";
+    case 15: return "V_MIN_F32";
+    case 16: return "V_MAX_F32";
     case 27: return "V_AND_B32";
     case 31: return "V_MAC_F32";
     case 32: return "V_MADMK_F32";
@@ -126,6 +128,7 @@ const char* MimgName(uint32_t op) {
     case 1: return "IMAGE_LOAD_MIP";
     case 32: return "IMAGE_SAMPLE";
     case 39: return "IMAGE_SAMPLE_LZ";
+    case 71: return "IMAGE_GATHER4_LZ";
     default: return nullptr;
     }
 }

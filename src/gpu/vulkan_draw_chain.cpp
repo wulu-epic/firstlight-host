@@ -6,6 +6,12 @@
 // offscreen and reads the result back for the flip copy. Probe-gated
 // by the caller (FL_G7_CHAIN_DRAW).
 #include "gpu/vulkan_draw.h"
+#include "gpu/readback_capacity.h"
+#include "gpu/readback_format.h"
+#include "gpu/ui_scalar_prepare.h"
+#include "gpu/ui_texture_source.h"
+#include "gpu/ui_effect_resources.h"
+#include "gpu/nonzero_scan.h"
 
 #include <array>
 #include <atomic>
@@ -35,6 +41,7 @@ void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
                          const char* stage, int targetCount, int targetLimit,
                          size_t stagingCapacity) {
   static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+  static std::atomic_flag uiReported = ATOMIC_FLAG_INIT;
   static std::atomic_flag produceReported = ATOMIC_FLAG_INIT;
   if (route.cls == ChainPassClass::kProduce) {
     if (produceReported.test_and_set(std::memory_order_relaxed)) return;
@@ -47,8 +54,10 @@ void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
            targetCount, targetLimit, stagingCapacity);
     return;
   }
-  if (route.cls != ChainPassClass::kAtlas ||
-      reported.test_and_set(std::memory_order_relaxed)) {
+  if (route.cls == ChainPassClass::kUiDraw) {
+    if (uiReported.test_and_set(std::memory_order_relaxed)) return;
+  } else if (route.cls != ChainPassClass::kAtlas ||
+             reported.test_and_set(std::memory_order_relaxed)) {
     return;
   }
   const auto words = std::span(plan.userDataPs).first<8>();
@@ -102,7 +111,7 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
 
 bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
                                        size_t bytes, uint32_t w,
-                                       uint32_t h) {
+                                       uint32_t h, bool rawR32) {
   if (!alive() || dormant() || outBgra == nullptr) return false;
   std::lock_guard<std::mutex> submitLock(submitM_);
   {
@@ -114,6 +123,7 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
     job_.height = h;
     job_.outBgra = outBgra;
     job_.outBytes = bytes;
+    job_.rawR32 = rawR32;
   }
   return PostJob();
 }
@@ -271,8 +281,12 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // view, the atlas BC texture's view, or the Y plane (default).
   VkImageView inputView = VK_NULL_HANDLE;
   bool sampleBarrier = false;
+  bool uiTextureUpload = false;
+  bool uiZeroR32 = false;
+  bool uiEffectClear = false;
   VkImage sampleImage = VK_NULL_HANDLE;
   ChainTarget* combineSecond = nullptr;
+  ChainTarget* combineThird = nullptr;
   if (route.cls == ChainPassClass::kProduce) {
     // The producer's three epoch images + two scalar buffers (its
     // entry view rides EnsureChainInputs's inputView slot; the s8
@@ -312,52 +326,109 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                           route.cls == ChainPassClass::kHdrCombine ||
                           route.cls == ChainPassClass::kHdrFilter;
     if (route.cls == ChainPassClass::kUiDraw) {
-      // The UI VS's scalar texel (binding 16): the V# at the VS ud
-      // words 4..5 (the SMRD base s4 - the writer's exact shape,
-      // G12-349r). The buffer is the writer family's (allocated in
-      // its upload path; the writer precedes every UI pass in a
-      // frame) and re-memcpys per pass (the one-submit law).
+      // The UI VS scalar texel uses binding 16, shared with the writer.
+      // UI can run before any writer, so create and bind it on demand.
       const uint64_t uiVsAddr =
           static_cast<uint64_t>(job_.plan.userDataVs[4]) |
           (static_cast<uint64_t>(job_.plan.userDataVs[5] & 0xFFu) << 32);
-      if (writerVsScalar_.buffer == VK_NULL_HANDLE ||
-          uiVsAddr < 0x1000000ull ||
-          !fl::hle::ReadableRange(uiVsAddr, 256)) {
+      const bool uiVsReadable = uiVsAddr >= 0x1000000ull &&
+                                fl::hle::ReadableRange(uiVsAddr, 256);
+      const bool prepared = PrepareUiScalar(uiVsReadable, [&] {
+        if (writerVsScalar_.buffer == VK_NULL_HANDLE) {
+          if (!AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                           &writerVsScalar_.buffer, &writerVsScalar_.memory,
+                           &writerVsScalar_.mapped)) {
+            if (writerVsScalar_.buffer != VK_NULL_HANDLE)
+              rt_.vkDestroyBuffer(device_, writerVsScalar_.buffer, nullptr);
+            if (writerVsScalar_.memory != VK_NULL_HANDLE) {
+              if (writerVsScalar_.mapped != nullptr)
+                rt_.vkUnmapMemory(device_, writerVsScalar_.memory);
+              rt_.vkFreeMemory(device_, writerVsScalar_.memory, nullptr);
+            }
+            writerVsScalar_ = {};
+            return false;
+          }
+        }
+        if (writerVsScalar_.mapped == nullptr) return false;
+        if (writerVsScalar_.view == VK_NULL_HANDLE) {
+          VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+          view.buffer = writerVsScalar_.buffer;
+          view.format = VK_FORMAT_R32_UINT;
+          view.range = 256;
+          if (rt_.vkCreateBufferView(device_, &view, nullptr,
+                                     &writerVsScalar_.view) != VK_SUCCESS)
+            return false;
+        }
+        return true;
+      }, [&] {
+        std::memcpy(writerVsScalar_.mapped,
+                    reinterpret_cast<const void*>(uiVsAddr), 256);
+      }, [&] {
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = dset_;
+        write.dstBinding = 16;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+        write.descriptorCount = 1;
+        write.pTexelBufferView = &writerVsScalar_.view;
+        rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+      });
+      if (!prepared) {
         // G12-349u: log the offending V# words (bounded) - the UI
         // VS's ud layout may differ from the writer's s4 law.
         static unsigned uiVsRangeLogged = 0;
         if (uiVsRangeLogged++ < 8) {
-          FL_LOG("[g12-uidraw-range] vs45=%08x,%08x addr=%llx",
+          FL_LOG("[g12-uidraw-range] vs45=%08x,%08x addr=%llx buffer=%d mapped=%d view=%d readable=%d",
                  job_.plan.userDataVs[4], job_.plan.userDataVs[5],
-                 static_cast<unsigned long long>(uiVsAddr));
+                 static_cast<unsigned long long>(uiVsAddr),
+                 writerVsScalar_.buffer != VK_NULL_HANDLE, writerVsScalar_.mapped != nullptr,
+                 writerVsScalar_.view != VK_NULL_HANDLE, uiVsReadable);
         }
         return fail("ui vs scalar range");
       }
-      std::memcpy(writerVsScalar_.mapped,
-                  reinterpret_cast<const void*>(uiVsAddr), 256);
     }
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
-      // The texture fallback (G12-349f): the sampled page is a guest
-      // texture (eb2000, the UI's static atlas), not a chain target -
-      // upload it through the atlas path.
+      // Guest texture fallback when no live chain target exists.
       bool upload = false;
       uint64_t texAddr = 0;
       uint32_t texW = 0, texH = 0;
       size_t texBytes = 0;
+      const auto descriptor = DecodeGnmImageDescriptor(
+          std::span(job_.plan.userDataPs).first<8>());
+      const size_t tiledBytes = descriptor ? UiTiledR32Bytes(
+          descriptor->dataFormat, descriptor->numberFormat,
+          descriptor->tileMode, descriptor->width, descriptor->height,
+          descriptor->pitch) : 0;
+      if (tiledBytes != 0) {
+        if (!fl::hle::ReadableRange(route.texAddr, tiledBytes))
+          return fail("ui tiled texture guest range");
+        size_t first = 0;
+        if (FirstNonZero(reinterpret_cast<const void*>(route.texAddr),
+                         tiledBytes, &first)) {
+          static bool logged = false;
+          if (!logged) {
+            logged = true;
+            FL_LOG("[g12-ui-texture] tiled R32 nonzero addr=%llx bytes=%zu first=%zu",
+                   static_cast<unsigned long long>(route.texAddr), tiledBytes, first);
+          }
+          return fail("ui tiled R32 input nonzero");
+        }
+        uiZeroR32 = true;
+      }
       if (!EnsureChainTex(route, &upload, &texAddr, &texW, &texH,
                           &texBytes)) {
         return fail("ui texture setup");
       }
       inputView = chainTexView_;
-      if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) {
+      if (upload && !uiZeroR32 && !fl::hle::ReadableRange(texAddr, texBytes)) {
         return fail("ui texture guest range");
       }
-      if (upload) {
+      if (upload && !uiZeroR32) {
         std::memcpy(stageMap_, reinterpret_cast<const void*>(texAddr),
                     texBytes);
       }
       sampleBarrier = upload;
+      uiTextureUpload = upload;
       sampleImage = chainTexImage_;
     } else {
     if (in == nullptr || !in->valid || (hdrInput &&
@@ -407,6 +478,355 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
+  }
+  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da85100ull) {
+    const auto& ud = job_.plan.userDataPs;
+    if (ud[8] != 0x2892 || ud[9] != 0xfff000 || ud[10] != 0x06500000 || ud[11] != 0)
+      return fail("ui zero compare sampler mismatch");
+    const uint64_t tableAddr = ud[12] | (uint64_t{ud[13]} << 32);
+    if (!fl::hle::ReadableRange(tableAddr, 256)) return fail("ui zero compare table range");
+    const auto* table = reinterpret_cast<const uint32_t*>(tableAddr);
+    const auto desc = DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(table, 8));
+    const auto typed = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(table + 12, 4));
+    if (!desc || desc->type != 9 || desc->depth != 1 || desc->baseLevel != 0 ||
+        desc->lastLevel != 0 || table[8] != 0x892 || table[9] != 0xfff000 ||
+        table[10] != 0x06500000 || table[11] != 0 || !typed ||
+        typed->stride != 16 || typed->records != 11 || table[15] != 0x20077fac ||
+        !fl::hle::ReadableRange(typed->baseAddress, 176))
+      return fail("ui zero compare descriptors");
+    const size_t bytes = UiTiledR32PaddedBytes(desc->dataFormat, desc->numberFormat,
+        desc->tileMode, desc->width, desc->height, desc->pitch);
+    if (bytes == 0 || FindChainTarget(desc->baseAddress >> 8) != nullptr ||
+        !fl::hle::ReadableRange(desc->baseAddress, bytes))
+      return fail("ui zero compare image range or live target");
+    size_t first = 0;
+    if (FirstNonZero(reinterpret_cast<const void*>(desc->baseAddress), bytes, &first)) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[g12-ui-compare] source nonzero addr=%llx first=%zu bytes=%zu",
+               static_cast<unsigned long long>(desc->baseAddress), first, bytes);
+      }
+      return fail("ui zero compare image nonzero");
+    }
+    if (!produceS2Map_ || produceS2View_ == VK_NULL_HANDLE)
+      return fail("ui zero compare table buffer unavailable");
+    std::memcpy(produceS2Map_, table, 256);
+    if (uiCompareTyped_.buffer == VK_NULL_HANDLE) {
+      if (!AllocBuffer(176, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                       &uiCompareTyped_.buffer, &uiCompareTyped_.memory,
+                       &uiCompareTyped_.mapped)) {
+        if (uiCompareTyped_.buffer != VK_NULL_HANDLE)
+          rt_.vkDestroyBuffer(device_, uiCompareTyped_.buffer, nullptr);
+        if (uiCompareTyped_.memory != VK_NULL_HANDLE) {
+          if (uiCompareTyped_.mapped) rt_.vkUnmapMemory(device_, uiCompareTyped_.memory);
+          rt_.vkFreeMemory(device_, uiCompareTyped_.memory, nullptr);
+        }
+        uiCompareTyped_ = {};
+        return fail("ui compare typed buffer allocation");
+      }
+    }
+    if (uiCompareTyped_.view == VK_NULL_HANDLE) {
+      VkBufferViewCreateInfo vi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+      vi.buffer = uiCompareTyped_.buffer;
+      vi.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+      vi.range = 176;
+      if (rt_.vkCreateBufferView(device_, &vi, nullptr, &uiCompareTyped_.view) != VK_SUCCESS)
+        return fail("ui compare typed buffer view");
+    }
+    std::memcpy(uiCompareTyped_.mapped, reinterpret_cast<const void*>(typed->baseAddress), 176);
+    if (menu11Linear_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+      si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+      si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      si.maxLod = 15.99609375f;
+      if (rt_.vkCreateSampler(device_, &si, nullptr, &menu11Linear_) != VK_SUCCESS)
+        return fail("ui zero compare color sampler");
+    }
+    VkDescriptorImageInfo sampler{};
+    sampler.sampler = menu11Linear_;
+    VkWriteDescriptorSet writes[3]{};
+    for (auto& write : writes) {
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.dstSet = dset_;
+      write.descriptorCount = 1;
+    }
+    writes[0].dstBinding = 8;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[0].pTexelBufferView = &produceS2View_;
+    writes[1].dstBinding = 9;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[1].pImageInfo = &sampler;
+    writes[2].dstBinding = 10;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[2].pTexelBufferView = &uiCompareTyped_.view;
+    rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      FL_LOG("[g12-ui-compare] zero source addr=%llx padded-bytes=%zu equal sampler",
+             static_cast<unsigned long long>(desc->baseAddress), bytes);
+    }
+  }
+  if (route.cls == ChainPassClass::kUiDraw &&
+      (job_.psAddr == 0x16daa0000ull || job_.psAddr == 0x16da8e800ull)) {
+    const uint64_t tableAddr = job_.plan.userDataPs[12] |
+        (uint64_t{job_.plan.userDataPs[13]} << 32);
+    if (!fl::hle::ReadableRange(tableAddr, 256)) return fail("ui effect table range");
+    const auto* table = reinterpret_cast<const uint32_t*>(tableAddr);
+    const auto resources = DecodeUiEffectTable(std::span<const uint32_t, 16>(table, 16),
+                                               job_.psAddr == 0x16daa0000ull ? 228 : 21);
+    if (!resources || !fl::hle::ReadableRange(resources->scalar.baseAddress,
+                                              resources->scalar.ByteSize()))
+      return fail("ui effect scalar descriptor");
+    const auto& desc = resources->image;
+    combineSecond = FindChainTarget(desc.baseAddress >> 8);
+    const VkFormat imageFormat = ProduceVkFormat(desc.dataFormat, desc.numberFormat);
+    if ((combineSecond && (!combineSecond->valid ||
+        combineSecond->format != imageFormat || combineSecond->w != static_cast<int>(desc.width) ||
+        combineSecond->h != static_cast<int>(desc.height))) || imageFormat == VK_FORMAT_UNDEFINED ||
+        (desc.baseAddress >> 8) == job_.chainTargetPage) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[g12-ui-effect] second page=%llx extent=%ux%u fmt=%u/%u tile=%u "
+               "target=%d valid=%d actual=%dx%d vkfmt=%d expected=%d self=%d",
+               static_cast<unsigned long long>(desc.baseAddress >> 8), desc.width,
+               desc.height, desc.dataFormat, desc.numberFormat, desc.tileMode,
+               combineSecond != nullptr, combineSecond && combineSecond->valid,
+               combineSecond ? combineSecond->w : 0, combineSecond ? combineSecond->h : 0,
+               combineSecond ? static_cast<int>(combineSecond->format) : -1,
+               static_cast<int>(imageFormat),
+               (desc.baseAddress >> 8) == job_.chainTargetPage);
+        if (desc.dataFormat == 12 && desc.numberFormat == 0 &&
+            desc.pitch >= desc.width && desc.height <= 4096 && desc.pitch <= 4096) {
+          const size_t bytes = static_cast<size_t>(desc.pitch) * desc.height * 8;
+          const bool readable = fl::hle::ReadableRange(desc.baseAddress, bytes);
+          size_t first = 0;
+          const bool nonzero = readable && FirstNonZero(
+              reinterpret_cast<const void*>(desc.baseAddress), bytes, &first);
+          FL_LOG("[g12-ui-effect] guest source bytes=%zu readable=%d nonzero=%d first=%zu",
+                 bytes, readable, nonzero, first);
+        }
+      }
+      return fail("ui effect second image missing or incompatible");
+    }
+    if (!combineSecond) {
+      const size_t bytes = UiEffectTiledFootprint(desc.dataFormat, desc.numberFormat,
+          desc.tileMode, desc.width, desc.height, desc.pitch);
+      if (bytes == 0 || !fl::hle::ReadableRange(desc.baseAddress, bytes))
+        return fail("ui effect guest image range or layout");
+      size_t first = 0;
+      if (FirstNonZero(reinterpret_cast<const void*>(desc.baseAddress), bytes, &first)) {
+        static bool nonzeroLogged = false;
+        if (!nonzeroLogged) {
+          nonzeroLogged = true;
+          FL_LOG("[g12-ui-effect] tiled guest image nonzero page=%llx bytes=%zu first=%zu",
+                 static_cast<unsigned long long>(desc.baseAddress >> 8), bytes, first);
+        }
+        return fail("ui effect tiled guest image nonzero");
+      }
+      if (!uiEffectImage_.ok()) {
+        if (!AllocImage(desc.width, desc.height, imageFormat,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        &uiEffectImage_.img, &uiEffectImage_.mem)) {
+          if (uiEffectImage_.img != VK_NULL_HANDLE)
+            rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
+          if (uiEffectImage_.mem != VK_NULL_HANDLE)
+            rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
+          uiEffectImage_ = {};
+          return fail("ui effect guest image allocation");
+        }
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = uiEffectImage_.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = imageFormat;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &uiEffectImage_.view) != VK_SUCCESS) {
+          rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
+          rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
+          uiEffectImage_ = {};
+          return fail("ui effect guest image view");
+        }
+        uiEffectImage_.w = desc.width;
+        uiEffectImage_.h = desc.height;
+        uiEffectImage_.format = imageFormat;
+      }
+      if (uiEffectImage_.w != desc.width || uiEffectImage_.h != desc.height ||
+          uiEffectImage_.format != imageFormat || uiEffectImage_.view == VK_NULL_HANDLE)
+        return fail("ui effect guest image incompatible");
+      uiEffectClear = true;
+      static bool zeroLogged = false;
+      if (!zeroLogged) {
+        zeroLogged = true;
+        FL_LOG("[g12-ui-effect] zero guest image page=%llx padded-bytes=%zu",
+               static_cast<unsigned long long>(desc.baseAddress >> 8), bytes);
+      }
+    }
+    VkImageView secondView = combineSecond ? combineSecond->view : uiEffectImage_.view;
+    const auto& swizzle = desc.destinationSelect;
+    if (swizzle == std::array<uint32_t, 4>{6, 5, 4, 7}) {
+      VkImageView* swapView = combineSecond ? &combineSecond->swapView : &uiEffectSwapView_;
+      if (*swapView == VK_NULL_HANDLE) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = combineSecond ? combineSecond->img : uiEffectImage_.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = imageFormat;
+        vi.components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                         VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, swapView) != VK_SUCCESS)
+          return fail("ui effect second image view");
+      }
+      secondView = *swapView;
+    } else if (swizzle == std::array<uint32_t, 4>{4, 0, 0, 1} && combineSecond) {
+      if (combineSecond->monoView == VK_NULL_HANDLE) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = combineSecond->img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = imageFormat;
+        vi.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
+                         VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &combineSecond->monoView) != VK_SUCCESS)
+          return fail("ui effect monochrome image view");
+      }
+      secondView = combineSecond->monoView;
+    } else if (swizzle != std::array<uint32_t, 4>{4, 5, 6, 7}) {
+      return fail("ui effect second image swizzle");
+    }
+    const auto ensureTexel = [&](VkBuffer* buffer, VkDeviceMemory* memory,
+                                 void** mapped, VkBufferView* view, size_t bytes) {
+      if (*buffer == VK_NULL_HANDLE &&
+          !AllocBuffer(bytes, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                       buffer, memory, mapped)) {
+        if (*buffer != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, *buffer, nullptr);
+        if (*memory != VK_NULL_HANDLE) {
+          if (*mapped != nullptr) rt_.vkUnmapMemory(device_, *memory);
+          rt_.vkFreeMemory(device_, *memory, nullptr);
+        }
+        *buffer = VK_NULL_HANDLE;
+        *memory = VK_NULL_HANDLE;
+        *mapped = nullptr;
+        return false;
+      }
+      if (*mapped == nullptr) return false;
+      if (*view == VK_NULL_HANDLE) {
+        VkBufferViewCreateInfo vi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        vi.buffer = *buffer;
+        vi.format = VK_FORMAT_R32_UINT;
+        vi.range = bytes;
+        if (rt_.vkCreateBufferView(device_, &vi, nullptr, view) != VK_SUCCESS) return false;
+      }
+      return true;
+    };
+    if (!ensureTexel(&produceS2Buf_, &produceS2Mem_, &produceS2Map_, &produceS2View_, 256) ||
+        !ensureTexel(&uiEffectScalar_.buffer, &uiEffectScalar_.memory,
+                     &uiEffectScalar_.mapped, &uiEffectScalar_.view, 65536))
+      return fail("ui effect scalar allocation");
+    std::memcpy(produceS2Map_, table, 256);
+    std::memcpy(uiEffectScalar_.mapped,
+                reinterpret_cast<const void*>(resources->scalar.baseAddress),
+                static_cast<size_t>(resources->scalar.ByteSize()));
+    VkDescriptorImageInfo image{};
+    image.imageView = secondView;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet writes[3]{};
+    for (auto& write : writes) {
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.dstSet = dset_;
+      write.descriptorCount = 1;
+    }
+    writes[0].dstBinding = 4;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[0].pImageInfo = &image;
+    writes[1].dstBinding = 8;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[1].pTexelBufferView = &produceS2View_;
+    writes[2].dstBinding = 11;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[2].pTexelBufferView = &uiEffectScalar_.view;
+    rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+  }
+  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da8e400ull) {
+    const uint64_t tableAddr = job_.plan.userDataPs[12] |
+        (uint64_t{job_.plan.userDataPs[13]} << 32);
+    if (!fl::hle::ReadableRange(tableAddr, 256)) return fail("ui gather table range");
+    const auto* table = reinterpret_cast<const uint32_t*>(tableAddr);
+    const auto resources = DecodeUiGatherTable(std::span<const uint32_t, 24>(table, 24));
+    if (!resources || !fl::hle::ReadableRange(resources->scalar.baseAddress,
+                                              resources->scalar.ByteSize()))
+      return fail("ui gather descriptors");
+    ChainTarget* targets[2]{};
+    VkImageView views[2]{};
+    for (int i = 0; i < 2; ++i) {
+      const auto& desc = resources->images[i];
+      const VkFormat format = ProduceVkFormat(desc.dataFormat, desc.numberFormat);
+      auto* target = FindChainTarget(desc.baseAddress >> 8);
+      if (!target || !target->valid || format == VK_FORMAT_UNDEFINED ||
+          target->format != format || target->w != static_cast<int>(desc.width) ||
+          target->h != static_cast<int>(desc.height) || target->page == job_.chainTargetPage)
+        return fail("ui gather image missing or incompatible");
+      targets[i] = target;
+      if (desc.destinationSelect == std::array<uint32_t, 4>{4, 0, 0, 1}) {
+        if (target->monoView == VK_NULL_HANDLE) {
+          VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+          vi.image = target->img;
+          vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+          vi.format = format;
+          vi.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
+                           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+          vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+          if (rt_.vkCreateImageView(device_, &vi, nullptr, &target->monoView) != VK_SUCCESS)
+            return fail("ui gather image view");
+        }
+        views[i] = target->monoView;
+      } else if (desc.destinationSelect == std::array<uint32_t, 4>{4, 5, 6, 7}) {
+        views[i] = target->view;
+      } else {
+        return fail("ui gather image swizzle");
+      }
+    }
+    combineSecond = targets[0];
+    combineThird = targets[1];
+    // Earlier UI effect passes normally create these buffers. Fail closed
+    // if this shader is reached independently without their backing storage.
+    if (!produceS2Map_ || produceS2View_ == VK_NULL_HANDLE ||
+        !uiEffectScalar_.mapped || uiEffectScalar_.view == VK_NULL_HANDLE)
+      return fail("ui gather scalar buffers unavailable");
+    std::memcpy(produceS2Map_, table, 256);
+    std::memcpy(uiEffectScalar_.mapped,
+                reinterpret_cast<const void*>(resources->scalar.baseAddress),
+                static_cast<size_t>(resources->scalar.ByteSize()));
+    if (menu11Linear_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+      si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+      si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      si.maxLod = 15.99609375f;
+      if (rt_.vkCreateSampler(device_, &si, nullptr, &menu11Linear_) != VK_SUCCESS)
+        return fail("ui gather sampler");
+    }
+    VkDescriptorImageInfo images[2]{};
+    for (int i = 0; i < 2; ++i) {
+      images[i].imageView = views[i];
+      images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkDescriptorImageInfo sampler{};
+    sampler.sampler = menu11Linear_;
+    VkWriteDescriptorSet writes[5]{};
+    for (auto& write : writes) {
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.dstSet = dset_;
+      write.descriptorCount = 1;
+    }
+    writes[0].dstBinding = 4; writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; writes[0].pImageInfo = &images[0];
+    writes[1].dstBinding = 6; writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; writes[1].pImageInfo = &images[1];
+    writes[2].dstBinding = 9; writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; writes[2].pImageInfo = &sampler;
+    writes[3].dstBinding = 8; writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; writes[3].pTexelBufferView = &produceS2View_;
+    writes[4].dstBinding = 11; writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; writes[4].pTexelBufferView = &uiEffectScalar_.view;
+    rt_.vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
   }
   if (route.cls == ChainPassClass::kHdrCombine) {
     if (!fl::hle::ReadableRange(route.descPtrAddr, 64))
@@ -563,24 +983,43 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
   }
-  if (route.cls == ChainPassClass::kAtlas && sampleBarrier) {
+  if ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier) {
     // The BC texture upload: stage (copied above) -> image.
     Barrier(rt_, cmd_, chainTexImage_, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
             VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {chainTexW_, chainTexH_, 1};
-    rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, chainTexImage_,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                               &copy);
+    if (uiZeroR32) {
+      VkClearColorValue zero{};
+      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      rt_.vkCmdClearColorImage(cmd_, chainTexImage_,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+    } else {
+      VkBufferImageCopy copy{};
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageExtent = {chainTexW_, chainTexH_, 1};
+      rt_.vkCmdCopyBufferToImage(cmd_, stageBuf_, chainTexImage_,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    }
     Barrier(rt_, cmd_, chainTexImage_,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  }
+  if (uiEffectClear) {
+    Barrier(rt_, cmd_, uiEffectImage_.img, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkClearColorValue zero{};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    rt_.vkCmdClearColorImage(cmd_, uiEffectImage_.img,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+    Barrier(rt_, cmd_, uiEffectImage_.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
   }
   if (route.cls == ChainPassClass::kMenuProducer && !RecordMenu11Uploads())
@@ -602,7 +1041,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
        route.cls == ChainPassClass::kAtlasHdr ||
        route.cls == ChainPassClass::kHdrCombine ||
        route.cls == ChainPassClass::kHdrFilter ||
-       route.cls == ChainPassClass::kUiDraw) && sampleBarrier) {
+       route.cls == ChainPassClass::kUiDraw) && sampleBarrier && !uiTextureUpload) {
     Barrier(rt_, cmd_, sampleImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -618,6 +1057,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     combineSecond->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  }
+  if (combineThird && combineThird->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+    Barrier(rt_, cmd_, combineThird->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    combineThird->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   if (route.cls == ChainPassClass::kDisplayWriter ||
       route.cls == ChainPassClass::kLdrCopy) {
@@ -796,16 +1242,51 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
 bool VulkanDrawRenderer::ReadChainOnGpu() {
   auto* target = FindChainTarget(job_.chainTargetPage);
   if (target == nullptr || !target->valid || job_.outBgra == nullptr ||
-      target->w != job_.width || target->h != job_.height) return false;
+      target->w != job_.width || target->h != job_.height) {
+    if (job_.rawR32) {
+      static unsigned badSizeLogs = 0;
+      if (badSizeLogs++ < 8)
+        FL_LOG("[g12-ui-readback] page=%llx found=%d valid=%d requested=%dx%d actual=%dx%d",
+               static_cast<unsigned long long>(job_.chainTargetPage), target != nullptr,
+               target && target->valid, job_.width, job_.height,
+               target ? target->w : 0, target ? target->h : 0);
+    }
+    return false;
+  }
   // BGRA readback for display-sized targets; the producer chain's
   // float16 intermediates read back raw (the diagnostic's nonzero
   // census needs their actual values, not a conversion).
-  const size_t pixelBytes =
-      target->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
-  if (target->format != VK_FORMAT_B8G8R8A8_UNORM &&
-      target->format != VK_FORMAT_R16G16B16A16_SFLOAT) return false;
+  const size_t pixelBytes = ReadbackPixelBytes(target->format, job_.rawR32);
+  if (pixelBytes == 0) {
+    if (job_.rawR32) FL_LOG("[g12-ui-readback] unsupported format=%d", static_cast<int>(target->format));
+    return false;
+  }
   if (job_.outBytes !=
       static_cast<size_t>(target->w) * target->h * pixelBytes) return false;
+  if (!EnsureReadbackCapacity(readBytes_, job_.outBytes, [&](size_t bytes) {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        if (!AllocBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buffer,
+                         &memory, &mapped, VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
+          if (buffer != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, buffer, nullptr);
+          if (memory != VK_NULL_HANDLE) {
+            if (mapped != nullptr) rt_.vkUnmapMemory(device_, memory);
+            rt_.vkFreeMemory(device_, memory, nullptr);
+          }
+          return false;
+        }
+        if (readBuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, readBuf_, nullptr);
+        if (readMem_ != VK_NULL_HANDLE) {
+          if (readMap_ != nullptr) rt_.vkUnmapMemory(device_, readMem_);
+          rt_.vkFreeMemory(device_, readMem_, nullptr);
+        }
+        readBuf_ = buffer;
+        readMem_ = memory;
+        readMap_ = mapped;
+        FL_LOG("[g12-readback] grew buffer to %zu bytes", bytes);
+        return true;
+      })) return false;
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;

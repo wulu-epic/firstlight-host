@@ -3,15 +3,34 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-20, G12-349 (through y); HEAD 86a0937.
-- **Latest run:** G12-347 reached the in-engine UI phase and executed the
-  LDR chain through the ROOT (16da8c000 pipeline built + rendered every
-  flip, 23+ builds) and advanced to the COPY (16da80000), which fails
-  "build pipeline" (its PS translate is unimplemented). The chain loop
-  breaks at the copy every flip, so the WRITER (16da88700 -> 17d9c00)
-  is reached but never executes yet.
+- **Last synced:** G385 early-video stall observed; cause unproven;
+  baseline HEAD 93dcdcc.
+- **Recent runs:** G350 PID 27584 stopped after over four minutes
+  in early boot without reaching the relevant UI boundary. It used the
+  old binary. G351 launched the fixed build with the same real inputs
+  and flags, then exited after about seven seconds. Luna identified a
+  guest 0xc0000005 null read at 0x392d56 before UI. G352 ran the
+  fixed build with the same inputs and validation enabled. It
+  stopped after repeated null UI scalar evidence without device loss
+  or VUIDs. G353 passed the UI scalar guard and failed on unsupported
+  atlas data format; it was stopped manually. G354 crashed before UI
+  on a guest write at 0x392284 (0xcc), with no Vulkan error. G355 is
+  ran with the same flags and bounded UI descriptor logging. G355
+  identified eb200000, 1920x1080, pitch 2048, fmt 4/num 7, tile 0.
+  G356 launched the fixed build with validation enabled.
+  Logs: logs/g12_355_atlas.log and logs/g12_356_texture.log.
+  Flags were FL_G11_PEEL=1, FL_G12_ATLAS_ROUTE=1, FL_DIAG_GPU_TARGET=1,
+  FL_G12_UIDRAW=1, FL_G5_VALIDATE=1 and FL_DIAG_NO_THREAD_DUMPS=1.
+- **Prior run:** G12-349y/z: FL_G12_UIDRAW=1 triggers device loss at the
+  next queue wait in the first UI frame. kUiDraw fails its scalar range
+  check after EnsureVbuf can submit GPU work; the offending operation
+  remains unidentified. Boundary result checks are now in place. Gate off (G12-349z) has zero chain failures/device loss.
+  See PROGRESS.md G12-349g..z for evidence and hypotheses.
 - **Tests:** clang fl_host/fl_tests and CTest 5/5 pass, including the
-  V_SQRT_F32, S_NOT_B64 and S_TTRACEDATA translation tests. MSVC historical.
+  V_SQRT_F32, S_NOT_B64 and S_TTRACEDATA translation tests. New mocked
+  submission tests passed with flboot/fl_tests and CTest 5/5 before G350.
+  A concurrent CTest had a guest TLS callback failure; rerun after
+  stopping the live process. MSVC historical.
 - **Build:** clang build-clang; MSVC build.bat.
 - **Run flags (live):** FL_G12_ATLAS_ROUTE=1 FL_G11_PEEL=1 and
   FL_DIAG_GPU_TARGET=1 for the target-draw census. Omitting
@@ -24,109 +43,89 @@ Read its latest G12 entries selectively. Update both files on material changes.
   serialization/completion and blocked zero scan. Draw censuses are in rebuilt
   G12-315; G12-314 predates them.
 
-G12-342..347 (THIS SESSION, see PROGRESS.md for detail):
-- kDisplayWriter ROUTED by shape (7568f1d): both writer identities
-  (16da88700/16da91000) + the chain root (16da8c000) + the copy
-  (16da80000 -> kComposite) + the fill (16da9f400 -> kBufferFill).
-- S_NOT_B64 (SOP2 21) implemented (c61531e) - the writer's second
-  sample loop inverts EXEC; the writer PS translates 8269 SPIR-V
-  words, the root 7129 (verified offline against clean live dumps at
-  %TEMP%/fl_harness/{writer_ps,root_ps}.bin).
-- The display-writer executor path (ec90ee8): EnsureDisplayWriterInputs
-  (4 image slots incl. the root's table+16, live-chain-target binding
-  with swap views, the 256-byte table texel at b8, the second scalar
-  V# texel at b11 (writer words 24..27, root words 28..31), the
-  loaded-sampler binding at b9) + per-program ifaces in BuildPipeline
-  + the produce format pairs (12,0)/(10,0)/(5,7).
-- The fios2 remount fix (884cecd): a same-(mount,origin) archive
-  remount is idempotent success (the archive-ops kick-spawn worker
-  raced the engine's english_b_p.psarc sync mount and the rejection
-  stalled the title loop forever).
-- The chain starvation fixes (f575ddc): kChainTargets 16 -> 32 (the
-  UI phase's 40+ pages filled the pool - the combine failed every
-  flip), kMaxPasses 32 -> 64 (the 40-50-pass lists broke before the
-  writer's position), and the target-format law (the pass's own
-  color0.info pair names the page's format - the fill's B8G8R8A8 vs
-  the root's RGBA16F for 17c9d00 killed the root every flip).
-  With these the ROOT executes every flip (G12-346/347).
-- S_TTRACEDATA (SOPP 22) is a flow no-op (fd81c6f): the copy opens
-  with it; the copy's FLOW now plans, its DeclarePsResources remains
-  (the measured census: images s0/s4/s6, samplers s1/s2/s7/s8, two
-  table walks, four S_BUFFER bases). The copy's clean 8KB dump sits at
-  %TEMP%/fl_harness/copy_ps.bin.
-
-G12-315/316 guest entry was zero. G12-317 validated #12 history reuse;
-#11 outputs remained zero. Guest history no longer represents bound
-host history after reuse. Detailed censuses are in PROGRESS.md.
-
-G12-319: #13 cls9 executed and read back target 17e9b00, 480x270.
-Draw1/4 each had 27/518400 nonzero 16-bit values; hashes changed.
-No fatal/device loss observed; sparse output has no useful pixels yet.
-#12 history reuse continues. G12-319 was stopped to test #14.
-
-G12-329/330: V_SQRT_F32 (VOP1 51) is IMPLEMENTED and tested (087fea2);
-the G12-328 #41 writer window (PS16da91000) now translates fully
-offline (1764 SPIR-V words with a scalar binding at s12 + the observed
-group codes). The writer's program identity SHIFTS per boot (G12-330:
-PS16da88700/VS16da98a00, a different, larger shader with one V_SQRT
-at d049) - route by shape, not address. #42's fullscreen triangle
-(kAtlasPs 16da98f00) is ALREADY routed and executes every frame; its
-input is what stays zero. The LDR display chain maps THREE unrouted
-upstream links: 17a1f00 (entry storage, sampled zero) -> 16da8c000 ->
-17c9d00 (the UI/atlas composite, count=120 draws) -> ... -> 1799f00 ->
-17d9c00 (the writer) -> ebd700 (routed) -> flip. Routing the writer
-alone cannot make the menu visible.
+Earlier display-chain routing, shader and fios2 fixes are recorded in
+PROGRESS.md G12-342..347. G12-315/316 guest entry was zero; G12-317
+validated #12 history reuse. G12-319 #13 output was sparse. G12-329
+implemented V_SQRT_F32. These historical findings remain in PROGRESS.md.
 
 ## Current investigation
 
-THE UI-FRAME DEVICE LOST (G12-349y). The kUiDraw infra works: the
-VS family's non-imm S_BUFFER loads translate (the s_mov/s_movk
-tracking + the base-s4 = the writer's shape), the shader cache's
-VS iface hash covers the scalar mapping, the pipelines BUILD. With
-FL_G12_UIDRAW=1 the first UI-phase frame ends in
-VK_ERROR_DEVICE_LOST detected at the next queue wait EVEN THOUGH
-the kUiDraw pass itself fails the scalar range check BEFORE any
-GPU work - the fault is asynchronous from the UI frame's OTHER
-new GPU ops (the suspects: a new BC texture upload in the atlas
-path, a new kComposite binding, the cascade targets through
-another class). Gate off = clean (0 fails). Next: bisect the UI
-frame's passes one class at a time, split the uidraw-range log,
-log every EnsureChainTex recreation in the UI frame, then the
-blend states (61000501/40000501/40000400/40000104).
+G12-349y/z: kUiDraw routes UI content passes but is gated by
+FL_G12_UIDRAW=1. The VS non-imm S_BUFFER translation and cache mapping
+fixes allow pipelines to build. The first UI frame reports asynchronous
+VK_ERROR_DEVICE_LOST at the next queue wait. EnsureVbuf runs before the
+kUiDraw range check and can submit a copy before rejection. The fix now
+checks end/submit/wait results and logs the boundary. Gate-off is clean.
+A source-level readback capacity bug was also found and fixed with
+grow-on-demand allocation. A larger target could exceed the original
+staging capacity. Its relation to device loss remains unproven.
+G350 used the old binary and did not reach the UI boundary. G351 crashed
+on a guest null read before UI. G352 reached UI with successful vbuf
+boundary and readback growth. Its scalar guard reports a readable VS
+address but absent buffer, mapping and view. Independent UI scalar
+allocation and binding 16 pass TDD and full CTest 5/5. G353 passed
+the UI scalar guard, then failed on unsupported atlas data format.
+Another shader's descriptor for eb2000 is 1920x1080 fmt 4/num7 tile0;
+the failing UI descriptor was not logged in G353. G355 logged
+eb200000, 1920x1080, pitch 2048, fmt 4/num 7, tile 0. Source
+content was not measured. A new zero-only tiled R32 path scans the
+full pitch*height range and clears the image only if zero. Nonzero
+content fails closed. Upload transfer/barrier handling was corrected.
+TDD and CTest 5/5 pass. G356 passed first UI scalar/texture setup and
+sequencing reached the next UI draw. G356 was stopped; G357 runs
+with FL_FLOW_TRACE=1 to diagnose PS 16daa0000. G357 localized the
+failure to DeclareScalarBuffers. Detailed reject logging built
+successfully. G358 identified a missing mapping: PS 16daa0000 d46
+S_BUFFER_LOAD_DWORDX4 base s52 imm1 dst s20 count4. The default mapping
+only covers s12. G359 traced s52 to d41 S_LOAD_DWORDX4 from s12 table+8 dwords;
+d46 reads s20:23 through s52 at imm e0. G360 logs bounded s12 table
+contents. Log: logs/g12_360_table.log.
+while VS translates. No first-pass pixel census is available. No tiled
+source nonzero, validation error or device loss reported so far.
+
+Candidates include EnsureVbuf submission/ordering, texture upload, and
+other classes' bindings or cascade targets. No candidate is confirmed. See the
+G12-349y standing evidence and ordered experiments in PROGRESS.md.
 
 ## Open producer work
 
-The 16da80000 copy's binding iface (the census is in Current
-investigation; verify with shader_copy.exe against copy_ps.bin), then
-the WRITER's live execution + its 17d9c00 readback verdict. The #11
-loop lowering still needs correct output beyond the body-once peel.
-#13/#14 GPU execution verified in G12-320; useful displayed content
-remains unconfirmed. #22 packed-half edges remain open. The #12
-guarded HDR atlas route requires validated producer pixels. Preserve
-format 12/7 tile14 checks where they were measured.
+The UI cascade must produce valid pixels before menu visibility can be
+verified. UI blend equations and rect-list handling remain open. #11 loop
+lowering still needs correct output beyond the body-once peel. #13/#14
+GPU execution was verified in G12-320, with useful displayed content
+unconfirmed. #22 packed-half edges and the #12 guarded HDR atlas route
+remain open. Preserve measured format 12/7 tile14 checks.
+
+A guarded fallback now creates a zero-cleared image with swizzle and
+shader-readable transition only if the padded footprint is readable
+and entirely zero. Nonzero data fails closed. TDD footprint test and
+CTest 5/5 pass. Guest memory may not reflect GPU-produced data, so the
+missing producer is unresolved. G366 launched with validation.
+Log: logs/g12_366_zeroinput.log. G366 accepted the padded zero guest
+image 17a1f00 (16,711,680 bytes). PS 16daa0000 translated to 54,853
+words; pipeline and vbuf passed. Next PS 16da8e800 failed
+DeclarePsResources. No VUID/device loss reported.
 
 ## Next actions
-1. Build the copy's iface from the measured census (images
-   {0,0,e0}/{0,0,e1}? + {16,b,e0..2} + {24,b,e0}; samplers {4,b},{8,b},
-   {28,b},{32,b}; scalars: the s12 sites -> the table texel, the
-   S_BUFFER sites (dwords ~18/19/50/65/77/163) -> the V# texels),
-   verify with shader_copy.exe (the harness at %TEMP%/fl_harness),
-   add the BuildPipeline branch + the executor slots (the copy needs a
-   THIRD table walk + two more texel buffers beyond writerS11_).
-2. Relaunch live (watch for the fios2 stall - relaunch on stall);
-   verify the copy renders and the WRITER executes (the
-   [g12-writer-pass]/[g12-chain-fail] logs name any stage).
-3. Read back 17d9c00 nonblack (the writer's output) - the display
-   chain's verdict - then #42's atlas (already routed) samples real
-   content.
-4. Verify the flip buffer (nonblack counts per [g12-display]) and
-   the menu's visibility.
-5. Diagnose the residual fios2 pump stall (request ~#88-94 delivered,
-   the game never re-enqueues; ~half the runs).
+
+1. Trace G385 early-video archive state and +0x74 interpretation.
+   Once UI reached, inspect bounded prefilter trace for 17ed700. Establish why
+   draw24 is not routed, then verify target creation and UI pixels.
+   Verify descriptor validation and translation. Investigate
+   why sampled downstream UI targets are zero.
+   Verify third shader output pixels with an explicit readback. Explicit UI pixel readback is absent;
+   cls13 1854500 readback failed.
+2. Check validation and shader execution; read back first-pass and
+   cascade pixels. Determine the actual producer if guest zeros do not
+   represent GPU contents.
+3. Implement and verify UI blend states 61000501/40000501/40000400/
+   40000104 and rect-list handling.
+4. Verify flip nonblack counts and menu visibility. Track the residual
+   fios2 stall separately.
 
 ## Retrieval map
 
-- G12-309 through G12-320 evidence and tests are in the latest
+- G12-349g..z UI routing and device-loss evidence are in the latest
   PROGRESS.md entries. The pre-audit snapshot is archived there.
 - Earlier investigation: grep G12-152, G12-153 and INVESTIGATION 12.
 - Video chain: grep CHAIN VIDEO LIVE; movie pipeline: grep G4 DONE.

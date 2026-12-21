@@ -33,7 +33,10 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
                                         uint32_t* outW, uint32_t* outH,
                                         size_t* outBytes) {
     *outUpload = false;
-    if (ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
+    const bool uiR32 = route.cls == ChainPassClass::kUiDraw &&
+                       route.texDataFormat == 4 && route.texNumberFormat == 7 &&
+                       route.texTileMode == 0;
+    if (!uiR32 && ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
         job_.failureStage = "unsupported atlas data format";
         return false;
     }
@@ -61,7 +64,36 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
         chainTexMem_ = VK_NULL_HANDLE;
     }
-    const VkFormat format = ChainVulkanFormat(route.texDataFormat);
+    const VkFormat format = uiR32 ? VK_FORMAT_R32_SFLOAT
+                                  : ChainVulkanFormat(route.texDataFormat);
+    if (uiR32) {
+        if (!AllocImage(route.texWidth, route.texHeight, format,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        &chainTexImage_, &chainTexMem_)) {
+            job_.failureStage = "ui R32 image allocation";
+            return false;
+        }
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = chainTexImage_;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainTexView_) != VK_SUCCESS) {
+            job_.failureStage = "ui R32 image view";
+            return false;
+        }
+        chainTexAddr_ = route.texAddr;
+        chainTexW_ = route.texWidth;
+        chainTexH_ = route.texHeight;
+        chainTexFmt_ = route.texDataFormat;
+        chainTexBytes_ = 0;
+        *outUpload = true;
+        *outAddr = chainTexAddr_;
+        *outW = chainTexW_;
+        *outH = chainTexH_;
+        *outBytes = 0;
+        return true;
+    }
     const auto blocks = DescribeGnmImageFormat(route.texDataFormat, 0);
     if (!blocks) {
         job_.failureStage = "atlas format description";

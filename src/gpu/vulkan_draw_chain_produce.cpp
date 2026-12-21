@@ -1167,6 +1167,34 @@ bool VulkanDrawRenderer::RecordDisplayWriterUploads(
 
 void VulkanDrawRenderer::DestroyProduceInputs() {
     if (device_ == VK_NULL_HANDLE) return;
+    if (uiCompareTyped_.view != VK_NULL_HANDLE)
+        rt_.vkDestroyBufferView(device_, uiCompareTyped_.view, nullptr);
+    if (uiCompareTyped_.buffer != VK_NULL_HANDLE)
+        rt_.vkDestroyBuffer(device_, uiCompareTyped_.buffer, nullptr);
+    if (uiCompareTyped_.mapped != nullptr)
+        rt_.vkUnmapMemory(device_, uiCompareTyped_.memory);
+    if (uiCompareTyped_.memory != VK_NULL_HANDLE)
+        rt_.vkFreeMemory(device_, uiCompareTyped_.memory, nullptr);
+    uiCompareTyped_ = {};
+    if (uiEffectSwapView_ != VK_NULL_HANDLE)
+        rt_.vkDestroyImageView(device_, uiEffectSwapView_, nullptr);
+    if (uiEffectImage_.view != VK_NULL_HANDLE)
+        rt_.vkDestroyImageView(device_, uiEffectImage_.view, nullptr);
+    if (uiEffectImage_.img != VK_NULL_HANDLE)
+        rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
+    if (uiEffectImage_.mem != VK_NULL_HANDLE)
+        rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
+    uiEffectSwapView_ = VK_NULL_HANDLE;
+    uiEffectImage_ = {};
+    if (uiEffectScalar_.view != VK_NULL_HANDLE)
+        rt_.vkDestroyBufferView(device_, uiEffectScalar_.view, nullptr);
+    if (uiEffectScalar_.buffer != VK_NULL_HANDLE)
+        rt_.vkDestroyBuffer(device_, uiEffectScalar_.buffer, nullptr);
+    if (uiEffectScalar_.mapped != nullptr)
+        rt_.vkUnmapMemory(device_, uiEffectScalar_.memory);
+    if (uiEffectScalar_.memory != VK_NULL_HANDLE)
+        rt_.vkFreeMemory(device_, uiEffectScalar_.memory, nullptr);
+    uiEffectScalar_ = {};
     for (auto* slot :
          {&produceEntry_, &produceEpoch1_, &produceGroup3_,
           &produceT16_}) {

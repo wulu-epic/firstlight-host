@@ -102,7 +102,7 @@ class VulkanDrawRenderer {
                          size_t bytes);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
-                     uint32_t w = 1920, uint32_t h = 1080);
+                     uint32_t w = 1920, uint32_t h = 1080, bool rawR32 = false);
   // The canary child's entry (flboot --g5canary). Returns 0 only
   // when the whole chain through vkCreateGraphicsPipelines worked.
   static int CanaryMain();
@@ -156,6 +156,7 @@ class VulkanDrawRenderer {
   VkBuffer readBuf_ = VK_NULL_HANDLE;
   VkDeviceMemory readMem_ = VK_NULL_HANDLE;
   void* readMap_ = nullptr;
+  size_t readBytes_ = 0;
 
   VkBuffer vbuf_ = VK_NULL_HANDLE;
   VkDeviceMemory vbufMem_ = VK_NULL_HANDLE;
@@ -204,6 +205,7 @@ class VulkanDrawRenderer {
     ChainRoute route{};
     uint64_t chainTargetPage = 0;
     size_t outBytes = 0;
+    bool rawR32 = false;
     const char* failureStage = nullptr;  // diagnostic-only chain failure tag
     bool ok = false;
   };
@@ -226,6 +228,7 @@ class VulkanDrawRenderer {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkImageView swapView = VK_NULL_HANDLE;
+    VkImageView monoView = VK_NULL_HANDLE;
     VkFramebuffer fb = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFormat format = VK_FORMAT_UNDEFINED;
@@ -311,10 +314,14 @@ class VulkanDrawRenderer {
   };
   ProduceImage menu11Entry_;
   ProduceImage menu11History_;
+  ProduceImage uiEffectImage_;
+  VkImageView uiEffectSwapView_ = VK_NULL_HANDLE;
   Menu11Buffer menu11Scalars_[3];
   Menu11Buffer writerS11_;    // the writer family's second scalar V#
   Menu11Buffer writerVsScalar_;  // the writer's VS scalar texel (the
                                  // V# at the VS ud words 4..5, b16)
+  Menu11Buffer uiEffectScalar_;
+  Menu11Buffer uiCompareTyped_;
   Menu11Buffer copyS10_;      // the display copy's second scalar V#
                               // (table words 48..51; words 52..55 share
                               // writerS11_ at binding 11)

@@ -52,6 +52,104 @@ static bool HasOpWord(const std::vector<uint32_t>& m, uint32_t opcode) {
     return false;
 }
 
+TEST(gcn_spirv_ps_v_min_f32_emits_float_min) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::VOP2;
+    inst.opcode = 15;
+    inst.src[0] = {fl::shaders::OperandField::ScalarGpr, 49};
+    inst.src[1] = {fl::shaders::OperandField::VectorGpr, 21};
+    inst.srcCount = 2;
+    inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 4};
+    inst.dstCount = 1;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool found = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 12 && (module[i] >> 16) == 7 &&
+            module[i + 4] == 37) found = true;
+    CHECK(found);
+}
+
+TEST(gcn_spirv_ps_v_sub_f32_output_modifier_divides_by_two) {
+    const uint32_t code[] = {0xd208000d, 0x18021b08};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t half = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 43 && (module[i] >> 16) == 4 &&
+            module[i + 3] == 0x3f000000u) half = module[i + 2];
+    CHECK(half != 0);
+    bool used = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 133 && (module[i] >> 16) == 5 &&
+            (module[i + 3] == half || module[i + 4] == half)) used = true;
+    CHECK(used);
+}
+
+TEST(gcn_spirv_ps_vop3_add_and_mac_apply_abs_negate) {
+    const uint32_t instructions[][2] = {
+        {0xd2060204, 0x400202f2}, {0xd23e0201, 0x40020101}};
+    for (const auto& code : instructions) {
+        const auto inst = DecodeInstruction(code, 2);
+        std::vector<uint32_t> module;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+        bool absolute = false, negate = false;
+        for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+            const auto op = module[i] & 0xffffu;
+            if (op == 12 && (module[i] >> 16) == 6 && module[i + 4] == 4)
+                absolute = true;
+            if (op == 127) negate = true;
+        }
+        CHECK(absolute);
+        CHECK(negate);
+    }
+}
+
+TEST(gcn_spirv_ps_vop3_mac_output_modifier_doubles_result) {
+    const uint32_t code[] = {0xd23e0011, 0x08020710};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t two = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 43 && (module[i] >> 16) == 4 &&
+            module[i + 3] == 0x40000000u) two = module[i + 2];
+    CHECK(two != 0);
+    bool used = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 133 && (module[i] >> 16) == 5 &&
+            (module[i + 3] == two || module[i + 4] == two)) used = true;
+    CHECK(used);
+}
+
+TEST(gcn_spirv_ps_vop3_add_applies_clamp) {
+    const uint32_t code[] = {0xd2060a08, 0x0002126a};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool clamp = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 12 && (module[i] >> 16) == 8 &&
+            module[i + 4] == 43) clamp = true;
+    CHECK(clamp);
+}
+
+TEST(gcn_spirv_ps_vop3_max_and_mul_apply_clamp) {
+    const uint32_t instructions[][2] = {
+        {0xd2200808, 0x00021480}, {0xd2100808, 0x0002106a}};
+    for (const auto& code : instructions) {
+        const auto inst = DecodeInstruction(code, 2);
+        std::vector<uint32_t> module;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+        bool clamp = false;
+        for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+            if ((module[i] & 0xffffu) == 12 && (module[i] >> 16) == 8 &&
+                module[i + 4] == 43) clamp = true;
+        CHECK(clamp);
+    }
+}
+
 TEST(gcn_spirv_ps_bitwise_negative_inline_constants) {
     for (uint32_t code : {193u, 194u, 208u}) {
         GcnInst inst{};
@@ -483,10 +581,9 @@ TEST(gcn_spirv_v_sub_f32_preserves_source_order) {
     CHECK(subtract);
     inst.encoding = fl::shaders::InstEncoding::VOP3;
     inst.opcode = 260;
-    // G12-153: the source modifiers (ABS/NEG/CLAMP) are applied now;
-    // the OMOD half stays rejected.
+    // The pixel path handles OMOD; the vertex path still rejects it.
     inst.hex = 1ull << 59;
-    CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
     CHECK(!fl::shaders::TranslateVsToSpirv(
         &inst, 1, fl::shaders::VsSpirvIntr{}, &module));
 }
@@ -533,6 +630,98 @@ TEST(gcn_spirv_ps_image_sample_lz_uses_explicit_lod_zero) {
     }
     CHECK(isZero);
     CHECK(!HasOpWord(module, 87u));  // never silently use implicit LOD
+}
+
+TEST(gcn_spirv_ps_gather_lz_selects_component_and_writes_four_texels) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::MIMG;
+    inst.opcode = 71;
+    inst.src[0] = {fl::shaders::OperandField::VectorGpr, 0};
+    inst.srcCount = 4;
+    inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 4};
+    inst.dstCount = 1;
+    inst.hex = 0x0400u; // first set DMASK bit selects blue
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t result = 0, component = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 96 && (module[i] >> 16) == 6) {
+            result = module[i + 2];
+            component = module[i + 5];
+        }
+    CHECK(result != 0);
+    bool blue = false;
+    unsigned lanes = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) == 43 && (module[i] >> 16) == 4 &&
+            module[i + 2] == component && module[i + 3] == 2) blue = true;
+        if ((module[i] & 0xffffu) == 81 && (module[i] >> 16) == 5 &&
+            module[i + 3] == result && module[i + 4] < 4) lanes |= 1u << module[i + 4];
+    }
+    CHECK(blue);
+    CHECK_EQ(lanes, 15u);
+}
+
+TEST(gcn_spirv_ps_zero_depth_equal_comparison_is_explicitly_guarded) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::MIMG;
+    inst.opcode = 47;
+    inst.src[0] = {fl::shaders::OperandField::VectorGpr, 9};
+    inst.srcCount = 4;
+    inst.dst[0] = {fl::shaders::OperandField::VectorGpr, 14};
+    inst.dstCount = 1;
+    inst.hex = 0x0100;
+    GcnSpirvIntr iface{};
+    std::vector<uint32_t> module;
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
+    iface.zeroDepthEqual = true;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    CHECK(HasOpWord(module, 180)); // OpFOrdEqual
+    CHECK(HasOpWord(module, 169)); // OpSelect
+}
+
+TEST(gcn_spirv_ps_typed_xyz_fetch_checks_record_bound) {
+    const uint32_t code[] = {0xebf22000, 0x80030c00};
+    const auto inst = DecodeInstruction(code, 2);
+    GcnSpirvIntr iface{};
+    iface.typedBufferSgpr = 12;
+    iface.typedBufferBinding = 10;
+    iface.typedBufferRecords = 11;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    CHECK(HasOpWord(module, 176)); // OpULessThan
+    CHECK(HasOpWord(module, 95));  // OpImageFetch
+    CHECK(HasOpWord(module, 169)); // out-of-range selects zero
+    iface.typedBufferSgpr = 8;
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
+}
+
+TEST(gcn_spirv_vs_typed_xy_respects_pinned_register_count) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::MTBUF;
+    inst.opcode = 1;
+    inst.bufIdxen = true;
+    inst.src[0] = {fl::shaders::OperandField::VectorGpr, 0};
+    inst.src[1] = {fl::shaders::OperandField::VectorGpr, 2};
+    inst.srcCount = 4;
+    fl::shaders::VsSpirvIntr iface{};
+    iface.vgprCount = 4;
+    std::vector<uint32_t> module;
+    CHECK(fl::shaders::TranslateVsToSpirv(&inst, 1, iface, &module));
+}
+
+TEST(gcn_spirv_vs_exports_configured_param_six) {
+    GcnInst inst{};
+    inst.encoding = fl::shaders::InstEncoding::EXP;
+    inst.expTarget = 38;
+    inst.expEn = 15;
+    for (uint32_t i = 0; i < 4; ++i)
+        inst.src[i] = {fl::shaders::OperandField::VectorGpr, i};
+    fl::shaders::VsSpirvIntr iface{};
+    std::vector<uint32_t> module;
+    CHECK(!fl::shaders::TranslateVsToSpirv(&inst, 1, iface, &module));
+    iface.extraParamMask = 1u << 6;
+    CHECK(fl::shaders::TranslateVsToSpirv(&inst, 1, iface, &module));
 }
 
 TEST(gcn_spirv_captured_atlas_writer_14_ps_translates) {

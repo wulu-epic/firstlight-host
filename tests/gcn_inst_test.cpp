@@ -197,6 +197,8 @@ TEST(gcn_inst_mtbuf_tbuffer_load_format_x_fields) {
     CHECK_EQ(inst.bufOffset, 0);
     CHECK_FALSE(inst.bufOffen);
     CHECK_TRUE(inst.bufIdxen);  // w0 bit13: indexed fetch (vaddr = index)
+    CHECK_EQ(inst.mtbufDfmt, 14u);
+    CHECK_EQ(inst.mtbufNfmt, 7u);
     CHECK_EQ(inst.lengthDwords, 2);
 }
 

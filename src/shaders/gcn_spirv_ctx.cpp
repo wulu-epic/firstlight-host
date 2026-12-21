@@ -327,8 +327,13 @@ bool GcnSpirvCtx::ConfigureVectorRegisters(const GcnInst* insts, uint32_t count)
             vectorDest = inst.opcode >= 256;
             break;
         case InstEncoding::VINTRP: vectorDest = true; break;
-        case InstEncoding::MIMG:
-        case InstEncoding::MTBUF: sources = 1; vectorDest = true; break;
+        case InstEncoding::MIMG: sources = 1; vectorDest = true; break;
+        case InstEncoding::MTBUF:
+            sources = 1;
+            if (!check(inst.src[1])) return false;
+            if (inst.src[1].code + (inst.opcode <= 3 ? inst.opcode + 1 : 4u) > required)
+                required = inst.src[1].code + (inst.opcode <= 3 ? inst.opcode + 1 : 4u);
+            break;
         case InstEncoding::EXP:
             for (uint32_t j = 0; j < 4; ++j)
                 if ((inst.expEn & (1u << j)) && !check(inst.src[j])) return false;
@@ -344,11 +349,12 @@ bool GcnSpirvCtx::ConfigureVectorRegisters(const GcnInst* insts, uint32_t count)
             // the dmask components consecutively from dst - count both
             // spans even though no operand names the middle registers.
             const uint32_t addr = inst.src[0].code;
-            const uint32_t spanEnd = inst.opcode == 1 ? addr + 3u : addr + 2u;
+            const uint32_t spanEnd = (inst.opcode == 1 || inst.opcode == 47) ? addr + 3u : addr + 2u;
             if (spanEnd > required) required = spanEnd;
             const uint32_t dmask = (inst.hex >> 8) & 0xFu;
-            uint32_t comps = 0;
-            for (uint32_t b = 0; b < 4; ++b) comps += (dmask >> b) & 1u;
+            uint32_t comps = inst.opcode == 71 ? 4u : 0u;
+            if (inst.opcode != 71)
+                for (uint32_t b = 0; b < 4; ++b) comps += (dmask >> b) & 1u;
             if (inst.dst[0].code + comps > required)
                 required = inst.dst[0].code + comps;
         }

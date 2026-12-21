@@ -430,11 +430,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpFMul, ops, 2));
             return true;
         }
+        case 15:  // v_min_f32
         case 16: {  // v_max_f32 (the VOP3 272 reflection lands here)
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
             if (!ok) return false;
-            VStore(inst.dst[0].code, ExtInst2(tF32, kGlslFMax, a, b));
+            VStore(inst.dst[0].code, ExtInst2(tF32,
+                   op == 15 ? kGlslFMin : kGlslFMax, a, b));
             return true;
         }
         case 31: {  // v_mac_f32: dst = src0 * src1 + old dst

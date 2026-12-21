@@ -5,6 +5,7 @@
 #include "gpu/vulkan_draw.h"
 
 #include "gpu/gnm_image_descriptor.h"
+#include "gpu/vulkan_submit.h"
 #include "hle/libgnm_queue.h"
 
 #include <cstring>
@@ -225,6 +226,17 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
            "the synthetic strip stands in",
            plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2]);
   }
+  const bool uiUpload = job_.kind == InputKind::Chain &&
+                        job_.route.cls == ChainPassClass::kUiDraw;
+  static unsigned uiUploadLogs = 0;
+  const bool traceUiUpload = uiUpload && uiUploadLogs++ < 8;
+  if (traceUiUpload) {
+    FL_LOG("[g12-ui-vbuf] vs=%llx ps=%llx words=%08x,%08x,%08x,%08x bytes=%zu",
+           static_cast<unsigned long long>(job_.vsAddr),
+           static_cast<unsigned long long>(job_.psAddr),
+           plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2],
+           plan.userDataVs[3], bytes);
+  }
   if (vbuf_ == VK_NULL_HANDLE) {
     if (!AllocBuffer(65536,
                      VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
@@ -252,22 +264,48 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
   std::memcpy(map, src != nullptr ? static_cast<const void*>(src)
                                   : static_cast<const void*>(kSynthStrip),
               bytes);
-  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
+  const auto releaseTmp = [&] {
+    if (map != nullptr) rt_.vkUnmapMemory(device_, tmpMem);
+    if (tmp != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, tmp, nullptr);
+    if (tmpMem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, tmpMem, nullptr);
+  };
+  if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) {
+    releaseTmp();
+    return false;
+  }
   VkCommandBufferBeginInfo bi{
       VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
+  if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) {
+    releaseTmp();
+    return false;
+  }
   VkBufferCopy bc{};
   bc.size = bytes;
   rt_.vkCmdCopyBuffer(cmd_, tmp, vbuf_, 1, &bc);
-  rt_.vkEndCommandBuffer(cmd_);
+  const VkResult endRc = rt_.vkEndCommandBuffer(cmd_);
+  if (endRc != VK_SUCCESS) {
+    FL_LOG("[g12-vbuf] end command buffer rc=%d (%s)", static_cast<int>(endRc), VkResultString(endRc));
+    releaseTmp();
+    return false;
+  }
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd_;
-  rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
-  rt_.vkQueueWaitIdle(queue_);
-  rt_.vkFreeMemory(device_, tmpMem, nullptr);
-  rt_.vkDestroyBuffer(device_, tmp, nullptr);
-  return true;
+  const auto result = SubmitAndWait(
+      [&] { return rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE); },
+      [&] { return rt_.vkQueueWaitIdle(queue_); });
+  if (traceUiUpload || result.result != VK_SUCCESS) {
+    FL_LOG("[g12-vbuf] vs=%llx ps=%llx cls=%u stage=%u rc=%d (%s) bytes=%zu",
+           static_cast<unsigned long long>(job_.vsAddr),
+           static_cast<unsigned long long>(job_.psAddr),
+           static_cast<unsigned>(job_.route.cls), static_cast<unsigned>(result.stage),
+           static_cast<int>(result.result), VkResultString(result.result), bytes);
+  }
+  // On an unexpected wait error the queue may still use this staging buffer.
+  // Keep it alive instead of freeing memory still referenced by the GPU.
+  if (result.stage != QueueSubmitStage::Wait || result.result == VK_ERROR_DEVICE_LOST)
+    releaseTmp();
+  return result.result == VK_SUCCESS;
 }
 
 }  // namespace fl::gpu
