@@ -63,11 +63,15 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         else if (plan.mrtBasePage == 0x1799f00u) slot = 4;
         else if (plan.mrtBasePage == 0x1855900u) slot = 5;
         else if (plan.mrtBasePage == 0x185ff80u) slot = 6;
+        else if (plan.mrtBasePage == 0x00eb2000u) slot = 7;
+        else if (plan.mrtBasePage == 0x1852100u) slot = 8;
+        else if (plan.mrtBasePage == 0x1854500u) slot = 9;
+        else if (plan.mrtBasePage == 0x1854f00u) slot = 10;
         else return;
-        static std::atomic<unsigned> draws[7]{};
+        static std::atomic<unsigned> draws[11]{};
         const unsigned n = draws[slot].fetch_add(1) + 1;
         static std::mutex seenMutex;
-        static uint64_t seen[7][64]{};
+        static uint64_t seen[11][64]{};
         bool newShader = false;
         {
             std::lock_guard lock(seenMutex);

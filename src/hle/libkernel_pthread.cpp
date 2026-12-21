@@ -205,7 +205,12 @@ uint32_t FL_SYSV_ABI MutexLock(void* mutex) {
     HostMutex* m = ResolveMutex(mutex, 0);
     if (m == nullptr) return kErrorEinval;
 #ifdef _WIN32
-    const bool traceFios = reinterpret_cast<uintptr_t>(mutex) == 0xfbe148;
+    // G12-350i: env-gated - the loading phase spins on this lock and
+    // the unconditional trace produced 130MB of log in one boot.
+    static const bool traceFiosLock =
+        std::getenv("FL_FIOS_LOCK_TRACE") != nullptr;
+    const bool traceFios = traceFiosLock &&
+        reinterpret_cast<uintptr_t>(mutex) == 0xfbe148;
     if (traceFios) FL_LOG("[fios-lock] waiting tid=%lu mutex=%p", GetCurrentThreadId(), mutex);
 #endif
     m->Lock();
@@ -220,7 +225,10 @@ uint32_t FL_SYSV_ABI MutexUnlock(void* mutex) {
     auto* m = reinterpret_cast<HostMutex*>(h);
     if (mutex == nullptr || h == 0 || !IsLiveMutex(m)) return kErrorEinval;
 #ifdef _WIN32
-    if (reinterpret_cast<uintptr_t>(mutex) == 0xfbe148)
+    static const bool traceFiosUnlock =
+        std::getenv("FL_FIOS_LOCK_TRACE") != nullptr;
+    if (traceFiosUnlock &&
+        reinterpret_cast<uintptr_t>(mutex) == 0xfbe148)
         FL_LOG("[fios-lock] releasing tid=%lu mutex=%p", GetCurrentThreadId(), mutex);
 #endif
     m->Unlock();

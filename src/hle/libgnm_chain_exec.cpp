@@ -246,8 +246,11 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // content appears.
         {
             static unsigned zeroWatch = 0;
-            if (zeroWatch < 40 && plan.psProgramAddress == 0x16da8e400ull &&
+            if (plan.psProgramAddress == 0x16da8e400ull &&
                 fl::hle::ReadableRange(0xeb2000ull << 8, 0x1004)) {
+                // G12-350j: windowed - the loading phase is minutes of
+                // emulated CPU, so log the first 40, then every 500th,
+                // and ALWAYS the first non-zero watch.
                 const uint32_t* tex = reinterpret_cast<const uint32_t*>(
                     0xeb2000ull << 8);
                 uint64_t head = 0;
@@ -257,7 +260,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                     tex + (0x100000u / 4u);
                 for (int w = 0; w < 16; ++w) mid = mid * 31 + midp[w];
                 const bool zero = head == 0 && mid == 0;
-                if (zero || zeroWatch % 4 == 3 || !zero) {
+                const bool logIt = zeroWatch < 40 ||
+                    (zeroWatch % 500) == 0 || !zero;
+                if (logIt) {
                     FL_LOG("[g12-texwatch] n=%u zero=%d head=%016llx "
                            "mid=%016llx",
                            zeroWatch, zero ? 1 : 0, head, mid);
@@ -748,9 +753,16 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 if (pageFirst && uiSeenN < 16)
                     uiSeenPages[uiSeenN++] = plan.mrtBasePage;
             }
+            // G12-350k: the late-composite window - the frame order
+            // is a ping-pong (the composite presents the PREVIOUS
+            // frame's ebd700), so the class-level early draws all
+            // read the pre-UI state. The 512/4096/16384 keys catch
+            // the composites after the UI cascade has been running.
             if (draw == 1 || pageFirst || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
-                               draw == 512 || draw == 2048))) {
+                               draw == 512 || draw == 2048)) ||
+                (route.cls == fl::gpu::ChainPassClass::kComposite &&
+                 (draw == 512 || draw == 4096 || draw == 16384))) {
                 FL_LOG("[g12-produce] census cls=%u draw=%u",
                        static_cast<unsigned>(route.cls), draw);
                 const uint32_t rw = plan.color0.width;
