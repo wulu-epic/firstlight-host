@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-20, G12-350; HEAD d98156f.
+- **Last synced:** 2026-12-20, G12-350 (through h); HEAD a402302.
   baseline HEAD 93dcdcc.
 - **Recent runs:** G350 PID 27584 stopped after over four minutes
   in early boot without reaching the relevant UI boundary. It used the
@@ -50,18 +50,19 @@ implemented V_SQRT_F32. These historical findings remain in PROGRESS.md.
 
 ## Current investigation
 
-THE UI TEXTURE ATLAS'S UPLOAD TIMING (G12-350). The device lost is
-GONE (the agent's EnsureVbuf submit-boundary fix - the rejected UI
-pass was submitting unchecked GPU work; every submit/wait now
-checked and logged). The UI cascade RENDERS WITH CONTENT (1852100
-= 100% nonzero, 1854500 = 100% nonzero). The composite's output is
-still black because 16da8e400's input texture eb2000 (the UI's
-R32 texture atlas, fmt 4/7) reads ALL-ZERO guest data - the
-engine fills it later than the first UI frames. Next: pin the
-eb2000 fill timing (bounded flip-keyed readbacks), 16da8de00's
-unsupported texture format, then the blend states
-(61000501/40000501/40000400/40000104), then the composite's grade
-math with real content.
+THE STALL AS THE META-GATE (G12-350h). The UI cascade is ALIVE:
+the per-page census proves ebd700 = 4147200/4147200 nonzero (the
+UI layer lands in the composite's input; head=8b8b = the cascade's
+content), and the frame order is pinned: the composite presents
+frame N-1's ebd700 (the normal double-buffer). The flip stays
+black ONLY because frame N-1's ebd700 = the eb2000 layer - the
+UI's R32 texture atlas reads ALL-ZERO guest data (40-frame
+texwatch; the graphics ring's DMA_DATA packets = shader blobs
+only, no texture DMA). Three of four boots tonight froze in the
+fios2 pump (the pre-UI spin or mid-UI-loading ~40 frames) - the
+stall is the meta-gate making the UI-phase evidence unrepeatable.
+Next: the fios2 completion machinery, then the copy-queue question
+(the SDMA ring), then 16da8de00's format, the blends, the grade.
 
 ## Open producer work
 

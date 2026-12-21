@@ -6864,3 +6864,40 @@ NEXT (ordered):
    ChainVulkanFormat or fail closed (keep it bounded).
 3. Then the blend states (61000501/40000501/40000400/40000104).
 4. Then the composite's grade math with real content.
+
+## G12-350 (cont. 2) - THE UI LAYER LANDS IN ebd700; the ping-pong order pinned; the eb2000 hunt
+
+Evidence: logs/g12_350c/d/e.log. Commits: a402302.
+
+G12-350f the per-page UI census: ebd700 = 4147200/4147200 nonzero
+(1920x1080, head=8b8b = the 1854500 cascade's content) - THE UI
+LAYER LANDS IN THE COMPOSITE'S INPUT. The whole cascade renders:
+1852100 (aaab 3eaa = content) -> 1854500/1854f00 (8b8b) -> ebd700
+(8b8b full frame).
+
+G12-350g THE FRAME ORDER PINNED (the display-path): the composite
+(i<16) presents the PREVIOUS frame's ebd700; the UI layers paint
+it after (i=20..23). The engine's normal double-buffer: the flip
+= ecd600 = frame N-1's UI state. CORRECT behavior - the flip is
+black because frame N-1's ebd700 = the eb2000 layer (all-zero
+texture -> transparent) over the black fill.
+
+G12-350h THE eb2000 HUNT: the direct guest reads across 40 UI
+frames = ALL ZERO; the DMA_DATA cap raised to 64 = ALL the traced
+packets = the shader-blob moves (NO texture DMA in the graphics
+ring). The upload = either in a ring the host does not read (the
+SDMA/copy queue!) or gated behind the loading phase the host
+stalls out of (the fios2 pump froze the UI loading at ~40 frames
+in three of tonight's four runs; one run segfaulted guest-side).
+
+NEXT (ordered):
+1. THE STALL: the fios2 pump's completion machinery - three of
+   four runs tonight froze (the pre-UI spin or mid-UI-loading).
+   This is the meta-gate: without reliable boots the UI-phase
+   evidence is unrepeatable.
+2. The copy-queue question: does the guest submit to a second
+   queue (the SDMA ring) we never execute? Check the ring count
+   in the submission HLE.
+3. 16da8de00's texture format (the unsupported-atlas-format
+   fail-closed pass).
+4. Then the blend states + the composite's grade math.
