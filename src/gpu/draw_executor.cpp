@@ -155,7 +155,9 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         // moves). Shape traced first; the copy executes once the
         // layout is named.
         static unsigned logged = 0;
-        if (logged++ < 8) {
+        // G12-350g: raise the cap - hunting the UI texture atlas's
+        // DMA (the 8MB eb2000 upload) among the shader-blob moves.
+        if (logged++ < 64) {
             FL_LOG("[g12-dma] cnt=%u d0=%08x d1=%08x d2=%08x d3=%08x "
                    "d4=%08x d5=%08x",
                    packet.count, packet.dwords[0],

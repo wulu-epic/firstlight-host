@@ -238,6 +238,33 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
+        // G12-350e: the UI texture atlas's upload timing - eb2000
+        // (16da8e400's R32_UINT source) reads all-zero at the first
+        // UI frames; watch it per flip until the engine fills it.
+        // Keyed per pass-stream (bounded): a checksum of the first
+        // and a mid-page window, logged while zero, stops after the
+        // content appears.
+        {
+            static unsigned zeroWatch = 0;
+            if (zeroWatch < 40 && plan.psProgramAddress == 0x16da8e400ull &&
+                fl::hle::ReadableRange(0xeb2000ull << 8, 0x1004)) {
+                const uint32_t* tex = reinterpret_cast<const uint32_t*>(
+                    0xeb2000ull << 8);
+                uint64_t head = 0;
+                for (int w = 0; w < 16; ++w) head = head * 31 + tex[w];
+                uint64_t mid = 0;
+                const uint32_t* midp =
+                    tex + (0x100000u / 4u);
+                for (int w = 0; w < 16; ++w) mid = mid * 31 + midp[w];
+                const bool zero = head == 0 && mid == 0;
+                if (zero || zeroWatch % 4 == 3 || !zero) {
+                    FL_LOG("[g12-texwatch] n=%u zero=%d head=%016llx "
+                           "mid=%016llx",
+                           zeroWatch, zero ? 1 : 0, head, mid);
+                }
+                ++zeroWatch;
+            }
+        }
         if (rendered >= kMaxPasses) break;
         if (AtlasRouteTraceEnabled() && plan.mrtBasePage == 0x17ed700u) {
             static unsigned probes = 0;
@@ -708,7 +735,20 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 route.cls == fl::gpu::ChainPassClass::kLdrCopy ? copyRead :
                 route.cls == fl::gpu::ChainPassClass::kUiDraw ? uiRead : hdrRead;
             const unsigned draw = ++reads;
-            if (draw == 1 || (AtlasRouteTraceEnabled() &&
+            // G12-350f: the kUiDraw census = the first per TARGET
+            // PAGE (the class covers a cascade of distinct targets;
+            // the class-level first = only the cascade's head).
+            bool pageFirst = false;
+            if (route.cls == fl::gpu::ChainPassClass::kUiDraw) {
+                static uint64_t uiSeenPages[16] = {};
+                static unsigned uiSeenN = 0;
+                pageFirst = true;
+                for (int k = 0; k < 16; ++k)
+                    if (uiSeenPages[k] == plan.mrtBasePage) pageFirst = false;
+                if (pageFirst && uiSeenN < 16)
+                    uiSeenPages[uiSeenN++] = plan.mrtBasePage;
+            }
+            if (draw == 1 || pageFirst || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
                                draw == 512 || draw == 2048))) {
                 FL_LOG("[g12-produce] census cls=%u draw=%u",
