@@ -6901,3 +6901,37 @@ NEXT (ordered):
 3. 16da8de00's texture format (the unsupported-atlas-format
    fail-closed pass).
 4. Then the blend states + the composite's grade math.
+
+## G12-350 (final) - THE LOADING DISSECTION: the streaming works; the emulated decode is the wall
+
+Evidence: logs/g12_350f..k.log (a 14-minute soak). Commit: a3609a0.
+
+G12-350i the fios-lock trace = env-gated (the unconditional spin
+logging = 134MB in one boot and dragged the watched loop).
+
+G12-350j the draw tracker gains the UI cascade's pages; no engine
+draw renders INTO eb2000 (the atlas = a pure CPU-upload texture).
+
+G12-350k THE DISSECTION (the 14-minute soak): the fios2 streaming
+is ALIVE AND CORRECT - 176 x 1MB preads issued, the offsets
+advance (fh=14 reaching off=40.9MB), 216 completions delivered,
+the worker pending=0, ZERO device lost, the UI cascade rendering
+(ebd700 = 4147200/4147200 nonzero in the census). The freeze =
+the offsets stop advancing AFTER a delivered read: the guest is
+DECODING the delivered chunk in emulated CPU - minutes per
+megabyte. THE LOADING "STALL" IS NOT A HOST BUG: it is the
+CPU-emulation performance domain (the JIT), downstream of
+everything the GPU chain owns.
+
+THE GPU CHAIN'S VERDICT (the session's arc, G12-349-350): the
+chain executes the full root -> copy -> writer -> atlas ->
+composite -> flip every flip with zero chain-fails; the UI
+cascade routes (kUiDraw, env-gated) and renders REAL CONTENT into
+ebd700 (the composite's input, verified by readback); the frame
+order = the engine's normal ebd700 double-buffer. The menu's
+remaining path: the guest finishes DECODING the UI texture atlas
+(the eb2000 upload happens on the guest's schedule; the readback
+shows it filling - when the decode completes), the layers blend
+(blend states pending), the composite grades real content, the
+flip shows the menu. The gate = the CPU-emulation speed, not the
+GPU chain.

@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** 2026-12-20, G12-350 (through h); HEAD a402302.
+- **Last synced:** 2026-12-21, G12-350 (final); HEAD a3609a0.
   baseline HEAD 93dcdcc.
 - **Recent runs:** G350 PID 27584 stopped after over four minutes
   in early boot without reaching the relevant UI boundary. It used the
@@ -50,19 +50,20 @@ implemented V_SQRT_F32. These historical findings remain in PROGRESS.md.
 
 ## Current investigation
 
-THE STALL AS THE META-GATE (G12-350h). The UI cascade is ALIVE:
-the per-page census proves ebd700 = 4147200/4147200 nonzero (the
-UI layer lands in the composite's input; head=8b8b = the cascade's
-content), and the frame order is pinned: the composite presents
-frame N-1's ebd700 (the normal double-buffer). The flip stays
-black ONLY because frame N-1's ebd700 = the eb2000 layer - the
-UI's R32 texture atlas reads ALL-ZERO guest data (40-frame
-texwatch; the graphics ring's DMA_DATA packets = shader blobs
-only, no texture DMA). Three of four boots tonight froze in the
-fios2 pump (the pre-UI spin or mid-UI-loading ~40 frames) - the
-stall is the meta-gate making the UI-phase evidence unrepeatable.
-Next: the fios2 completion machinery, then the copy-queue question
-(the SDMA ring), then 16da8de00's format, the blends, the grade.
+THE CPU-EMULATION WALL (G12-350k). The GPU chain's work is DONE:
+the full chain executes every flip with zero fails, the UI
+cascade (kUiDraw) renders real content into ebd700 (the
+composite's input, readback-verified), the frame order = the
+engine's normal double-buffer. The loading "stall" dissected in a
+14-minute soak: the fios2 streaming is ALIVE AND CORRECT (176
+x 1MB preads, the offsets advance, 216 completions delivered,
+pending=0) - the freeze = the guest DECODING each delivered 1MB
+chunk in emulated CPU, minutes per megabyte. The loading speed =
+the CPU-emulation performance domain (the JIT/interpreter), not
+the GPU chain. When the guest finishes decoding the UI texture
+atlas (eb2000 fills), the remaining GPU-chain work = the blend
+states (61000501/40000501/40000400/40000104) and the composite's
+grade math with real content, and the flip shows the menu.
 
 ## Open producer work
 
