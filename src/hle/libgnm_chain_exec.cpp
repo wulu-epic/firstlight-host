@@ -9,6 +9,8 @@
 #include "../gpu/chain_route.h"
 #include "../gpu/gnm_image_descriptor.h"
 #include "../gpu/menu11_resources.h"
+#include "../gpu/readback_format.h"
+#include "../gpu/texture_watch.h"
 #include "../gpu/vulkan_draw.h"
 #include "../media/yuv_to_bgra.h"
 #include "libgnm_queue.h"
@@ -238,36 +240,24 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
-        // G12-350e: the UI texture atlas's upload timing - eb2000
-        // (16da8e400's R32_UINT source) reads all-zero at the first
-        // UI frames; watch it per flip until the engine fills it.
-        // Keyed per pass-stream (bounded): a checksum of the first
-        // and a mid-page window, logged while zero, stops after the
-        // content appears.
-        {
-            static unsigned zeroWatch = 0;
-            if (plan.psProgramAddress == 0x16da8e400ull &&
-                fl::hle::ReadableRange(0xeb2000ull << 8, 0x1004)) {
-                // G12-350j: windowed - the loading phase is minutes of
-                // emulated CPU, so log the first 40, then every 500th,
-                // and ALWAYS the first non-zero watch.
-                const uint32_t* tex = reinterpret_cast<const uint32_t*>(
-                    0xeb2000ull << 8);
-                uint64_t head = 0;
-                for (int w = 0; w < 16; ++w) head = head * 31 + tex[w];
-                uint64_t mid = 0;
-                const uint32_t* midp =
-                    tex + (0x100000u / 4u);
-                for (int w = 0; w < 16; ++w) mid = mid * 31 + midp[w];
-                const bool zero = head == 0 && mid == 0;
-                const bool logIt = zeroWatch < 40 ||
-                    (zeroWatch % 500) == 0 || !zero;
+        // G12-350e: sample two windows of eb2000 around the UI draws.
+        if (AtlasRouteTraceEnabled() && plan.psProgramAddress == 0x16da8e400ull) {
+            static unsigned watchCount = 0;
+            static bool sawNonzero = false;
+            const auto sample = fl::gpu::ReadTextureWatch(0xeb2000ull << 8, 0x100000u,
+                [](uintptr_t address, size_t bytes) { return ReadableRange(address, bytes); });
+            if (sample) {
+                const bool logIt = watchCount < 40 || watchCount % 500 == 0 ||
+                    (!sawNonzero && !sample->zero);
                 if (logIt) {
                     FL_LOG("[g12-texwatch] n=%u zero=%d head=%016llx "
                            "mid=%016llx",
-                           zeroWatch, zero ? 1 : 0, head, mid);
+                           watchCount, sample->zero,
+                           static_cast<unsigned long long>(sample->head),
+                           static_cast<unsigned long long>(sample->mid));
                 }
-                ++zeroWatch;
+                sawNonzero |= !sample->zero;
+                ++watchCount;
             }
         }
         if (rendered >= kMaxPasses) break;
@@ -355,7 +345,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             if (!uiEnabled) continue;
         }
         if (route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
-            (!fl::gpu::IsTitleAtlasPass(plan) || !renderer.HasChainTarget(route.inputPage)))
+            !fl::gpu::CanExecuteHdrAtlasDraw(plan, renderer.HasChainTarget(route.inputPage)))
             continue;
         if (route.cls == fl::gpu::ChainPassClass::kHdrCombine) {
             if (!renderer.HasChainTarget(route.inputPage) ||
@@ -830,7 +820,10 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             route.cls != fl::gpu::ChainPassClass::kMenuProducer &&
             route.cls != fl::gpu::ChainPassClass::kAtlasHdr &&
             route.cls != fl::gpu::ChainPassClass::kHdrCombine &&
-            route.cls != fl::gpu::ChainPassClass::kHdrFilter)
+            route.cls != fl::gpu::ChainPassClass::kHdrFilter &&
+            fl::gpu::CanReadbackDisplay(plan.color0.width, plan.color0.height,
+                fl::gpu::ProduceVkFormat((plan.color0.info >> 2) & 31,
+                                         (plan.color0.info >> 8) & 7)))
             lastTarget = plan.mrtBasePage;
         if (++rendered >= kMaxPasses) break;
     }

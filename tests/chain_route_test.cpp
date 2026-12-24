@@ -290,6 +290,17 @@ TEST(chain_route_atlas_float_reader_uses_host_target) {
     CHECK_EQ(route.targetPage, 0x345000ull);
     CHECK_EQ(route.texWidth, 64u);
     CHECK(route.texSwapRedBlue);
+    plan.color0.width = 240;
+    plan.color0.height = 135;
+    plan.vertexCount = 3;
+    plan.primitiveType = 4;
+    CHECK(CanExecuteHdrAtlasDraw(plan, true));
+    CHECK(!CanExecuteHdrAtlasDraw(plan, false));
+    plan.primitiveType = 13;
+    CHECK(!CanExecuteHdrAtlasDraw(plan, true));
+    plan.vertexCount = 4;
+    plan.primitiveType = 6;
+    CHECK(CanExecuteHdrAtlasDraw(plan, true));
     plan.userDataPs[10] = 0x05000000;
     route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kAtlasHdr);

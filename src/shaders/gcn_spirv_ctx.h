@@ -38,6 +38,7 @@ constexpr uint16_t kOpFAdd = 129;  // OpFAdd (grammar-pinned)
 constexpr uint16_t kOpIAdd = 128;
 constexpr uint16_t kOpISub = 130;
 constexpr uint16_t kOpShiftRightLogical = 194;
+constexpr uint16_t kOpBitFieldUExtract = 203;
 constexpr uint16_t kOpShiftLeftLogical = 196;
 constexpr uint16_t kOpFSub = 131;
 constexpr uint16_t kOpSampledImage = 86;

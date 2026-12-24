@@ -74,8 +74,10 @@ TEST(gcn_names_unknown_returns_nullptr) {
 TEST(gcn_names_covers_sopp_and_vintrp_families) {
     // The small families are complete: SOPP 0..26 and VINTRP 0..2.
     for (uint32_t op = 0; op <= 26; ++op) {
-        CHECK(OpcodeName(InstEncoding::SOPP, op) != nullptr);
+        CHECK((OpcodeName(InstEncoding::SOPP, op) != nullptr) == (op != 3));
     }
+    CHECK_EQ(std::string(OpcodeName(InstEncoding::SOPP, 4)), std::string("S_CBRANCH_SCC0"));
+    CHECK_EQ(std::string(OpcodeName(InstEncoding::SOPP, 9)), std::string("S_CBRANCH_EXECNZ"));
     for (uint32_t op = 0; op <= 2; ++op) {
         CHECK(OpcodeName(InstEncoding::VINTRP, op) != nullptr);
     }

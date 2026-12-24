@@ -39,15 +39,16 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
                  // rendering (the LDR display copy opens with it,
                  // G12-347)
             continue;
+        case 4:
         case 5:
         case 6:
         case 7:
         case 8:
+        case 9:
         case kSoppBranch:
             break;
         default:
-            // The scc branches (3/4), the hazard/cdbgpriority family
-            // (9) and the setprio-group (23-26) stay fail-closed.
+            // Unsupported SOPP operations stay fail-closed.
             if (std::getenv("FL_FLOW_TRACE") != nullptr)
                 std::fprintf(stderr, "flow: unsupported SOPP op %u at d%u\n",
                              inst.opcode, dwords[i]);
@@ -60,13 +61,13 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
             static_cast<int32_t>(static_cast<int16_t>(inst.hex & 0xFFFFu));
         const int64_t target =
             static_cast<int64_t>(b.at) + 1 + static_cast<int64_t>(simm);
-        if (target <= 0 || target >= dwords[count]) {
+        if (target <= 0 || target > dwords[count]) {
             TraceBranchFail(b.at, inst.opcode, "target out of range", target);
             return false;
         }
         // The target must be an instruction boundary.
         bool boundary = false;
-        for (uint32_t k = 0; k < count; ++k) {
+        for (uint32_t k = 0; k <= count; ++k) {
             if (dwords[k] == static_cast<uint32_t>(target)) {
                 boundary = true;
                 break;
@@ -84,7 +85,7 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
     for (const FlowBranch& b : plan->branches) {
         if (b.opcode != kSoppBranch) {
             // The conditional branches jump forward only.
-            if (b.target <= b.at) {
+            if (b.target <= b.at + 1) {
                 TraceBranchFail(b.at, b.opcode, "conditional not forward",
                                 b.target);
                 return false;

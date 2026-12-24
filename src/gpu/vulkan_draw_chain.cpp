@@ -287,6 +287,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   VkImage sampleImage = VK_NULL_HANDLE;
   ChainTarget* combineSecond = nullptr;
   ChainTarget* combineThird = nullptr;
+  ChainTarget* mipTail = nullptr;
+  const bool uiMip = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16daac500ull;
   if (route.cls == ChainPassClass::kProduce) {
     // The producer's three epoch images + two scalar buffers (its
     // entry view rides EnsureChainInputs's inputView slot; the s8
@@ -388,6 +390,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
+      if (uiMip) return fail("ui mip entry target missing");
       // Guest texture fallback when no live chain target exists.
       bool upload = false;
       uint64_t texAddr = 0;
@@ -439,7 +442,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
          in->h != static_cast<int>(route.texHeight)))
       return fail("composite input extent mismatch");
     inputView = in->view;
-    if (hdrInput && route.texSwapRedBlue) {
+    if ((hdrInput && route.texSwapRedBlue) || uiMip) {
+      if (uiMip) {
+        const auto desc = DecodeGnmImageDescriptor(std::span(job_.plan.userDataPs).first<8>());
+        if (!desc || in->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+            in->w != static_cast<int>(desc->width) || in->h != static_cast<int>(desc->height) ||
+            desc->destinationSelect != std::array<uint32_t, 4>{6, 5, 4, 7})
+          return fail("ui mip entry descriptor");
+      }
       if (in->swapView == VK_NULL_HANDLE) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = in->img;
@@ -478,6 +488,75 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
+  }
+  if (uiMip) {
+    const auto& ud = job_.plan.userDataPs;
+    if (ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x06500000 || ud[11] != 0 ||
+        menu11Linear_ == VK_NULL_HANDLE)
+      return fail("ui mip sampler unavailable or incompatible");
+    const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+    uint32_t words[32]{};
+    if (!fl::hle::ReadableRange(table, sizeof(words))) return fail("ui mip table range");
+    std::memcpy(words, reinterpret_cast<const void*>(table), sizeof(words));
+    const auto resources = DecodeUiMipTable(words);
+    if (!resources || !fl::hle::ReadableRange(resources->scalar.baseAddress, 128) ||
+        !produceS2Map_ || produceS2View_ == VK_NULL_HANDLE ||
+        !uiEffectScalar_.mapped || uiEffectScalar_.view == VK_NULL_HANDLE)
+      return fail("ui mip scalar resources");
+    std::memcpy(produceS2Map_, words, sizeof(words));
+    std::memcpy(uiEffectScalar_.mapped,
+                reinterpret_cast<const void*>(resources->scalar.baseAddress), 128);
+
+    VkDescriptorImageInfo images[3]{};
+    ChainTarget** targets[] = {&combineSecond, &combineThird, &mipTail};
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& desc = resources->images[i];
+      auto* in = FindChainTarget(desc.baseAddress >> 8);
+      if (!in || !in->valid || in == target || in->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+          in->w != static_cast<int>(desc.width) || in->h != static_cast<int>(desc.height))
+        return fail("ui mip image missing or incompatible");
+      if (in->swapView == VK_NULL_HANDLE) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = in->img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = in->format;
+        vi.components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                         VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (rt_.vkCreateImageView(device_, &vi, nullptr, &in->swapView) != VK_SUCCESS)
+          return fail("ui mip image view");
+      }
+      *targets[i] = in;
+      images[i].imageView = in->swapView;
+      images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkDescriptorImageInfo sampler{};
+    sampler.sampler = menu11Linear_;
+    VkWriteDescriptorSet writes[6]{};
+    for (auto& write : writes) {
+      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      write.dstSet = dset_;
+      write.descriptorCount = 1;
+    }
+    writes[0].dstBinding = 6;  // Table +0, s36.
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[0].pImageInfo = &images[0];
+    writes[1].dstBinding = 4;  // Table +8, s16.
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[1].pImageInfo = &images[1];
+    writes[2].dstBinding = 8;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[2].pTexelBufferView = &produceS2View_;
+    writes[3].dstBinding = 11;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[3].pTexelBufferView = &uiEffectScalar_.view;
+    writes[4].dstBinding = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[4].pImageInfo = &sampler;
+    writes[5].dstBinding = 7;  // Table +16, s28.
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[5].pImageInfo = &images[2];
+    rt_.vkUpdateDescriptorSets(device_, 6, writes, 0, nullptr);
   }
   if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da85100ull) {
     const auto& ud = job_.plan.userDataPs;
@@ -1058,12 +1137,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     combineSecond->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
-  if (combineThird && combineThird->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-    Barrier(rt_, cmd_, combineThird->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+  for (auto* input : {combineThird, mipTail}) {
+    if (!input || input->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) continue;
+    Barrier(rt_, cmd_, input->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    combineThird->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    input->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   if (route.cls == ChainPassClass::kDisplayWriter ||
       route.cls == ChainPassClass::kLdrCopy) {

@@ -52,6 +52,19 @@ static bool HasOpWord(const std::vector<uint32_t>& m, uint32_t opcode) {
     return false;
 }
 
+TEST(gcn_spirv_ps_unsigned_bitfield_extract_masks_offset_and_width) {
+    const uint32_t code[] = {0xd2900010, 0x02051102};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 194));  // OpShiftRightLogical, zero fills beyond the source
+    CHECK(HasOpWord(module, 203));  // OpBitFieldUExtract
+    unsigned masks = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        masks += (module[i] & 0xffffu) == 199;
+    CHECK_EQ(masks, 2u);
+}
+
 TEST(gcn_spirv_ps_v_min_f32_emits_float_min) {
     GcnInst inst{};
     inst.encoding = fl::shaders::InstEncoding::VOP2;
@@ -1904,9 +1917,7 @@ TEST(gcn_spirv_ps_flow_selection_gets_private_merge) {
 }
 
 TEST(gcn_spirv_ps_flow_rejects_unsupported_sopp) {
-    // G12-153: the flow plan fails closed on the scc branches (3/4),
-    // the hazard family (9), and the setprio group (23-26).
-    for (uint32_t op : {3u, 4u, 9u, 23u, 24u, 25u, 26u}) {
+    for (uint32_t op : {3u, 23u, 24u, 25u, 26u}) {
         GcnInst inst{};
         inst.encoding = fl::shaders::InstEncoding::SOPP;
         inst.opcode = op;
@@ -1914,6 +1925,50 @@ TEST(gcn_spirv_ps_flow_rejects_unsupported_sopp) {
         std::vector<uint32_t> m;
         CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &m));
     }
+}
+
+TEST(gcn_spirv_ps_scc_branch_can_target_stripped_endpgm) {
+    const uint32_t code[] = {0x8a8c6a0c, 0xbf840001, 0xbf800000, 0xbf810000};
+    GcnInst insts[64]{};
+    CHECK_EQ(DecodeAll(code, 4, insts), 3u);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 3, GcnSpirvIntr{}, &module));
+    CHECK(HasOpWord(module, 250));
+    CHECK(HasOpWord(module, 168));  // SCC0 inverts the SCC boolean.
+    CHECK(HasOpWord(module, 199));  // ANDN2 masks with the complemented RHS.
+}
+
+TEST(gcn_spirv_ps_keeps_alternate_exit_after_first_endpgm) {
+    const uint32_t code[] = {0xbf840002, 0xbf800000, 0xbf810000,
+                             0xbf800000, 0xbf810000};
+    const auto end = fl::shaders::WalkInstructionsToEndpgm(code, 5, true);
+    CHECK_EQ(end, 4u);
+    GcnInst insts[4]{};
+    for (unsigned d = 0; d < end; ++d) insts[d] = DecodeInstruction(code + d, end - d);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, end, GcnSpirvIntr{}, &module));
+    CHECK_EQ(CountOpWord(module, 253), 2u);
+}
+
+TEST(gcn_spirv_ps_vop3_bitfield_insert_and_max_of_three) {
+    for (const uint32_t op : {330u, 340u}) {
+        uint32_t code[] = {0xd0000000u | (op << 17), 0x04060300};
+        const auto inst = DecodeInstruction(code, 2);
+        std::vector<uint32_t> module;
+        CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+        CHECK(HasOpWord(module, op == 330 ? 199 : 12));
+    }
+}
+
+TEST(gcn_spirv_ps_max3_applies_each_absolute_source_modifier) {
+    const uint32_t code[] = {0xd2a80711, 0x041a0b07};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    unsigned absCount = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        if ((module[i] & 0xffffu) == 12 && module[i + 4] == 4) ++absCount;
+    CHECK_EQ(absCount, 3u);
 }
 
 TEST(gcn_spirv_ps_scalar_loads_can_bind_distinct_instruction_sites) {
@@ -2166,18 +2221,12 @@ TEST(gcn_spirv_ps_rejects_stream_exceeding_pinned_vgpr_allocation) {
     CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
 }
 
-TEST(gcn_spirv_ps_sop2_not_b64_inverts_exec) {
-    // G12-331: the LDR display writer's second sample loop inverts
-    // the exec mask - S_NOT_B64 EXEC, EXEC measured at writer d050
-    // (0x8AFE7E1E: op 21, dst 126, src0 126 = exec, src1 30).
-    // Before this test the opcode translated as unsupported and the
-    // writer's full PS failed closed. The program carries a branch so
-    // the structured flow emitter walks it (the branchless path's
-    // EmitPsOne skips scalar ops).
+TEST(gcn_spirv_ps_sop2_andn2_b64_updates_exec) {
+    // The writer's raw SOP2 op21 sets exec to s30:31 & ~exec.
     using namespace fl::shaders;
     static const uint32_t code[] = {
-        0x8AFE7E1Eu,  // s_not_b64 exec, exec
-        0xBF880001u,  // s_cbranch_execnz +1 -> d3
+        0x8AFE7E1Eu,  // s_andn2_b64 exec, s[30:31], exec
+        0xBF890001u,  // s_cbranch_execnz +1 -> d3
         0x7E000202u,  // v_mov_b32 v1, v2 (filler)
         0xBF810000u,  // s_endpgm
     };
@@ -2185,9 +2234,10 @@ TEST(gcn_spirv_ps_sop2_not_b64_inverts_exec) {
     const uint32_t n = DecodeAll(code, 4, insts);
     CHECK_EQ(n, 3u);  // endpgm terminates the walk
     std::vector<uint32_t> module;
-    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
+    CHECK(TranslatePsToSpirv(insts, n, GcnSpirvIntr{}, &module));
     CHECK(HasOpWord(module, 200u));  // OpNot on the inverted pair
     CHECK(HasOpWord(module, 62u));   // the exec store
+    CHECK(HasOpWord(module, 199u));  // OpBitwiseAnd with src0
 }
 
 TEST(gcn_spirv_ps_ttracedata_is_a_flow_noop) {
@@ -2199,8 +2249,8 @@ TEST(gcn_spirv_ps_ttracedata_is_a_flow_noop) {
     using namespace fl::shaders;
     static const uint32_t code[] = {
         0xBF960000u,  // s_ttracedata (the copy's measured op-22 no-op)
-        0x8AFE7E1Eu,  // s_not_b64 exec, exec
-        0xBF880001u,  // s_cbranch_execnz +1 -> d4
+        0x8AFE7E1Eu,  // s_andn2_b64 exec, s[30:31], exec
+        0xBF890001u,  // s_cbranch_execnz +1 -> d4
         0x7E000202u,  // v_mov_b32 v1, v2
         0xBF810000u,  // s_endpgm
     };

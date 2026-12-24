@@ -264,12 +264,21 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
     return inst;
 }
 
-uint32_t WalkInstructionsToEndpgm(const uint32_t* code, uint32_t maxDwords) {
+uint32_t WalkInstructionsToEndpgm(const uint32_t* code, uint32_t maxDwords,
+                                  bool keepForwardBranchTails) {
     uint32_t d = 0;
+    uint32_t lastForwardTarget = 0;
     while (d < maxDwords) {
         const GcnInst inst = DecodeInstruction(code + d, maxDwords - d);
-        if (inst.encoding == InstEncoding::SOPP && inst.opcode == 1) {
-            return d;
+        if (inst.encoding == InstEncoding::SOPP) {
+            if (inst.opcode == 1 && d >= lastForwardTarget) return d;
+            if (keepForwardBranchTails && (inst.opcode == 2 ||
+                                           (inst.opcode >= 4 && inst.opcode <= 9))) {
+                const auto offset = static_cast<int16_t>(inst.hex & 0xffffu);
+                const int64_t target = static_cast<int64_t>(d) + 1 + offset;
+                if (target > lastForwardTarget && target < maxDwords)
+                    lastForwardTarget = static_cast<uint32_t>(target);
+            }
         }
         d += inst.lengthDwords;
     }

@@ -300,7 +300,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         }
         // Canonicalize the unified space onto the 32-bit shapes.
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
-            (op == 321 || op == 331 || op == 343 || op == 349)) {
+            (op == 321 || op == 328 || op == 330 || op == 331 || op == 340 || op == 343 || op == 349)) {
             return c.EmitValueOp(inst, enc, op);
         }
         // The VOP3 window reuses the VOPC compare codes below 256.
@@ -707,8 +707,16 @@ struct FlowEmitter {
             const GcnInst* instp = InstAt(d);
             if (instp == nullptr) return false;
             const GcnInst& inst = *instp;
+            if (inst.encoding == InstEncoding::SOPP && inst.opcode == 1 &&
+                d + 1 < stop) {
+                c.w.EmitVoidOp(kOpReturn, nullptr, 0);
+                terminated = true;
+                ++d;
+                if (LabelFor(d) == 0) return false;
+                continue;
+            }
             if (inst.encoding == InstEncoding::SOPP &&
-                (inst.opcode >= 5 && inst.opcode <= 8)) {
+                (inst.opcode >= 4 && inst.opcode <= 9)) {
                 const FlowBranch* b = BranchAt(d);
                 if (b == nullptr) return false;
                 const uint32_t target = b->target;
@@ -718,18 +726,24 @@ struct FlowEmitter {
                 // OpBranchConditional.
                 uint32_t cond = 0;
                 switch (inst.opcode) {
-                case 5: {  // s_cbranch_vccz
+                case 4: {  // s_cbranch_scc0
+                    const uint32_t scc = c.Load(c.sccVar, c.tBool);
+                    cond = c.w.EmitOp(c.tBool, kOpLogicalNot, &scc, 1);
+                    break;
+                }
+                case 5: cond = c.Load(c.sccVar, c.tBool); break;
+                case 6: {  // s_cbranch_vccz
                     const uint32_t nz = c.CondBool(106);
                     cond = c.w.EmitOp(c.tBool, kOpLogicalNot, &nz, 1);
                     break;
                 }
-                case 6: cond = c.CondBool(106); break;
-                case 7: {  // s_cbranch_execz
+                case 7: cond = c.CondBool(106); break;
+                case 8: {  // s_cbranch_execz
                     const uint32_t nz = c.CondBool(126);
                     cond = c.w.EmitOp(c.tBool, kOpLogicalNot, &nz, 1);
                     break;
                 }
-                default: cond = c.CondBool(126); break;  // 8 = execnz
+                default: cond = c.CondBool(126); break;  // 9 = execnz
                 }
                 // A loop break joins the loop's declared merge block
                 // (shared by every break: legal). A plain conditional
@@ -914,6 +928,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             }
             return false;
         }
+        if (!em.StartBlock(instDwords[count])) return false;
         if (!em.pendingMerges.empty()) {
             // A trampoline whose target the walk never reached: the
             // plan promised a join that does not exist.

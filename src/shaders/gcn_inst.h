@@ -84,6 +84,7 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords);
 // Walk an instruction stream until S_ENDPGM (SOPP opcode 1); returns
 // the dword index of the s_endpgm, or maxDwords when none. Literal
 // dwords are consumed correctly.
-uint32_t WalkInstructionsToEndpgm(const uint32_t* code, uint32_t maxDwords);
+uint32_t WalkInstructionsToEndpgm(const uint32_t* code, uint32_t maxDwords,
+                                  bool keepForwardBranchTails = false);
 
 }  // namespace fl::shaders

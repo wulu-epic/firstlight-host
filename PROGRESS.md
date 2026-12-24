@@ -6935,3 +6935,94 @@ shows it filling - when the decode completes), the layers blend
 (blend states pending), the composite grades real content, the
 flip shows the menu. The gate = the CPU-emulation speed, not the
 GPU chain.
+
+## G12-386 - HDR producer admission and evidence correction
+
+The G12-350 final conclusion overstated GPU completion and misidentified a
+CPU-emulation bottleneck. The game runs native x86-64. G12-350k has 125
+large-read trace records and 216 delivery records, with no decode profile.
+G12-350d/k have nonzero ebd700 readbacks, a failed UI pass, and black sampled
+display output. The two texture-watch windows do not describe the whole image.
+
+| Cause | Supporting evidence | Contradicting or missing evidence | Test | Expected result | Cost |
+| --- | --- | --- | --- | --- | --- |
+| HDR producer rejected by topology gate | G12-350d:20914 and G12-350k:12817 show class 7, three vertices, live input | Host producer execution unverified | Admit routed triangle and run validation | 17ed700 becomes live for the next pass | One boot |
+| Loading delay blocks texture population | Successful reads and zero sampled windows | No CPU profile or full texture scan | Profile a stalled native thread and correlate with upload | Identify actual wait or work boundary | One captured stall |
+
+| Experiment | Result |
+| --- | --- |
+| Readability regression | The probe now checks both 64-byte windows before reading and limits periodic logging. The test rejects a partially readable second window. |
+| HDR admission regression | A live source admits the measured triangle or existing strip. Missing source and unsupported topology still reject. Build and CTest 5/5 pass. |
+| G12-386 validation | Real inputs launched with the UI route, atlas diagnostics, #11 diagnostic peel, and Vulkan validation. See logs/g12_386_hdr_route.log. |
+
+G12-386 reached the UI. The newly admitted producer wrote 17ed700 and the
+next pass consumed it (lines 10585–10600). Both the upstream 17e9b00 and
+the new output read zero in this capture. The next failed shader pair was
+VS 16da95700 / PS 16daac500 (line 10640, PARAM2 export). The display path
+also selected a 30x16 intermediate as its source and failed the 1920x1080
+readback (line 10683). No Vulkan validation or device loss was found.
+
+The flip source now retains the last eligible full-size BGRA8 target across
+smaller UI draws. Regression and CTest 5/5 passed. G12-387 reruns this
+selection with validation and enables instruction dumps for the next
+shader pair. See logs/g12_387_flip.log.
+
+G12-387 confirms the flip fix: display readback uses ebd700 and reports
+2,073,600 nonblack pixels (line 11066, first 8b8b8b8b). Luna compared the
+app-window captures in logs/g12_387_capture and found identical solid gray
+frames, with no recognizable menu. VS 16da95700 dumps PARAM0..2 and PS
+16daac500 reads attributes 0 and 1. The updated VS map admits all three
+exports, with CTest 5/5. The PS independently rejects s36 image epoch 0
+with s8 sampler (line 11020 range). Full resource provenance is pending.
+G12-387 instruction provenance confirms ac500 loads s36 image from table
+words 0..7, s16 image from words 8..15, s44 scalar buffer descriptor from
+words 24..27, and samples the original s0 image. G12-388 is collecting the
+actual guest table, rather than assuming the resources match another shader.
+See logs/g12_388_resources.log.
+
+G12-388 confirms VS 16da95700 translates. The PS table names 17ee300,
+17ee700 and 17ee900 (all RGBA16F, swapped red/blue), plus 128 bytes of
+constants via s44. The original s0 input is 17ed700. G12-389 advanced
+from missing s36 to missing s28, which references 17ee900. The flip still
+reads the gray ebd700 frame. G12-390 binds all three validated live images,
+the measured clamp sampler and the constants. The decoder regressions and
+CTest 5/5 pass. See logs/g12_390_mips.log for live verification.
+
+G12-390: PS 16daac500 translated to 12,942 words and built its pipeline
+(lines 11184–11200). The chain advanced to the LDR copy; its output and
+the resulting flip at 1799f00 were black (lines 11212 and 11263).
+Next failures were VS 16da97c00 PARAM3 and PS 16da8ae00 branch planning
+and VOP3 opcode 328 emission (lines 11213–11220). New bounded dumps
+target both shaders. No device loss or VUID was observed by Luna.
+
+G12-391 traces VS 16da97c00 PARAM0..3 and PS 16da8ae00 attributes 0..3.
+Its branch at d55 (bf84004f) is SCC0 and targets S_ENDPGM at d135.
+The former branch table was shifted by one from the Sea Islands ISA.
+Corrected SCC/VCC/EXEC branch conditions, allowed a branch to the stripped
+end instruction, and implemented SOP2 ANDN2 with its SCC result. Added
+PS V_BFE_U32, V_BFI_B32 and V_MAX3_F32 plus the paired varying map.
+The bounded CTest rerun passed 5/5. G12-392 is validating this broader
+translator change against real inputs in logs/g12_392_scc.log.
+
+G12-392 confirmed VS 16da97c00 translates with the expanded varying map.
+The SCC0 target d135 follows an earlier S_ENDPGM at d134; the second
+S_ENDPGM is at d138. The live decoder formerly discarded that alternate
+tail. It now keeps bounded forward branch targets within the shader blob,
+and the flow emitter ends the first branch with an explicit return.
+Synthetic alternate-tail regression and CTest 5/5 pass. G12-393 is live
+with validation in logs/g12_393_alt_exit.log.
+
+G12-393 kept the alternate PS exit and reached V_MAX3_F32 at d37,
+which uses absolute value for all three operands. The sampled display
+remained black. The MAX3 emitter now applies each absolute source
+modifier. The captured-word regression failed before the fix and all
+five CTest suites pass afterward. G12-394 rechecks the live shader and
+display in logs/g12_394_max3.log.
+
+G12-394 built VS 16da97c00 and PS 16da8ae00 (line 11200). The next full-size
+UI pass, PS 16dabfe00 / VS 16da9e900, reads 17d9c00 and targets ebd700.
+Translation reports missing image s24 with sampler s8 (line 11701).
+The sampled final target 17d9c00 read black. Luna observed no validation or
+device-loss markers. G12-395 records the descriptor table and automatically
+dumps bounded failed shader ISA with FL_FLOW_TRACE enabled. Rebuilt with
+CTest 5/5. See logs/g12_395_final_ui.log.

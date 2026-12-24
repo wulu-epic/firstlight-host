@@ -1,5 +1,6 @@
 #include "gpu/vulkan_draw.h"
 #include "gpu/nonzero_scan.h"
+#include "gpu/texture_watch.h"
 #include "gpu/vulkan_submit.h"
 #include "gpu/readback_capacity.h"
 #include "gpu/readback_format.h"
@@ -11,8 +12,10 @@
 #include <vector>
 
 TEST(vulkan_ui_compare_vertex_exports_second_varying) {
-    CHECK(fl::gpu::UiShaderNeedsSecondVarying(0x16da85100ull));
-    CHECK(!fl::gpu::UiShaderNeedsSecondVarying(0x16da98300ull));
+    CHECK_EQ(fl::gpu::UiShaderAdditionalParams(0x16da85100ull), 0x02u);
+    CHECK_EQ(fl::gpu::UiShaderAdditionalParams(0x16daac500ull), 0x06u);
+    CHECK_EQ(fl::gpu::UiShaderAdditionalParams(0x16da8de00ull), 0x7eu);
+    CHECK_EQ(fl::gpu::UiShaderAdditionalParams(0x16da98300ull), 0u);
 }
 
 TEST(vulkan_readback_r32_is_diagnostic_only) {
@@ -22,6 +25,19 @@ TEST(vulkan_readback_r32_is_diagnostic_only) {
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R8_UNORM, true), 1u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_B8G8R8A8_UNORM, false), 4u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16G16B16A16_SFLOAT, false), 8u);
+}
+
+TEST(vulkan_flip_readback_preserves_display_target_after_small_ui_draws) {
+    uint64_t page = 0;
+    const auto consider = [&](uint64_t candidate, uint32_t w, uint32_t h, VkFormat format) {
+        if (fl::gpu::CanReadbackDisplay(w, h, format)) page = candidate;
+    };
+    consider(1, 1920, 1080, VK_FORMAT_B8G8R8A8_UNORM);
+    consider(2, 30, 16, VK_FORMAT_B8G8R8A8_UNORM);
+    consider(3, 1920, 1080, VK_FORMAT_R16G16B16A16_SFLOAT);
+    CHECK_EQ(page, 1u);
+    consider(4, 1920, 1080, VK_FORMAT_UNDEFINED);
+    CHECK_EQ(page, 4u);
 }
 
 TEST(vulkan_ui_effect_decodes_table_and_rejects_short_scalar) {
@@ -38,6 +54,28 @@ TEST(vulkan_ui_effect_decodes_table_and_rejects_short_scalar) {
     CHECK(fl::gpu::DecodeUiEffectTable(table, 21).has_value());
     table[10] = 5;
     CHECK(!fl::gpu::DecodeUiEffectTable(table, 21).has_value());
+}
+
+TEST(vulkan_ui_mip_table_rejects_short_constants) {
+    uint32_t words[32]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        words[i * 8] = 0x10000 + i;
+        words[i * 8 + 1] = 0x1cc00000;
+        words[i * 8 + 3] = 0x94e00f2e;
+    }
+    words[24] = 0x200000;
+    words[25] = 0x00100000;
+    words[26] = 8;
+    words[27] = 0x20077fac;
+    const auto resources = fl::gpu::DecodeUiMipTable(words);
+    CHECK(resources.has_value());
+    CHECK_EQ(resources->images[1].baseAddress, 0x1000100u);
+    CHECK_EQ(resources->scalar.ByteSize(), 128u);
+    words[19] = 0;
+    CHECK(!fl::gpu::DecodeUiMipTable(words).has_value());
+    words[19] = 0x94e00f2e;
+    words[26] = 7;
+    CHECK(!fl::gpu::DecodeUiMipTable(words).has_value());
 }
 
 TEST(vulkan_ui_gather_table_decodes_both_images_and_scalar) {
@@ -158,4 +196,22 @@ TEST(vulkan_title_probe_uses_eight_bytes_for_float16_target) {
     CHECK_EQ(fl::gpu::VulkanDrawRenderer::ScalarProbePixelBytes(plan), 4u);
     plan.color0.info = 0;
     CHECK_EQ(fl::gpu::VulkanDrawRenderer::ScalarProbePixelBytes(plan), 0u);
+}
+TEST(texture_watch_checks_both_windows_before_reading) {
+    constexpr size_t mid = 4096;
+    std::vector<uint32_t> words(mid / 4 + 16, 0);
+    const auto base = reinterpret_cast<uintptr_t>(words.data());
+    auto truncated = [&](uintptr_t address, size_t bytes) {
+        return address - base + bytes <= mid + 4;
+    };
+    CHECK(!fl::gpu::ReadTextureWatch(base, mid, truncated).has_value());
+    auto complete = [&](uintptr_t address, size_t bytes) {
+        return address - base + bytes <= words.size() * sizeof(uint32_t);
+    };
+    CHECK(fl::gpu::ReadTextureWatch(base, mid, complete)->zero);
+    words.back() = 1;
+    const auto sample = fl::gpu::ReadTextureWatch(base, mid, complete);
+    CHECK(sample.has_value());
+    CHECK(!sample->zero);
+    CHECK_EQ(sample->mid, 1u);
 }

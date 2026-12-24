@@ -14,9 +14,9 @@ namespace {
 
 // SOPP 0..26 (complete family).
 const char* const kSoppNames[27] = {
-    "S_NOP",          "S_ENDPGM",       "S_BRANCH",       "S_CBRANCH_SCC0",
-    "S_CBRANCH_SCC1", "S_CBRANCH_VCCZ", "S_CBRANCH_VCCNZ", "S_CBRANCH_EXECZ",
-    "S_CBRANCH_EXECNZ", "S_CBRANCH",    "S_BARRIER",      "S_SETKILL",
+    "S_NOP",          "S_ENDPGM",       "S_BRANCH",       nullptr,
+    "S_CBRANCH_SCC0", "S_CBRANCH_SCC1", "S_CBRANCH_VCCZ", "S_CBRANCH_VCCNZ",
+    "S_CBRANCH_EXECZ", "S_CBRANCH_EXECNZ", "S_BARRIER",   "S_SETKILL",
     "S_WAITCNT",      "S_SETHALT",      "S_SLEEP",        "S_SETPRIO",
     "S_SENDMSG",      "S_SENDMSGHALT",  "S_TRAP",         "S_ICACHE_INV",
     "S_INCPERFLEVEL", "S_DECPERFLEVEL", "S_TTRACEDATA",   "S_CBRANCH_CDBG_SCC0",

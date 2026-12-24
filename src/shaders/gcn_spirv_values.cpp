@@ -532,6 +532,50 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &sum, 1));
             return true;
         }
+        if (op == 328) {  // v_bfe_u32
+            if (Vop3HasModifiers(inst)) return false;
+            const uint32_t value = SrcU32(inst, 0, &ok);
+            const uint32_t offset = SrcU32(inst, 1, &ok);
+            const uint32_t width = SrcU32(inst, 2, &ok);
+            if (!ok) return false;
+            const uint32_t mask = w.ConstU32(tU32, 31);
+            const uint32_t offsetOps[] = {offset, mask};
+            const uint32_t widthOps[] = {width, mask};
+            const uint32_t shift[] = {value, w.EmitOp(tU32, kOpBitwiseAnd, offsetOps, 2)};
+            const uint32_t extract[] = {w.EmitOp(tU32, kOpShiftRightLogical, shift, 2),
+                w.ConstU32(tU32, 0), w.EmitOp(tU32, kOpBitwiseAnd, widthOps, 2)};
+            const uint32_t bits = w.EmitOp(tU32, kOpBitFieldUExtract, extract, 3);
+            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &bits, 1));
+            return true;
+        }
+        if (op == 330) {  // v_bfi_b32
+            if (Vop3HasModifiers(inst)) return false;
+            const uint32_t mask = SrcU32(inst, 0, &ok);
+            const uint32_t a = SrcU32(inst, 1, &ok);
+            const uint32_t b = SrcU32(inst, 2, &ok);
+            if (!ok) return false;
+            const uint32_t lhs[] = {mask, a};
+            const uint32_t rhs[] = {w.EmitOp(tU32, kOpNot, &mask, 1), b};
+            const uint32_t combine[] = {w.EmitOp(tU32, kOpBitwiseAnd, lhs, 2),
+                                        w.EmitOp(tU32, kOpBitwiseAnd, rhs, 2)};
+            const uint32_t bits = w.EmitOp(tU32, kOpBitwiseOr, combine, 2);
+            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &bits, 1));
+            return true;
+        }
+        if (op == 340) {  // v_max3_f32
+            constexpr uint64_t absMask = 7ull << 8;
+            if ((inst.hex & kVop3ModifierMask & ~absMask) != 0) return false;
+            uint32_t args[3]{};
+            for (unsigned i = 0; i < 3; ++i) {
+                args[i] = SrcF32(inst, i, &ok);
+                if (!ok) return false;
+                if ((inst.hex & (1ull << (8 + i))) != 0)
+                    args[i] = ExtInst1(tF32, kGlslFAbs, args[i]);
+            }
+            VStore(inst.dst[0].code, ExtInst2(tF32, kGlslFMax,
+                ExtInst2(tF32, kGlslFMax, args[0], args[1]), args[2]));
+            return true;
+        }
         if (op == 321) {  // v_mad_f32: src0 * src1 + src2
             constexpr uint64_t kAbsSrc0 = 1ull << 8;
             constexpr uint64_t kAbsSrc1 = 1ull << 9;
@@ -951,17 +995,8 @@ bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
             SStoreHi(dst, w.EmitOp(tU32, kOpSelect, selHi, 3));
             return true;
         }
-        case 21: {  // s_not_b64: dst = ~src0 (the writer's second
-                    // sample loop inverts the exec mask: G12-331)
-            if ((dst & 1u) != 0 ||
-                (dst >= 104 && dst != 106 && dst != 126)) return false;
-            uint32_t aLo = 0, aHi = 0;
-            if (!ScalarPair(inst, 0, &aLo, &aHi)) return false;
-            SStore(dst, w.EmitOp(tU32, kOpNot, &aLo, 1));
-            SStoreHi(dst, w.EmitOp(tU32, kOpNot, &aHi, 1));
-            return true;
-        }
         case 15:   // s_and_b64
+        case 21:   // s_andn2_b64: src0 & ~src1
         case 23:   // s_orn2_b64: src0 | ~src1
         case 27: {  // s_nor_b64: ~(src0 | src1)
             if ((dst & 1u) != 0 ||
@@ -975,13 +1010,14 @@ bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
                 const uint32_t opsHi[2] = {aHi, bHi};
                 rLo = w.EmitOp(tU32, kOpBitwiseAnd, ops, 2);
                 rHi = w.EmitOp(tU32, kOpBitwiseAnd, opsHi, 2);
-            } else if (inst.opcode == 23) {
+            } else if (inst.opcode == 21 || inst.opcode == 23) {
                 const uint32_t nb = w.EmitOp(tU32, kOpNot, &bLo, 1);
                 const uint32_t nbHi = w.EmitOp(tU32, kOpNot, &bHi, 1);
                 const uint32_t ops[2] = {aLo, nb};
                 const uint32_t opsHi[2] = {aHi, nbHi};
-                rLo = w.EmitOp(tU32, kOpBitwiseOr, ops, 2);
-                rHi = w.EmitOp(tU32, kOpBitwiseOr, opsHi, 2);
+                const auto op = inst.opcode == 21 ? kOpBitwiseAnd : kOpBitwiseOr;
+                rLo = w.EmitOp(tU32, op, ops, 2);
+                rHi = w.EmitOp(tU32, op, opsHi, 2);
             } else {
                 const uint32_t ops[2] = {aLo, bLo};
                 const uint32_t opsHi[2] = {aHi, bHi};
@@ -992,6 +1028,10 @@ bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
             }
             SStore(dst, rLo);
             SStoreHi(dst, rHi);
+            const uint32_t halves[] = {rLo, rHi};
+            const uint32_t nonzero[] = {w.EmitOp(tU32, kOpBitwiseOr, halves, 2),
+                                        w.ConstU32(tU32, 0)};
+            w.OpStore(sccVar, w.EmitOp(tBool, kOpINotEqual, nonzero, 2));
             return true;
         }
         default:

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <mutex>
 
 namespace fl::hle {
 namespace {
@@ -58,6 +59,9 @@ bool AtlasProgramTraceEnabled(uint64_t addr) {
         0x16da8e800ull,
         0x16da8e400ull,
         0x16da85100ull,
+        // The first shader pair after the newly admitted HDR triangle.
+        0x16da95700ull, 0x16daac500ull,
+        0x16da97c00ull, 0x16da8ae00ull,
     };
     bool target = false;
     for (const uint64_t program : kPrograms) target |= program == addr;
@@ -113,7 +117,7 @@ void LogShaderContainerPrefix(const char* stage, uint64_t addr) {
 } // namespace
 
 void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
-                       uint32_t rsrc2, bool bypassCap) {
+                       uint32_t rsrc2, bool bypassCap, bool translationFailure) {
     // Bounded + deduped per stage: the emitters re-fire every frame
     // with the same programs (plain arrays; the render thread is the
     // only emitter in practice, races are a duplicate dump at worst).
@@ -123,28 +127,35 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     static uint64_t seenPs[4] = {};
     static uint64_t tracedVs[32] = {};
     static uint64_t tracedPs[32] = {};
+    static std::mutex dumpHistoryMutex;
     const bool isPs = stage[0] == 'P';
-    if (bypassCap) {
-        if (!AtlasProgramTraceEnabled(addr)) return;
-        uint64_t* traced = isPs ? tracedPs : tracedVs;
-        for (int k = 0; k < 32; ++k) {
-            if (traced[k] == addr) return;
-            if (traced[k] == 0) {
-                traced[k] = addr;
-                break;
+    {
+        std::lock_guard lock(dumpHistoryMutex);
+        if (bypassCap || translationFailure) {
+            if (!translationFailure && !AtlasProgramTraceEnabled(addr)) return;
+            uint64_t* traced = isPs ? tracedPs : tracedVs;
+            bool added = false;
+            for (int k = 0; k < 32; ++k) {
+                if (traced[k] == addr) return;
+                if (traced[k] == 0) {
+                    traced[k] = addr;
+                    added = true;
+                    break;
+                }
             }
-        }
-    } else {
-        unsigned& cap = isPs ? dumpedPs : dumpedVs;
-        uint64_t* seen = isPs ? seenPs : seenVs;
-        for (int k = 0; k < 4; ++k) {
-            if (seen[k] == addr) return;  // already dumped this address
-            if (seen[k] == 0) {
-                seen[k] = addr;
-                break;
+            if (!added) return;
+        } else {
+            unsigned& cap = isPs ? dumpedPs : dumpedVs;
+            uint64_t* seen = isPs ? seenPs : seenVs;
+            for (int k = 0; k < 4; ++k) {
+                if (seen[k] == addr) return;  // already dumped this address
+                if (seen[k] == 0) {
+                    seen[k] = addr;
+                    break;
+                }
             }
+            if (++cap > 3) return;
         }
-        if (++cap > 3) return;
     }
     if (!fl::hle::ReadableRange(addr, 8192)) {
         FL_LOG("[g4-prog] %s @%llx unreadable", stage,
@@ -265,7 +276,7 @@ bool TranslateProgram(uint64_t addr, bool isPs,
         return false;
     }
     const uint32_t endpgmAt =
-        fl::shaders::WalkInstructionsToEndpgm(w, tailAt);
+        fl::shaders::WalkInstructionsToEndpgm(w, tailAt, isPs);
     std::vector<fl::shaders::GcnInst> isa;
     isa.reserve(endpgmAt);
     for (uint32_t d = 0; d < endpgmAt;) {
