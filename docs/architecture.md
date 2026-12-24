@@ -113,9 +113,14 @@ fail closed (a pass is skipped loudly, never guessed).
 
 The live shader reader is bounded by the OrbShdr header search.
 The shader cache distinguishes stages and hashes complete decoded
-instructions and separately consumed literals.
+instructions, separately consumed literals, and the selected guest color
+export. The host pipeline identity includes VS, PS, kind, topology, and
+the selected export.
 
 The PS translator can also declare R32_UINT uniform texel buffers
 for immediate scalar buffer loads. Callers provide the binding
-for the V# SGPR group. The draw plan stores CB0 layout registers
-and exact dimensions from the GNM extent hint when present.
+for the V# SGPR group. The draw plan stores CB0 and CB1 layout registers,
+the color target mask, and exact dimensions from the GNM extent hints.
+The measured unblended fullscreen display writer runs its independent
+R16 color1 export through the single-attachment draw path. The next
+pass samples that live target through the point-sampled R16 route.

@@ -235,6 +235,37 @@ TEST(draw_executor_captures_color_extent_only_after_target_setup) {
     CHECK_EQ(exec.plans()[1].color0.height, 0u);
 }
 
+TEST(draw_executor_snapshots_the_secondary_color_target) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x08e, {0x1f});
+    SetContext(cb, 0x318, {0x34500, 0x120, 0x3500, 0, 0x8828,
+                          0x1ce, 0, 0, 0, 0, 0});
+    cb.insert(cb.end(), {0xc0001000, (1080u << 16) | 1920u});
+    SetContext(cb, 0x327, {0x45600, 0x121, 0x3600, 0, 0x40708,
+                          0x1ce, 0, 0, 0, 0, 0, 0, 0, 0});
+    cb.insert(cb.end(), {0xc0001000, (1080u << 16) | 1920u});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x327, {0});
+    SetContext(cb, 0x08e, {0xf});
+    DrawIndexAuto(cb, 3);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    const auto& first = exec.plans()[0];
+    CHECK_EQ(first.mrtBasePage, 0x34500u);
+    CHECK_EQ(first.color0.width, 1920u);
+    CHECK_EQ(first.mrt1BasePage, 0x45600u);
+    CHECK_EQ(first.color1.width, 1920u);
+    CHECK_EQ(first.color1.height, 1080u);
+    CHECK_EQ(first.color1.info, 0x40708u);
+    CHECK_EQ(first.colorTargetMask, 0x1fu);
+    const auto& second = exec.plans()[1];
+    CHECK_EQ(second.mrt1BasePage, 0u);
+    CHECK_EQ(second.color1.width, 0u);
+    CHECK_EQ(second.colorTargetMask, 0xfu);
+}
+
 TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {
     std::vector<uint32_t> cb{Type3Header(2, 0x79), 0x241, 0, 4};
     SetContext(cb, 0x1e0, {0x40000504});

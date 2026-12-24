@@ -151,6 +151,7 @@ add_library(fl_host STATIC
   src/gpu/vulkan_draw_canary_menu11.cpp
   src/gpu/vulkan_draw_res.cpp
   src/gpu/vulkan_draw_chain_res.cpp
+  src/gpu/vulkan_draw_chain_ui.cpp
   src/gpu/vulkan_draw_pipe.cpp
   src/gpu/vulkan_draw_chain.cpp
   src/gpu/vulkan_draw_chain_atlas.cpp

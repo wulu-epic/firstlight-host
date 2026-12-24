@@ -59,6 +59,8 @@ void VulkanDrawRenderer::DestroyChainTargets() {
       rt_.vkDestroyImageView(device_, t.swapView, nullptr);
     if (t.monoView != VK_NULL_HANDLE)
       rt_.vkDestroyImageView(device_, t.monoView, nullptr);
+    if (t.srgbView != VK_NULL_HANDLE)
+      rt_.vkDestroyImageView(device_, t.srgbView, nullptr);
     if (t.view != VK_NULL_HANDLE)
       rt_.vkDestroyImageView(device_, t.view, nullptr);
     if (t.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, t.img, nullptr);
@@ -94,7 +96,8 @@ VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
                       VK_IMAGE_USAGE_SAMPLED_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                       VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                  &t.img, &t.mem)) {
+                  &t.img, &t.mem, format == VK_FORMAT_B8G8R8A8_UNORM
+                      ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0)) {
     return nullptr;
   }
   VkImageViewCreateInfo vi{

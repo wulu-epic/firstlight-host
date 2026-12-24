@@ -7026,3 +7026,65 @@ The sampled final target 17d9c00 read black. Luna observed no validation or
 device-loss markers. G12-395 records the descriptor table and automatically
 dumps bounded failed shader ISA with FL_FLOW_TRACE enabled. Rebuilt with
 CTest 5/5. See logs/g12_395_final_ui.log.
+
+G12-395 mapped PS 16dabfe00: s0 is the inline BGRA entry. Table +0,
++8, +16 and +24 contain images 1867f00, 1855900, 188b600 and 186fe80.
+They map to s24 epoch 1, s24 epoch 0, s32 and s16. s40 uses the table
+point sampler with the degamma bit set. The new resource path validates
+all live images and uses sRGB views for the two degamma BGRA8 inputs.
+No host producer was observed for the two fmt2/7 inputs in G12-395.
+G12-396 looks for those producer plans and reports the first missing or
+incompatible target. Resource fixture and CTest 5/5 pass.
+See logs/g12_396_final_bindings.log.
+
+G12-396 passed PS 16dabfe00 resource declaration, then rejected the
+absolute-source V_SQRT_F32 at d45. The narrow modifier fix and captured-word
+regression pass. Raw UI readback now supports R16 and RG16 float targets
+while the final display readback remains BGRA8. PC build and CTest 5/5 pass.
+G12-397 is live in logs/g12_397_sqrt.log. The packet stream shows a
+186fe80 draw sampling 188b600, with no observed host writer for 188b600.
+
+### G12-397–399 final UI R16 inputs
+
+| Cause | Supporting evidence | Contradicting evidence | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| The host omits the second display writer attachment | G12-398 SET_CONTEXT 0x327 binds 188b600 before #41. PS 16da88700 exports targets 1 and 0. | G12-397 observes no color0 writer for this address. | Snapshot color1 and run independent fullscreen export into its captured target. | A valid R16 image becomes available for #44 and PS 16dabfe00. | One live boot. |
+| Guest uploads provide the R16 data | Both descriptor addresses are mapped for CPU reads. | G12-398 logical byte ranges are zero and no upload was observed. | Track address references alongside the final input census. | Upload packet or nonzero CPU-backed data before sampling. | One live boot. |
+| Draw #44 needs the live R16 route | #44 names 188b600 as input and R16 attachment 186fe80 as output. Original BC route skips it. | No live input in G12-397/398. | Route the measured R16 descriptor through the point-sampled live target path. | Draw #44 writes 186fe80 in the same frame. | Same boot. |
+
+Luna verified that G12-397 built PS 16dabfe00 at line 11835. The first
+failure was absent R16 page 188b600 at line 11837. The RG16 1855900
+readback is nonzero at line 11149. The display readback remains black.
+G12-398 lines 10985–10993 tie 188b600 to CB_COLOR1_BASE before draw #41;
+the later ACQUIRE_MEM packet refers to the same page. The PS 16da88700
+ISA at d154/d156 exports MRT1 and MRT0. Lines 12042–12043 show zero
+guest bytes over the logical R16 range of each input.
+
+G12-399 captures both color attachments and their target mask. The host
+selects each guest color export independently for the measured unblended
+fullscreen writer, and routes #44 with a matching R16 source and target.
+Synthetic attachment snapshot, output-store and prefilter-route fixtures
+pass, with Clang and CTest 5/5. Live log is logs/g12_399_mrt1.log.
+
+G12-399 confirms color1 info `40708`, extent 1920x1080, target mask `ff`
+and blend `0` at line 10826. The isolated writer submits successfully to
+188b600 at line 11379. Draw #43 then reaches the 32-image bound allocating
+1867f00 (lines 11384–11385). The final pass reports that missing +0 image
+at line 11953. Luna observes black flip readback and no device loss or
+validation errors. G12-400 increases the bounded pool to 48 and enables
+one raw prefilter readback for 186fe80. Clang and CTest 5/5 pass.
+
+G12-400 stayed in the pre-UI loader loop for over 60 seconds. The same
+binary in G12-401 writes 188b600 (line 11270), creates 1867f00, and reads
+2,073,600/2,073,600 nonzero halfwords from 186fe80 (line 11280). The
+final UI compositor PS 16dabfe00 executes (line 11986). The next draw,
+PS 16da90200 sampling the 64x64 R8 cbf9d0 texture, first rejects an s20
+load at d6 (line 11859). The flip succeeds with black readback and Luna
+verifies black captures 00000 and 00004 in logs/g12_401_capture.
+
+G12-402 traces the cbf9d0 draw's s12 table. Its PS uses the table at
+d2 and d7, then dereferences V#s at s12 and s20. The translation maps
+these sites separately and lowers V_SIN_F32 from turns to radians per
+the AMD Sea Islands ISA. The synthetic sine regression failed before
+the fix and passes afterward. Runtime execution remains guarded until
+the two guest buffers are verified and bound. Clang and CTest 5/5 pass.

@@ -59,6 +59,11 @@ struct DrawPlan {
     uint32_t psRsrc1 = 0;  // SH rel 0x0A (SPI_SHADER_PGM_RSRC1_PS)
     uint32_t mrtBasePage = 0;         // CTX rel 0x318 (CB_COLOR0_BASE)
     ColorBufferLayout color0;        // CTX rel 0x319..0x31d
+    uint32_t mrt1BasePage = 0;        // CTX rel 0x327 (CB_COLOR1_BASE)
+    ColorBufferLayout color1;        // CTX rel 0x328..0x32c
+    uint32_t colorTargetMask = 0;    // CTX rel 0x08e (CB_TARGET_MASK)
+    uint32_t colorExportTarget = 0;  // Selected output for an isolated host draw
+    uint32_t blendControl1 = 0;     // CTX rel 0x1e1
     uint32_t primitiveType = 0;     // UCONFIG rel 0x242
     uint32_t blendControl = 0;      // CTX rel 0x1e0
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
@@ -95,6 +100,7 @@ class FrameExecutor : public ICommandSink {
     DrawPlan state_{};
     uint64_t indirectBaseAddress_ = 0;
     bool expectColorExtent_ = false;
+    bool expectColor1Extent_ = false;
     std::vector<DrawPlan> plans_;
 };
 

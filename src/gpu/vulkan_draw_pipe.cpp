@@ -30,10 +30,11 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       ResolveDrawTopology(job_.plan.primitiveType, kind == InputKind::Movie);
   if ((psAddr == 0x16daa0000ull || psAddr == 0x16da8e800ull ||
        psAddr == 0x16da8e400ull || psAddr == 0x16da85100ull ||
-       psAddr == 0x16daac500ull || psAddr == 0x16dabfe00ull) &&
+       psAddr == 0x16daac500ull || psAddr == 0x16dabfe00ull || psAddr == 0x16da90200ull) &&
       kind == InputKind::Chain) {
-    static bool tableLogged[6] = {};
-    bool& logged = tableLogged[psAddr == 0x16dabfe00ull ? 5 :
+    static bool tableLogged[7] = {};
+    bool& logged = tableLogged[psAddr == 0x16da90200ull ? 6 :
+                               psAddr == 0x16dabfe00ull ? 5 :
                                psAddr == 0x16daac500ull ? 4 :
                                psAddr == 0x16da85100ull ? 3 :
                                psAddr == 0x16da8e400ull ? 2 :
@@ -59,7 +60,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   }
   if (!topology) return false;
   const auto key = DrawPipelineKey(
-      vsAddr, psAddr, static_cast<uint64_t>(kind), *topology);
+      vsAddr, psAddr, static_cast<uint64_t>(kind), *topology, job_.plan.colorExportTarget);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) {
@@ -103,6 +104,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
          vsWords.size());
   const fl::shaders::PsResourceBinding scalarBinding{0, kScalarBufferBinding};
   fl::shaders::GcnSpirvIntr psIface{};
+  psIface.colorExportTarget = job_.plan.colorExportTarget;
   constexpr fl::shaders::PsResourceBinding image{0, 0};
   constexpr fl::shaders::PsResourceBinding sampler{8, 1};
   // The chain PS family (investigation 11, the per-program doctrine):
@@ -197,13 +199,27 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   static constexpr fl::shaders::PsResourceBinding kUiCompareScalars[] = {{12, 8}};
   static constexpr fl::shaders::PsResourceBinding kUiMipImages[] = {{0, 0}, {16, 4}, {36, 6}, {28, 7}};
   static constexpr fl::shaders::PsResourceBinding kUiMipScalars[] = {{12, 8}, {44, 11}};
+  static constexpr fl::shaders::PsResourceBinding kUiFinalImages[] = {
+      {0, 0}, {24, 4, 0}, {32, 6}, {16, 7}, {24, 12, 1}};
+  static constexpr fl::shaders::PsResourceBinding kUiFinalSamplers[] = {{8, 1}, {40, 9}};
+  static constexpr fl::shaders::PsResourceBinding kUiFinalScalars[] = {{12, 8}};
+  static constexpr fl::shaders::PsResourceBinding kUiTileScalars[] = {
+      {12, 8, 0, false, 2}, {12, 8, 0, false, 7}, {12, 11}, {20, 10}};
   if (kind == InputKind::Scalar) {
     psIface.scalarBuffers = std::span(&scalarBinding, 1);
   } else if (kind == InputKind::Sampled) {
     psIface.images = std::span(&image, 1);
     psIface.samplers = std::span(&sampler, 1);
   } else if (kind == InputKind::Chain) {
-    if (psAddr == 0x16daac500ull) {
+    if (psAddr == 0x16da90200ull) {
+      psIface.images = kCompositeImages;
+      psIface.samplers = kChainSamplers;
+      psIface.scalarBuffers = kUiTileScalars;
+    } else if (psAddr == 0x16dabfe00ull) {
+      psIface.images = kUiFinalImages;
+      psIface.samplers = kUiFinalSamplers;
+      psIface.scalarBuffers = kUiFinalScalars;
+    } else if (psAddr == 0x16daac500ull) {
       psIface.images = kUiMipImages;
       psIface.samplers = kChainSamplers;
       psIface.scalarBuffers = kUiMipScalars;

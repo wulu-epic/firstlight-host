@@ -261,9 +261,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
         }
         if (rendered >= kMaxPasses) break;
-        if (AtlasRouteTraceEnabled() && plan.mrtBasePage == 0x17ed700u) {
-            static unsigned probes = 0;
-            if (probes++ < 4) {
+        const int traceTarget = plan.mrtBasePage == 0x17ed700u ? 0 :
+                                plan.mrtBasePage == 0x186fe80u ? 1 :
+                                plan.mrtBasePage == 0x188b600u ? 2 : -1;
+        if (AtlasRouteTraceEnabled() && traceTarget >= 0) {
+            static unsigned probes[3]{};
+            if (probes[traceTarget]++ < 4) {
                 const auto route = fl::gpu::RouteChainPass(plan);
                 FL_LOG("[g12-ui-producer] ps=%llx vs=%llx mrt=%x input=%llx cls=%u "
                        "chain=%d atlas=%d producer=%d source-live=%d prim=%u count=%u "
@@ -650,6 +653,18 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             break;
         }
         if (route.cls == fl::gpu::ChainPassClass::kHdrFilter) sawHdrFilter = true;
+        if (const auto secondary = fl::gpu::IsolateDisplayWriterColor1(plan, route)) {
+            auto secondaryRoute = route;
+            secondaryRoute.targetPage = secondary->mrtBasePage;
+            const bool written = renderer.RenderChainPass(*secondary, secondaryRoute);
+            static unsigned logged = 0;
+            if (logged++ < 4) {
+                FL_LOG("[g12-r16-writer] ps=%llx page=%x written=%d",
+                       static_cast<unsigned long long>(secondary->psProgramAddress),
+                       secondary->mrtBasePage, written);
+            }
+            if (!written) break;
+        }
         renderedTrace[rendered] = {static_cast<unsigned>(route.cls), route.inputPage,
                                    plan.mrtBasePage, plan.psProgramAddress};
         // G12-205: the fill pass's own output census - its result is
@@ -748,7 +763,10 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             // frame's ebd700), so the class-level early draws all
             // read the pre-UI state. The 512/4096/16384 keys catch
             // the composites after the UI cascade has been running.
-            if (draw == 1 || pageFirst || (AtlasRouteTraceEnabled() &&
+            static bool r16PrefilterRead = false;
+            const bool r16Prefilter = route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
+                route.texDataFormat == 2 && !std::exchange(r16PrefilterRead, true);
+            if (draw == 1 || pageFirst || r16Prefilter || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
                                draw == 512 || draw == 2048)) ||
                 (route.cls == fl::gpu::ChainPassClass::kComposite &&
@@ -763,15 +781,14 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 // and writer write BGRA8 pages).
                 const auto targetFormat = fl::gpu::ProduceVkFormat(
                     (plan.color0.info >> 2) & 31, (plan.color0.info >> 8) & 7);
-                const bool fmt16 = targetFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
-                const bool fmt8 = route.cls == fl::gpu::ChainPassClass::kUiDraw &&
-                    (targetFormat == VK_FORMAT_R8_UNORM || targetFormat == VK_FORMAT_R8_UINT);
+                const bool rawUi = route.cls == fl::gpu::ChainPassClass::kUiDraw || r16Prefilter;
+                const size_t pixelBytes = fl::gpu::ReadbackPixelBytes(targetFormat, rawUi);
                 const size_t readBytes =
-                    size_t{rw} * rh * (fmt16 ? 8u : fmt8 ? 1u : 4u);
+                    size_t{rw} * rh * (pixelBytes ? pixelBytes : 4u);
                 std::vector<uint16_t> pixels((readBytes + 1) / 2);
                 if (renderer.ChainReadback(plan.mrtBasePage, pixels.data(),
                                            readBytes, rw, rh,
-                                           route.cls == fl::gpu::ChainPassClass::kUiDraw)) {
+                                           rawUi)) {
                     size_t nonzero = 0;
                     for (uint16_t v : pixels) nonzero += v != 0;
                     uint64_t hash = 1469598103934665603ull;

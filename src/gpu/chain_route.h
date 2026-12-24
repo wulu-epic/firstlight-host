@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "gpu/draw_executor.h"
 
@@ -63,6 +64,8 @@ struct ChainRoute {
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);
+std::optional<DrawPlan> IsolateDisplayWriterColor1(const DrawPlan& plan,
+                                                   const ChainRoute& route);
 
 inline bool CanExecuteHdrAtlasDraw(const DrawPlan& plan, bool sourceLive) {
     return sourceLive && (IsTitleAtlasPass(plan) || IsTitleProducerPass(plan));

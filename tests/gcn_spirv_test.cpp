@@ -1090,6 +1090,51 @@ TEST(gcn_spirv_ps_pack_f16_and_exp) {
     CHECK(HasOpWord(m, 62));  // OpStore (the output variable)
 }
 
+TEST(gcn_spirv_ps_sine_converts_turns_to_radians) {
+    const uint32_t code[] = {0x7e006b00u, 0xf8001801u, 0, 0xbf810000u};
+    GcnInst insts[64];
+    CHECK_EQ(DecodeAll(code, 4, insts), 2u);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 2, GcnSpirvIntr{}, &module));
+    uint32_t radiansFactor = 0;
+    uint32_t radians = 0;
+    bool sinUsesRadians = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const auto opcode = module[i] & 0xffffu;
+        if (opcode == 43u && module[i + 3] == 0x40c90fdbu) radiansFactor = module[i + 2];
+        if (opcode == 133u && radiansFactor && module[i + 4] == radiansFactor)
+            radians = module[i + 2];
+        if (opcode == 12u && module[i + 4] == 13u && radians && module[i + 5] == radians)
+            sinUsesRadians = true;
+    }
+    CHECK(sinUsesRadians);
+}
+
+TEST(gcn_spirv_ps_only_emits_the_selected_color_export) {
+    const uint32_t code[] = {0xF800000Fu, 0, 0xF800181Fu, 0, 0xBF810000u};
+    GcnInst insts[64];
+    CHECK_EQ(DecodeAll(code, 5, insts), 2u);
+    CHECK_EQ(insts[1].expTarget, 1u);
+    GcnSpirvIntr iface;
+    for (uint32_t target = 0; target <= 1; ++target) {
+        iface.colorExportTarget = target;
+        std::vector<uint32_t> module;
+        CHECK(TranslatePsToSpirv(insts, 2, iface, &module));
+        uint32_t output = 0;
+        uint32_t stores = 0;
+        for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+            const auto opcode = module[i] & 0xffffu;
+            if (opcode == 59u && module[i + 3] == 3u) output = module[i + 2];
+            if (opcode == 62u && output != 0 && module[i + 1] == output) ++stores;
+        }
+        CHECK(output != 0);
+        CHECK_EQ(stores, 1u);
+    }
+    iface.colorExportTarget = 2;
+    std::vector<uint32_t> module;
+    CHECK(!TranslatePsToSpirv(insts, 2, iface, &module));
+}
+
 TEST(gcn_spirv_rejects_unknown_opcode) {
     // VOP3 350 (v_cvt_pk_u8_f32) is outside the PS subset.
     static const uint32_t code[] = {
@@ -1246,7 +1291,7 @@ TEST(gcn_spirv_ps_sqrt_emits_glsl_sqrt) {
     CHECK(found);
     inst.encoding = fl::shaders::InstEncoding::VOP3;
     inst.opcode = 435;
-    inst.hex = 1ull << 8;
+    inst.hex = 1ull << 59;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
 }
 
@@ -1969,6 +2014,22 @@ TEST(gcn_spirv_ps_max3_applies_each_absolute_source_modifier) {
     for (size_t i = 5; i < module.size(); i += module[i] >> 16)
         if ((module[i] & 0xffffu) == 12 && module[i + 4] == 4) ++absCount;
     CHECK_EQ(absCount, 3u);
+}
+
+TEST(gcn_spirv_ps_sqrt_applies_absolute_source_modifier) {
+    const uint32_t code[] = {0xd3660108, 0x0000010b};
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t absolute = 0;
+    bool usesAbsolute = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) != 12) continue;
+        if (module[i + 4] == 4) absolute = module[i + 2];
+        if (module[i + 4] == 31 && absolute && module[i + 5] == absolute)
+            usesAbsolute = true;
+    }
+    CHECK(usesAbsolute);
 }
 
 TEST(gcn_spirv_ps_scalar_loads_can_bind_distinct_instruction_sites) {

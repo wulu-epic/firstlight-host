@@ -3,13 +3,14 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-395 launched. Clang build and CTest 5/5 passed.
+- **Last synced:** G12-402 launched. Clang build and CTest 5/5 passed.
   Review baseline 331455d.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G11_PEEL=1, FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1.
 - **Milestone:** The flip reads successfully. G12-387 presented solid gray.
   G12-390 advanced to 1799f00 and presented near-black. Luna verified both
-  captures. Neither shows a recognizable menu.
+   captures. G12-401 reached the final compositor and still displays
+   black according to Luna's window captures.
   These runs did not reproduce the original device loss with
   diagnostic flags enabled. The #11 one-iteration peel remains a diagnostic.
 - **Boot variance:** Some boots loop before UI. G385 waits in loader state 10;
@@ -35,15 +36,28 @@ native x86-64 and the stall has no CPU profile or decode timing. The texture
 watch samples two small ranges of eb2000 and cannot establish its full
 contents. Both sampled ranges must pass independent readability checks.
 
+G12-397 built the final UI PS 16dabfe00. The next guard found no host
+image for its table slot +16 (188b600, R16 float). The RG16 input 1855900
+contains nonzero rendered data. G12-398 shows 188b600 in CB_COLOR1_BASE
+immediately before writer draw #41. Its shader exports MRT1 then MRT0.
+The old translator merged color exports into one output. The guest-side
+R16 memory is readable and zero in the measured logical ranges, so the
+working hypothesis is that the missing pixels must come from the writer.
+G12-399 tests selecting MRT1 into a separate host draw and using that
+result as the typed input for draw #44, which targets 186fe80. It writes
+188b600 successfully, then reaches the 32-target pool limit before #43
+can create 1867f00. G12-400 increases the bounded pool to 48, then stays
+in the intermittent pre-UI boot loop. In the retry G12-401, both missing
+targets arrive and draw #44 produces 2,073,600 nonzero halfwords. The
+final compositor runs. A later draw, PS 16da90200 / VS 16da9df00 sampling
+cbf9d0, fails its s20 scalar load declaration. G12-402 traces that draw's
+descriptor table, declares the scalar sites, and adds the shader's sine
+opcode. Binding the indirect scalar descriptors remains open.
+
 ## Next actions
 
-1. G12-390 verified PS 16daac500 pipeline creation. G12-391 pinned the
-   next shader pair's PARAM0..3 and SCC0 branch to an alternate exit.
-   G12-392 passed vertex translation but trimmed the exit after the first
-   S_ENDPGM. G12-393 reached instruction d37 after the alternate-tail fix.
-   G12-394 builds that pair after applying the MAX3 absolute modifiers.
-   The next draw, PS 16dabfe00, fails on image s24. G12-395 traces its
-   descriptor table and shader instructions. The last sampled flip is black.
+1. Check G12-402's cbf9d0 draw for shader translation and decode the
+   indirect scalar descriptors. Bind actual guest data before execution.
 2. Compare per-frame compositor inputs and final flip pixels. Confirm
    recognizable menu output with a capture when the display changes.
 3. Profile stalled native threads and correlate pending work with I/O and

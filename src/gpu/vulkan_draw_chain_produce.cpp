@@ -41,6 +41,7 @@ size_t RowBytes(uint32_t pitch, VkFormat format) {
         : format == VK_FORMAT_R8_UINT ? 1
         : format == VK_FORMAT_R8_UNORM ? 1
         : format == VK_FORMAT_B8G8R8A8_UNORM ? 4
+        : format == VK_FORMAT_R16_SFLOAT ? 2
         : format == VK_FORMAT_R16G16_SFLOAT ? 4 : 0;
     return static_cast<size_t>(pitch) * bpp;
 }
@@ -50,6 +51,8 @@ size_t RowBytes(uint32_t pitch, VkFormat format) {
 // Declared in vulkan_draw.h: the opengnm data/number format pair ->
 // the VkFormat (UNDEFINED = unsupported).
 VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
+    if (dataFormat == 2 && numberFormat == 7)
+        return VK_FORMAT_R16_SFLOAT;
     if (dataFormat == 4 && numberFormat == 7)
         return VK_FORMAT_R32_SFLOAT;
     if (dataFormat == 1 && numberFormat == 4) return VK_FORMAT_R8_UINT;

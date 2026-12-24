@@ -28,6 +28,7 @@ struct GcnSpirvIntr {
     uint32_t samplerSet = 0;      // the image/sampler descriptor set
     uint32_t samplerBinding = 0;  // image = b, sampler = b + 1
     uint32_t outputLocation = 0;  // MRT0
+    uint32_t colorExportTarget = 0;  // Guest EXP MRT index bound to this output
     // When supplied, every referenced IMAGE_SAMPLE operand needs its
     // own mapping. Empty spans keep the movie's single host image.
     std::span<const PsResourceBinding> images{};

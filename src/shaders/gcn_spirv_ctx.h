@@ -94,6 +94,7 @@ constexpr uint16_t kOpFunctionEnd = 56;
 constexpr uint32_t kGlslFAbs = 4;
 constexpr uint32_t kGlslFloor = 8;
 constexpr uint32_t kGlslFract = 10;
+constexpr uint32_t kGlslSin = 13;
 constexpr uint32_t kGlslExp2 = 29;
 constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
@@ -149,6 +150,7 @@ struct GcnSpirvCtx {
     uint32_t tF32 = 0, tU32 = 0, tI32 = 0, tBool = 0, tV2 = 0, tV4 = 0, tUVec2 = 0;
     uint32_t tImage2D = 0, tImage2DUint = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
     bool zeroDepthEqual = false;
+    uint32_t psColorExportTarget = 0;
     uint32_t psTypedBuffer = 0;
     uint32_t psTypedSgpr = UINT32_MAX;
     uint32_t psTypedRecords = 0;

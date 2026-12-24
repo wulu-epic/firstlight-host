@@ -310,7 +310,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             return c.EmitValueOp(inst, enc, op);
         }
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
-            (op == 260 || op == 416 || op == 420 || op == 426 || op == 435) &&
+            (op == 260 || op == 416 || op == 420 || op == 426) &&
             Vop3HasModifiers(inst)) return false;
         if (op >= 256 && op < 320) {
             enc = static_cast<uint32_t>(InstEncoding::VOP2);
@@ -475,7 +475,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::EXP): {
-        if (inst.expTarget > 7) return true;  // POS/params: not the PS
+        if (inst.expTarget != c.psColorExportTarget) return true;
         const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
         uint32_t built[4] = {zero, zero, zero, zero};
         if (inst.expCompressed) {
@@ -806,6 +806,12 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
                         std::vector<uint32_t>* out) {
     if (insts == nullptr || out == nullptr) return false;
+    if (iface.colorExportTarget > 7 ||
+        (iface.colorExportTarget != 0 &&
+         std::none_of(insts, insts + count, [&](const GcnInst& inst) {
+             return inst.encoding == InstEncoding::EXP && inst.expEn != 0 &&
+                    inst.expTarget == iface.colorExportTarget;
+         }))) return false;
     // Track image descriptor versions after their first use. Writes to
     // overlapping SGPRs require a distinct caller-supplied image binding.
     uint32_t imageVersions[kResourceGroupCount] = {};
@@ -874,6 +880,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.model = kModelFragment;
     c.hasFlow = flow;
     c.zeroDepthEqual = iface.zeroDepthEqual;
+    c.psColorExportTarget = iface.colorExportTarget;
     c.psTypedSgpr = iface.typedBufferSgpr;
     c.psTypedRecords = iface.typedBufferRecords;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;

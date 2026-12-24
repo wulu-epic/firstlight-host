@@ -48,6 +48,7 @@ uint64_t PacketAddress(uint32_t lo, uint32_t hi) {
 
 void FrameExecutor::Packet(const Pm4Packet& packet) {
     const bool extentFollows = std::exchange(expectColorExtent_, false);
+    const bool extent1Follows = std::exchange(expectColor1Extent_, false);
     if (packet.dwords == nullptr || packet.count == 0) return;
     // Read-only discriminator for the missing #11 entry surface. Packet
     // payloads are not decoded here: a matching pair is only a candidate
@@ -67,11 +68,13 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         else if (plan.mrtBasePage == 0x1852100u) slot = 8;
         else if (plan.mrtBasePage == 0x1854500u) slot = 9;
         else if (plan.mrtBasePage == 0x1854f00u) slot = 10;
+        else if (plan.mrtBasePage == 0x188b600u) slot = 11;
+        else if (plan.mrtBasePage == 0x186fe80u) slot = 12;
         else return;
-        static std::atomic<unsigned> draws[11]{};
+        static std::atomic<unsigned> draws[13]{};
         const unsigned n = draws[slot].fetch_add(1) + 1;
         static std::mutex seenMutex;
-        static uint64_t seen[11][64]{};
+        static uint64_t seen[13][64]{};
         bool newShader = false;
         {
             std::lock_guard lock(seenMutex);
@@ -116,11 +119,32 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                    word(0), word(1), word(2), word(3), word(4), word(5), word(6), word(7));
         }
     }
+    if (traceTarget && packet.opcode != kOpSetSh) {
+        constexpr uint32_t page = 0x188b600u;
+        constexpr uint64_t address = uint64_t{page} << 8;
+        for (uint32_t i = packet.opcode == kOpSetContext ? 1u : 0u; i < packet.count; ++i) {
+            if (packet.dwords[i] != page &&
+                (i + 1 >= packet.count || PacketAddress(packet.dwords[i], packet.dwords[i + 1]) != address))
+                continue;
+            static std::atomic<unsigned> hits{0};
+            if (hits.fetch_add(1) < 24) {
+                FL_LOG("[g12-r16-packet] op=%02x rel=%x word=%u count=%u value=%08x next=%08x",
+                       packet.opcode, packet.opcode == kOpSetContext ? packet.dwords[0] + i - 1 : 0,
+                       i, packet.count, packet.dwords[i], i + 1 < packet.count ? packet.dwords[i + 1] : 0);
+            }
+            break;
+        }
+    }
     // GNM sends exact dimensions after a complete color target setup.
     // Pitch and slice encode padded storage rather than the draw extent.
     if (extentFollows && packet.header == 0xc0001000u && packet.count == 1) {
         state_.color0.width = packet.dwords[0] & 0xffffu;
         state_.color0.height = packet.dwords[0] >> 16;
+        return;
+    }
+    if (extent1Follows && packet.header == 0xc0001000u && packet.count == 1) {
+        state_.color1.width = packet.dwords[0] & 0xffffu;
+        state_.color1.height = packet.dwords[0] >> 16;
         return;
     }
     if (packet.opcode == kOpWriteData) {
@@ -187,6 +211,8 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
             expectColorExtent_ =
                 (base == 0x318 && (values == 11 || values == 13 || values == 14)) ||
                 (base == 0x31f && values == 4);
+            expectColor1Extent_ = base == 0x327 &&
+                (values == 11 || values == 13 || values == 14);
         }
         for (uint32_t i = 1; i < packet.count; ++i) {
             const uint32_t rel = base + i - 1;
@@ -215,7 +241,9 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 }
             } else {
                 switch (rel) {
+                case 0x08e: state_.colorTargetMask = v; break;
                 case 0x1e0: state_.blendControl = v; break;
+                case 0x1e1: state_.blendControl1 = v; break;
                 case 0x318:
                     state_.mrtBasePage = v;
                     state_.color0.width = 0;
@@ -226,6 +254,16 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x31b: state_.color0.view = v; break;
                 case 0x31c: state_.color0.info = v; break;
                 case 0x31d: state_.color0.attrib = v; break;
+                case 0x327:
+                    state_.mrt1BasePage = v;
+                    state_.color1.width = 0;
+                    state_.color1.height = 0;
+                    break;
+                case 0x328: state_.color1.pitch = v; break;
+                case 0x329: state_.color1.slice = v; break;
+                case 0x32a: state_.color1.view = v; break;
+                case 0x32b: state_.color1.info = v; break;
+                case 0x32c: state_.color1.attrib = v; break;
                 default: break;
                 }
             }
@@ -274,6 +312,16 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         plan.drawInitiator = packet.dwords[1];
         traceTargetDraw(plan);
         plans_.push_back(plan);
+        if (traceTarget && plan.mrt1BasePage == 0x188b600u &&
+            (plan.colorTargetMask & 0xf0u) != 0) {
+            static std::atomic<unsigned> secondaryDraws{0};
+            if (secondaryDraws.fetch_add(1) < 12) {
+                FL_LOG("[g12-r16-color1] ps=%llx mrt=%x info=%x extent=%ux%u mask=%x blend=%x",
+                       static_cast<unsigned long long>(plan.psProgramAddress), plan.mrt1BasePage,
+                       plan.color1.info, plan.color1.width, plan.color1.height,
+                       plan.colorTargetMask, plan.blendControl1);
+            }
+        }
         FL_LOG("[g5-exec] draw #%zu count=%u init=%x yuv=%x mrt=%x "
                "cb=%x/%x/%x/%x/%x extent=%ux%u prim=%x blend=%x ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
                plans_.size() - 1, plan.vertexCount, plan.drawInitiator,
@@ -294,6 +342,7 @@ void FrameExecutor::Reset() {
     plans_.clear();
     indirectBaseAddress_ = 0;
     expectColorExtent_ = false;
+    expectColor1Extent_ = false;
 }
 
 bool IsTitleChainPass(const DrawPlan& plan) {

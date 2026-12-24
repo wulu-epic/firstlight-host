@@ -288,6 +288,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   ChainTarget* combineSecond = nullptr;
   ChainTarget* combineThird = nullptr;
   ChainTarget* mipTail = nullptr;
+  std::array<ChainTarget*, 4> uiFinalLive{};
+  const bool uiFinal = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16dabfe00ull;
   const bool uiMip = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16daac500ull;
   if (route.cls == ChainPassClass::kProduce) {
     // The producer's three epoch images + two scalar buffers (its
@@ -391,6 +393,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
       if (uiMip) return fail("ui mip entry target missing");
+      if (uiFinal) return fail("ui final entry target missing");
       // Guest texture fallback when no live chain target exists.
       bool upload = false;
       uint64_t texAddr = 0;
@@ -434,8 +437,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       uiTextureUpload = upload;
       sampleImage = chainTexImage_;
     } else {
-    if (in == nullptr || !in->valid || (hdrInput &&
-                          in->format != VK_FORMAT_R16G16B16A16_SFLOAT))
+    const VkFormat expectedHdrFormat =
+        route.cls == ChainPassClass::kAtlasHdr && route.texDataFormat == 2
+            ? VK_FORMAT_R16_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (in == nullptr || !in->valid || (hdrInput && in->format != expectedHdrFormat))
       return fail("composite input target missing or incompatible");
     if (hdrInput &&
         (in->w != static_cast<int>(route.texWidth) ||
@@ -489,6 +494,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
   }
+  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da90200ull)
+    return fail("ui tile scalar descriptors not bound");
+  if (uiFinal && !EnsureUiFinalInputs(FindChainTarget(route.inputPage), target, uiFinalLive))
+    return fail(job_.failureStage);
   if (uiMip) {
     const auto& ud = job_.plan.userDataPs;
     if (ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x06500000 || ud[11] != 0 ||
@@ -1143,6 +1152,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    input->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  }
+  for (auto* input : uiFinalLive) {
+    if (!input || input->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) continue;
+    Barrier(rt_, cmd_, input->img, input->layout,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     input->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   if (route.cls == ChainPassClass::kDisplayWriter ||

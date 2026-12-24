@@ -4,6 +4,23 @@
 #include <span>
 
 namespace fl::gpu {
+inline std::optional<std::array<GnmImageDescriptor, 4>> DecodeUiFinalTable(
+    std::span<const uint32_t, 36> words) {
+  constexpr std::array<uint32_t, 4> formats{10, 5, 2, 2};
+  constexpr std::array<std::array<uint32_t, 4>, 4> selects{{
+      {6, 5, 4, 7}, {4, 5, 0, 1}, {4, 0, 0, 1}, {4, 0, 0, 1}}};
+  std::array<GnmImageDescriptor, 4> images{};
+  for (size_t i = 0; i < images.size(); ++i) {
+    const auto d = DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(words.data() + i * 8, 8));
+    if (!d || d->type != 9 || d->depth != 1 || d->baseLevel || d->lastLevel ||
+        d->dataFormat != formats[i] || d->numberFormat != (i == 0 ? 0u : 7u) ||
+        d->destinationSelect != selects[i]) return std::nullopt;
+    images[i] = *d;
+  }
+  if (words[32] != 0x00100892 || words[33] != 0x00fff000 ||
+      words[34] != 0x05000000 || words[35] != 0) return std::nullopt;
+  return images;
+}
 struct UiEffectResources {
   GnmImageDescriptor image;
   GnmBufferDescriptor scalar;

@@ -635,6 +635,14 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         return false;
     case static_cast<uint32_t>(InstEncoding::VOP1):
         switch (op) {
+        case 53: {  // v_sin_f32 takes turns; GLSL Sin takes radians
+            const uint32_t turns = SrcF32(inst, 0, &ok);
+            if (!ok) return false;
+            const uint32_t args[] = {turns, w.ConstF32(tF32, 6.2831853071795864769f)};
+            const uint32_t radians = w.EmitOp(tF32, kOpFMul, args, 2);
+            VStore(inst.dst[0].code, ExtInst1(tF32, kGlslSin, radians));
+            return true;
+        }
         case 42: {  // v_rcp_f32: reciprocal
             const uint32_t value = SrcF32(inst, 0, &ok);
             if (!ok) return false;
@@ -688,8 +696,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         }
         case 51: {  // v_sqrt_f32: exact square root (G12-328: the
                     // upstream #41 writer PS16da91000 uses it)
-            const uint32_t value = SrcF32(inst, 0, &ok);
+            uint32_t value = SrcF32(inst, 0, &ok);
             if (!ok) return false;
+            if (inst.encoding == InstEncoding::VOP3) {
+                constexpr uint64_t abs = 1ull << 8;
+                if ((inst.hex & kVop3ModifierMask & ~abs) != 0) return false;
+                if ((inst.hex & abs) != 0) value = ExtInst1(tF32, kGlslFAbs, value);
+            }
             VStore(inst.dst[0].code, ExtInst1(tF32, kGlslSqrt, value));
             return true;
         }

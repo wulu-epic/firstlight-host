@@ -314,6 +314,49 @@ TEST(chain_route_atlas_float_reader_uses_host_target) {
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
+TEST(chain_route_isolates_the_r16_display_writer_color1) {
+    using namespace fl::gpu;
+    const uint32_t ud[16]{};
+    auto plan = PlanWithPs(kDisplayWriterPsA, ud);
+    plan.primitiveType = 4;
+    plan.vertexCount = 3;
+    plan.mrtBasePage = 0x234000;
+    plan.mrt1BasePage = 0x345000;
+    plan.color0 = {.width = 1920, .height = 1080};
+    plan.color1 = {.info = 0x40708, .width = 1920, .height = 1080};
+    plan.colorTargetMask = 0x1f;
+    ChainRoute route{.cls = ChainPassClass::kDisplayWriter, .inputPage = 0x123000};
+    const auto secondary = IsolateDisplayWriterColor1(plan, route);
+    CHECK(secondary.has_value());
+    CHECK_EQ(secondary->mrtBasePage, plan.mrt1BasePage);
+    CHECK_EQ(secondary->color0.info, plan.color1.info);
+    CHECK_EQ(secondary->colorExportTarget, 1u);
+    plan.colorTargetMask = 0xf;
+    CHECK(!IsolateDisplayWriterColor1(plan, route));
+    plan.colorTargetMask = 0x1f;
+    plan.blendControl1 = 0x40000000;
+    CHECK(!IsolateDisplayWriterColor1(plan, route));
+    plan.blendControl1 = 0;
+    route.inputPage = plan.mrt1BasePage;
+    CHECK(!IsolateDisplayWriterColor1(plan, route));
+}
+
+TEST(chain_route_routes_r16_prefilter_through_the_live_target_path) {
+    using namespace fl::gpu;
+    const uint32_t ud[16] = {0x234000, 0x1c200000, 0x710dc77f, 0x94e00204,
+        0x00efe000, 0, 0, 0, 0x892, 0xfff000, 0x05000000, 0};
+    auto plan = PlanWithPs(0x16da98f00ull, ud);
+    plan.mrtBasePage = 0x345000;
+    plan.color0.info = 0x40708;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kAtlasHdr);
+    CHECK_EQ(route.inputPage, 0x234000ull);
+    CHECK_EQ(route.texDataFormat, 2u);
+    CHECK(route.texPointSampler);
+    plan.color0.info = 0x40730;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
 TEST(chain_route_menu_hdr_combine_uses_captured_resources) {
     using namespace fl::gpu;
     uint32_t ud[16] = {0x017ec300, 0x1cc00000, 0x704341df, 0x94e00f2e,

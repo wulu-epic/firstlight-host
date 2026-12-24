@@ -23,6 +23,9 @@ TEST(vulkan_readback_r32_is_diagnostic_only) {
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R32_SFLOAT, true), 4u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R8_UNORM, false), 0u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R8_UNORM, true), 1u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16G16_SFLOAT, true), 4u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16_SFLOAT, true), 2u);
+    CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16G16_SFLOAT, false), 0u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_B8G8R8A8_UNORM, false), 4u);
     CHECK_EQ(fl::gpu::ReadbackPixelBytes(VK_FORMAT_R16G16B16A16_SFLOAT, false), 8u);
 }
@@ -76,6 +79,25 @@ TEST(vulkan_ui_mip_table_rejects_short_constants) {
     words[19] = 0x94e00f2e;
     words[26] = 7;
     CHECK(!fl::gpu::DecodeUiMipTable(words).has_value());
+}
+
+TEST(vulkan_ui_final_table_checks_degamma_sampler_and_image_formats) {
+    uint32_t words[36]{};
+    const uint32_t formats[] = {0x00a00000, 0x1c500000, 0x1c200000, 0x1c200000};
+    const uint32_t selections[] = {0x94e00f2e, 0x94e0022c, 0x94e00204, 0x94e00204};
+    for (unsigned i = 0; i < 4; ++i) {
+        words[i * 8] = 0x10000 + i;
+        words[i * 8 + 1] = formats[i];
+        words[i * 8 + 3] = selections[i];
+    }
+    words[32] = 0x00100892;
+    words[33] = 0x00fff000;
+    words[34] = 0x05000000;
+    const auto resources = fl::gpu::DecodeUiFinalTable(words);
+    CHECK(resources.has_value());
+    CHECK_EQ((*resources)[2].dataFormat, 2u);
+    words[32] ^= 1u << 20;
+    CHECK(!fl::gpu::DecodeUiFinalTable(words).has_value());
 }
 
 TEST(vulkan_ui_gather_table_decodes_both_images_and_scalar) {

@@ -129,7 +129,7 @@ class VulkanDrawRenderer {
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
-                  VkDeviceMemory* mem);
+                  VkDeviceMemory* mem, VkImageCreateFlags flags = 0);
   bool AllocBuffer(size_t bytes, uint32_t usage, VkBuffer* buf,
                    VkDeviceMemory* mem, void** map,
                    VkMemoryPropertyFlags preferred = 0);
@@ -229,12 +229,15 @@ class VulkanDrawRenderer {
     VkImageView view = VK_NULL_HANDLE;
     VkImageView swapView = VK_NULL_HANDLE;
     VkImageView monoView = VK_NULL_HANDLE;
+    VkImageView srgbView = VK_NULL_HANDLE;
     VkFramebuffer fb = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFormat format = VK_FORMAT_UNDEFINED;
     bool valid = false;
   };
   ChainTarget* EnsureChainTarget(uint64_t page, int w, int h, VkFormat format);
+  bool EnsureUiFinalInputs(ChainTarget* source, ChainTarget* output,
+                           std::array<ChainTarget*, 4>& live);
   ChainTarget* FindChainTarget(uint64_t page);
   const ChainTarget* FindChainTarget(uint64_t page) const;
   void DestroyChainTargets();
@@ -242,7 +245,9 @@ class VulkanDrawRenderer {
   // inputView != null binds it as the PS image (binding 0) instead of
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
-  static constexpr int kChainTargets = 32;
+  // The UI frame consumes more than 32 distinct pages once the display
+  // writer's second attachment and its downstream targets are admitted.
+  static constexpr int kChainTargets = 48;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
   VkImage chainYImage_ = VK_NULL_HANDLE;

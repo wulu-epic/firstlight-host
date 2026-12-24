@@ -10,6 +10,30 @@
 
 namespace fl::gpu {
 
+std::optional<DrawPlan> IsolateDisplayWriterColor1(const DrawPlan& plan,
+                                                   const ChainRoute& route) {
+    // The measured fullscreen writer's unblended R16 attachment is
+    // independent of its primary color attachment. Run its selected export
+    // through the existing single-attachment pass.
+    if (route.cls != ChainPassClass::kDisplayWriter ||
+        (plan.psProgramAddress != kDisplayWriterPsA &&
+         plan.psProgramAddress != kDisplayWriterPsB) ||
+        !IsTitleChainPass(plan) || !IsTitleProducerPass(plan) ||
+        (plan.colorTargetMask & 0x10u) == 0 || plan.blendControl1 != 0 ||
+        plan.mrt1BasePage == 0 || plan.mrt1BasePage == plan.mrtBasePage ||
+        plan.mrt1BasePage == route.inputPage ||
+        ((plan.color1.info >> 2) & 31u) != 2 ||
+        ((plan.color1.info >> 8) & 7u) != 7 ||
+        plan.color1.width != plan.color0.width || plan.color1.height != plan.color0.height)
+        return std::nullopt;
+    DrawPlan secondary = plan;
+    secondary.mrtBasePage = plan.mrt1BasePage;
+    secondary.color0 = plan.color1;
+    secondary.blendControl = plan.blendControl1;
+    secondary.colorExportTarget = 1;
+    return secondary;
+}
+
 namespace {
 // The measured title-composite programs (PROGRESS.md "INVESTIGATION
 // 11"): each carries its own user-data interface, so each routes by
@@ -256,6 +280,22 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         // The inline T# ud0..7 names the sampled BC texture.
         const auto tex = DecodeGnmImageDescriptor(ud.first<8>());
         if (!tex) return route;
+        if (tex->dataFormat == 2 && tex->numberFormat == 7) {
+            const uint64_t page = tex->baseAddress >> 8;
+            if (tex->type != 9 || tex->depth != 1 || tex->baseLevel || tex->lastLevel ||
+                tex->destinationSelect != std::array<uint32_t, 4>{4, 0, 0, 1} ||
+                ud[8] != 0x892 || ud[9] != 0xfff000 || ud[10] != 0x05000000 || ud[11] ||
+                page == 0 || page == plan.mrtBasePage ||
+                ((plan.color0.info >> 2) & 31u) != 2 ||
+                ((plan.color0.info >> 8) & 7u) != 7) return route;
+            route.cls = ChainPassClass::kAtlasHdr;
+            route.inputPage = page;
+            route.texWidth = tex->width;
+            route.texHeight = tex->height;
+            route.texDataFormat = tex->dataFormat;
+            route.texPointSampler = true;
+            return route;
+        }
         if (tex->dataFormat == 12 && tex->numberFormat == 7) {
             const auto& swizzle = tex->destinationSelect;
             const bool identity = swizzle[0] == 4 && swizzle[1] == 5 &&
