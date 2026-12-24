@@ -1,4 +1,5 @@
 #include "gpu/draw_topology.h"
+#include "gpu/ui_blend.h"
 
 #include "test_harness.h"
 
@@ -7,6 +8,25 @@
 
 using fl::gpu::ResolveDrawTopology;
 using fl::gpu::DrawPipelineKey;
+
+TEST(vulkan_ui_blend_decodes_additive_and_separate_alpha_draws) {
+    using fl::gpu::DecodeGnmUiBlend;
+    const auto additive = DecodeGnmUiBlend(0x40000104);
+    CHECK(additive.has_value());
+    CHECK_EQ(additive->blendEnable, VK_TRUE);
+    CHECK_EQ(additive->srcColorBlendFactor, VK_BLEND_FACTOR_SRC_ALPHA);
+    CHECK_EQ(additive->dstColorBlendFactor, VK_BLEND_FACTOR_ONE);
+    CHECK_EQ(additive->colorBlendOp, VK_BLEND_OP_ADD);
+    CHECK_EQ(additive->srcAlphaBlendFactor, VK_BLEND_FACTOR_SRC_ALPHA);
+    const auto quad = DecodeGnmUiBlend(0x61000501);
+    CHECK(quad.has_value());
+    CHECK_EQ(quad->srcColorBlendFactor, VK_BLEND_FACTOR_ONE);
+    CHECK_EQ(quad->dstColorBlendFactor, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    CHECK_EQ(quad->srcAlphaBlendFactor, VK_BLEND_FACTOR_ZERO);
+    CHECK_EQ(quad->dstAlphaBlendFactor, VK_BLEND_FACTOR_ONE);
+    CHECK_EQ(DecodeGnmUiBlend(0)->blendEnable, VK_FALSE);
+    CHECK(!DecodeGnmUiBlend(0x4000010f));
+}
 
 TEST(vulkan_title_topology_maps_observed_guest_modes) {
     const auto triangleList = ResolveDrawTopology(4, false);

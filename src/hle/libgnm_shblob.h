@@ -121,5 +121,7 @@ struct CsStageRegs {
 
 bool DecodeCsStageRegs(const uint32_t* words, CsStageRegs* out);
 uint64_t CsProgramAddr(const CsStageRegs& regs);
+bool EmitCsShaderRegisters(uint32_t* buffer, uint32_t capacity,
+                           uint64_t payload, uint32_t modifier);
 
 } // namespace fl::hle

@@ -54,6 +54,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     // payloads are not decoded here: a matching pair is only a candidate
     // address until the packet's own layout and selectors are established.
     static const bool traceTarget = std::getenv("FL_DIAG_GPU_TARGET") != nullptr;
+    if (traceTarget) computeTrace_.Packet(packet);
     const auto traceTargetDraw = [&](const DrawPlan& plan) {
         if (!traceTarget) return;
         unsigned slot = 0;
@@ -131,6 +132,24 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 FL_LOG("[g12-r16-packet] op=%02x rel=%x word=%u count=%u value=%08x next=%08x",
                        packet.opcode, packet.opcode == kOpSetContext ? packet.dwords[0] + i - 1 : 0,
                        i, packet.count, packet.dwords[i], i + 1 < packet.count ? packet.dwords[i + 1] : 0);
+            }
+            break;
+        }
+    }
+    if (traceTarget) {
+        constexpr uint32_t first = 0xf0089c00u;
+        constexpr uint32_t second = 0xee289c00u;
+        for (uint32_t i = 0; i < packet.count; ++i) {
+            const uint32_t value = packet.dwords[i];
+            if (value != first && value != second && value != (first >> 8) &&
+                value != (second >> 8)) continue;
+            static std::atomic<unsigned> hits{0};
+            if (hits.fetch_add(1) < 72) {
+                const auto word = [&](uint32_t j) { return j < packet.count ? packet.dwords[j] : 0u; };
+                FL_LOG("[g12-quad-args-packet] op=%02x at=%u value=%08x count=%u "
+                       "words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                       packet.opcode, i, value, packet.count, word(0), word(1), word(2), word(3),
+                       word(4), word(5), word(6), word(7));
             }
             break;
         }
@@ -343,6 +362,7 @@ void FrameExecutor::Reset() {
     indirectBaseAddress_ = 0;
     expectColorExtent_ = false;
     expectColor1Extent_ = false;
+    computeTrace_ = {};
 }
 
 bool IsTitleChainPass(const DrawPlan& plan) {

@@ -277,6 +277,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
                                              : "chain target creation");
   }
+  const bool preserveColor = target->valid && route.cls == ChainPassClass::kUiDraw &&
+      targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30));
+  if (preserveColor && !EnsureLoadRenderPass()) return fail("ui blend render pass");
   // The PS image input (binding 0): the pass-to-pass input target's
   // view, the atlas BC texture's view, or the Y plane (default).
   VkImageView inputView = VK_NULL_HANDLE;
@@ -494,8 +497,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   if (!EnsureChainInputs(route, inputView)) {
     return fail("chain input binding");
   }
-  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da90200ull)
-    return fail("ui tile scalar descriptors not bound");
+  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da90200ull &&
+      !EnsureUiTileScalars()) return fail(job_.failureStage);
   if (uiFinal && !EnsureUiFinalInputs(FindChainTarget(route.inputPage), target, uiFinalLive))
     return fail(job_.failureStage);
   if (uiMip) {
@@ -1187,12 +1190,18 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   VkClearValue clear{};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-  rp.renderPass = pass_;
+  rp.renderPass = preserveColor ? loadPass_ : pass_;
   rp.framebuffer = target->fb;
   rp.renderArea.extent = {static_cast<uint32_t>(w),
                           static_cast<uint32_t>(h)};
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
+  if (preserveColor) {
+    Barrier(rt_, cmd_, target->img, target->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+  }
   target->valid = false;
   rt_.vkCmdBeginRenderPass(cmd_, &rp, VK_SUBPASS_CONTENTS_INLINE);
   rt_.vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_);

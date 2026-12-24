@@ -4,6 +4,7 @@
 // SH rel = abs-0x2C00, CTX rel = abs-0xA000) with synthetic values -
 // no game data.
 #include "gpu/draw_executor.h"
+#include "gpu/compute_dispatch.h"
 #include "gpu/pm4_decode.h"
 #include "gpu/pm4_recorder.h"
 
@@ -65,6 +66,37 @@ void Run(const std::vector<uint32_t>& cb, FrameExecutor& exec,
 }
 
 }  // namespace
+
+TEST(compute_dispatch_snapshots_partial_register_writes_in_packet_order) {
+    std::vector<uint32_t> cb;
+    SetSh(cb, 0x48, {0x12345});  // graphics program must not bind compute
+    SetSh(cb, 0x20c, {0x23456, 1});
+    SetSh(cb, 0x207, {64, 1, 1});
+    SetSh(cb, 0x212, {0x123, 0x456});
+    SetSh(cb, 0x248, {0x876000, 0x00100000, 1, 0x18027204});
+    cb.insert(cb.end(), {Type3Header(3, 0x15), 11, 1, 1, 1});
+    SetSh(cb, 0x248, {0x987000});
+    cb.insert(cb.end(), {Type3Header(3, 0x15), 3, 2, 1, 3});
+    Pm4Recorder rec;
+    Pm4DecodeBuffer(cb.data(), cb.size(), rec);
+    fl::gpu::ComputeRegisterState state;
+    std::vector<fl::gpu::ComputeDispatchPlan> plans;
+    for (const auto& p : rec.records()) {
+        const auto plan = state.Packet({p.header, p.opcode, p.type, p.payload.data(),
+                                        static_cast<uint32_t>(p.payload.size())});
+        if (plan) plans.push_back(*plan);
+    }
+    CHECK_EQ(plans.size(), 2u);
+    CHECK_EQ(plans[0].programAddress, 0x10002345600ull);
+    CHECK_EQ(plans[0].localSize[0], 64u);
+    CHECK_EQ(plans[0].resources[1], 0x456u);
+    CHECK_EQ(plans[0].groups[0], 11u);
+    CHECK_EQ(plans[0].userData[8], 0x876000u);
+    CHECK_EQ(plans[1].groups[1], 2u);
+    CHECK_EQ(plans[1].userData[8], 0x987000u);
+    CHECK_EQ(plans[1].userData[9], 0x00100000u);
+    CHECK_EQ(plans[1].initiator, 3u);
+}
 
 TEST(draw_executor_user_data_lands_in_the_stage_slots) {
     // E127 law: PS user data = SH rel 0x0C..0x13 (ud_PS_0..7; 0..3 =

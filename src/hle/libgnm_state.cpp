@@ -85,18 +85,6 @@ void TryPostLsFromPayload(int64_t a3) {
     RegStateOnSetLs(ls);
 }
 
-void TryPostCsFromPayload(int64_t a3) {
-    if (a3 == 0) return;
-    const uint32_t* raw = reinterpret_cast<const uint32_t*>(a3);
-    CsStageRegs cs{};
-    if (!DecodeCsStageRegs(raw, &cs)) {
-        FL_LOG("fl: gnm-state-emit CS decode FAILED a3=%llx (tracker NOT updated)",
-               static_cast<unsigned long long>(a3));
-        return;
-    }
-    RegStateOnSetCs(cs);
-}
-
 // The three registration kinds routed below, keyed by NID NAME (never
 // by a runtime guess against the ambiguous shared dword-count span -
 // session 33's E76/E77 table showed 29d/40d spans mix VS and PS names).
@@ -261,12 +249,11 @@ uint64_t FL_SYSV_ABI GnmEmitLsState(int64_t cmd, int64_t sizeInDwords,
 uint64_t FL_SYSV_ABI GnmEmitCsState(int64_t cmd, int64_t sizeInDwords,
                                     int64_t a3, int64_t a4, int64_t a5,
                                     int64_t a6) {
-    (void)a4;
     (void)a5;
     (void)a6;
-    const uint64_t rc = EmitStateSpanCore(cmd, sizeInDwords);
-    TryPostCsFromPayload(a3);
-    return rc;
+    if (sizeInDwords < 25) return 1;
+    return EmitCsShaderRegisters(reinterpret_cast<uint32_t*>(cmd), 25,
+                                 static_cast<uint64_t>(a3), static_cast<uint32_t>(a4)) ? 0 : 1;
 }
 
 uint64_t FL_SYSV_ABI GnmRequestFlipAndSubmitDone(int64_t a0, int64_t a1,

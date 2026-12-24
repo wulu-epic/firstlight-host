@@ -9,6 +9,7 @@
 #include "gpu/gnm_image_descriptor.h"
 #include "gpu/menu11_resources.h"
 #include "gpu/ui_shader_interface.h"
+#include "gpu/ui_blend.h"
 
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
@@ -59,8 +60,14 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     }
   }
   if (!topology) return false;
+  const uint32_t blendControl = kind == InputKind::Chain &&
+      job_.route.cls == ChainPassClass::kUiDraw && passFormat_ == VK_FORMAT_B8G8R8A8_UNORM
+          ? job_.plan.blendControl : 0;
+  const auto blend = DecodeGnmUiBlend(blendControl);
+  if (!blend) return false;
   const auto key = DrawPipelineKey(
-      vsAddr, psAddr, static_cast<uint64_t>(kind), *topology, job_.plan.colorExportTarget);
+      vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
+      job_.plan.colorExportTarget, blendControl);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) {
@@ -367,12 +374,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   VkPipelineMultisampleStateCreateInfo ms{
       VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
   ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-  VkPipelineColorBlendAttachmentState ca{};
-  ca.colorWriteMask = 0xFu;
   VkPipelineColorBlendStateCreateInfo cb{
       VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
   cb.attachmentCount = 1;
-  cb.pAttachments = &ca;
+  cb.pAttachments = &*blend;
   VkDynamicState dyns[2] = {VK_DYNAMIC_STATE_VIEWPORT,
                             VK_DYNAMIC_STATE_SCISSOR};
   VkPipelineDynamicStateCreateInfo dyn{

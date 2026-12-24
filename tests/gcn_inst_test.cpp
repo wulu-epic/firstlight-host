@@ -3,6 +3,9 @@
 // the live-anchored ones (L148/L149) - no game data in tests.
 
 #include "shaders/gcn_inst.h"
+#include "shaders/gcn_names.h"
+
+#include <string_view>
 
 #include "test_harness.h"
 
@@ -200,6 +203,25 @@ TEST(gcn_inst_mtbuf_tbuffer_load_format_x_fields) {
     CHECK_EQ(inst.mtbufDfmt, 14u);
     CHECK_EQ(inst.mtbufNfmt, 7u);
     CHECK_EQ(inst.lengthDwords, 2);
+}
+
+TEST(gcn_inst_gfx7_buffer_stores_use_storage_resource_slots) {
+    using fl::shaders::InstEncoding;
+    const uint32_t typed[] = {0xe0102000u, 0x80020100u};
+    const auto argument = DecodeInstruction(typed, 2);
+    CHECK_EQ(argument.encoding, InstEncoding::MUBUF);
+    CHECK_EQ(argument.opcode, 4u);
+    CHECK_EQ(argument.src[2].code * 4, 8u);
+    CHECK_EQ(argument.src[1].code, 1u);
+    CHECK_TRUE(argument.bufIdxen);
+    const uint32_t untyped[] = {0xe0742000u, 0x80010406u};
+    const auto pair = DecodeInstruction(untyped, 2);
+    CHECK_EQ(pair.encoding, InstEncoding::MUBUF);
+    CHECK_EQ(pair.opcode, 0x1du);
+    CHECK_EQ(pair.src[2].code * 4, 4u);
+    const char* name = fl::shaders::OpcodeName(pair.encoding, pair.opcode);
+    CHECK(name != nullptr);
+    CHECK_EQ(std::string_view(name), "BUFFER_STORE_DWORDX2");
 }
 
 TEST(gcn_inst_exp_position_export_fields) {

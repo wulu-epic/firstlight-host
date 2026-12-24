@@ -1417,6 +1417,24 @@ TEST(gcn_spirv_vs_full_movie_shape) {
     CHECK(vidx);
 }
 
+TEST(gcn_spirv_vs_logical_reverse_shift_masks_the_amount) {
+    const uint32_t code[] = {0x2c020082u, 0xf80008cfu, 0x01010101u, 0xbf810000u};
+    GcnInst insts[64];
+    CHECK_EQ(DecodeAll(code, 4, insts), 2u);
+    std::vector<uint32_t> module;
+    CHECK(TranslateVsToSpirv(insts, 2, VsSpirvIntr{}, &module));
+    uint32_t mask = 0;
+    uint32_t amount = 0;
+    bool shiftUsesMask = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const auto opcode = module[i] & 0xffffu;
+        if (opcode == 43u && module[i + 3] == 31u) mask = module[i + 2];
+        if (opcode == 199u && mask && module[i + 4] == mask) amount = module[i + 2];
+        if (opcode == 194u && amount && module[i + 4] == amount) shiftUsesMask = true;
+    }
+    CHECK(shiftUsesMask);
+}
+
 TEST(gcn_spirv_vs_rejects_general_sad) {
     // v_sad_u32 with a nonzero src1 is outside the supported shape.
     // src1 = the inline int 1 (code 129) instead of const zero.

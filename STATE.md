@@ -3,16 +3,19 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-402 launched. Clang build and CTest 5/5 passed.
-  Review baseline 331455d.
+- **Last synced:** G12-415 verified. Clang build and CTest 5/5 passed.
+  Final compositor checkpoint e258903.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
-  FL_G11_PEEL=1, FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1.
+  FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
+  the FL_G11_PEEL one-iteration workaround.
 - **Milestone:** The flip reads successfully. G12-387 presented solid gray.
   G12-390 advanced to 1799f00 and presented near-black. Luna verified both
-   captures. G12-401 reached the final compositor and still displays
-   black according to Luna's window captures.
-  These runs did not reproduce the original device loss with
-  diagnostic flags enabled. The #11 one-iteration peel remains a diagnostic.
+   captures. G12-401 reached the final compositor and presented black.
+   G12-404 rendered animated grayscale noise (Luna verified the capture).
+   No recognizable menu has been captured.
+  G12-408 and G12-415 complete the full #11 shader loop and subsequent
+  flips with validation enabled. The measured #11 output has zero finite
+  RGB values. Luna verified G12-415's four captures are dark static.
 - **Boot variance:** Some boots loop before UI. G385 waits in loader state 10;
   +0x74 starts at 0xffffffff (pending sentinel). See the G385 evidence.
 
@@ -52,17 +55,39 @@ targets arrive and draw #44 produces 2,073,600 nonzero halfwords. The
 final compositor runs. A later draw, PS 16da90200 / VS 16da9df00 sampling
 cbf9d0, fails its s20 scalar load declaration. G12-402 traces that draw's
 descriptor table, declares the scalar sites, and adds the shader's sine
-opcode. Binding the indirect scalar descriptors remains open.
+opcode. The retry G12-403 builds the PS and exposes a missing linear R8
+texture path. G12-404 adds the verified two V#s and the texture upload.
+The tile writes ebd700 and the display shows animated grayscale noise.
+G12-406 proves that the skipped indirect `0x13` quad uses argument words
+`0,1,0,0` at two rotating addresses. Its vertex count is zero in this
+capture. G12-407 applies BGRA UI blending and retains the destination
+color during those draws. Its packet probe sees only SET_BASE references
+to those exact indirect addresses. Luna verified the blended G12-407
+capture remains grayscale noise. G12-408 executes #11 without peeling.
+G12-409 finds two UI-frame compute dispatches submitted without program
+registers. The CS state emitter wrote padding. G12-410 restores the
+program, resource and local-size packets. G12-411 names their loaded
+resources. CS 16dadc800 reads 17a1f00 via s20 at d520. Its identified image
+stores target 17d9c00 and 17c9d00. G12-412 inspects the queue-kick packets
+before the counter executor touches them. G12-413 finds a separate
+11x1x1 queue dispatch, CS 16da86900. Its d17 typed store targets the
+indirect argument buffer. Its preceding CS 1799e5900 writes a shared
+buffer that CS 16da86900 loads before updating it. The host does not
+execute these compute programs. G12-414 records zero guest data in the
+shared and vertex buffers and `{0,1,0,0}` in the draw arguments.
+G12-415 adds the quad VS's logical shift and confirms MUBUF store
+mnemonics with synthetic fixtures.
 
 ## Next actions
 
-1. Check G12-402's cbf9d0 draw for shader translation and decode the
-   indirect scalar descriptors. Bind actual guest data before execution.
+1. Execute the measured quad producer dispatches in queue order. Verify
+   real vertex and argument writes before enabling the indirect draw.
 2. Compare per-frame compositor inputs and final flip pixels. Confirm
    recognizable menu output with a capture when the display changes.
 3. Profile stalled native threads and correlate pending work with I/O and
    eb2000 population. Keep the intermittent pre-UI boot separate.
-4. Verify UI blend states, rectangle lists, and the full #11 shader loop.
+4. Locate the upstream writer of 17a1f00 independently. The two measured
+   flip dispatches have no identified store to that page.
 
 ## Retrieval map
 

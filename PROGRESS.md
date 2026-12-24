@@ -7088,3 +7088,82 @@ these sites separately and lowers V_SIN_F32 from turns to radians per
 the AMD Sea Islands ISA. The synthetic sine regression failed before
 the fix and passes afterward. Runtime execution remains guarded until
 the two guest buffers are verified and bound. Clang and CTest 5/5 pass.
+
+G12-402 stayed in the splash loop. G12-403 reaches PS 16da90200 and
+builds its pipeline at line 11879. Its table at line 11867 holds a
+240-byte V# at word 0 and an 80-byte V# at word 4. The next failure is
+the unsupported 64x64 linear R8 source at cbf9d0. G12-404 binds these
+ranges and uploads the verified tightly packed R8 texture. The draw
+executes and the frame reaches 47 host passes, with 2,073,598 nonblack
+pixels in the first such readback. Luna's `flcap_00003.png` review shows
+grayscale noise with banding and no menu. No device loss in this run.
+
+G12-405 reproduced the overlay, and G12-406 corrected its indirect
+diagnostic to compare primitive 0x13, the AMD CIK quad list. Lines
+11385, 12228, 12777 and 13344 show two readable argument buffers at
+f0089c00 and ee289c00 alternating each frame, both `0,1,0,0`. The guest
+indirect command admits zero vertices. Its VS also rejects VOP2 22 at
+dword 2, so the unsupported shader remains a blocker if the count later
+becomes nonzero. G12-407 traces exact packet references to those args
+and observes only SET_BASE. This does not establish their producer.
+
+G12-407 maps measured guest UI blend factors and uses a compatible
+Vulkan load pass to retain prior BGRA color. The blend fixture is red
+before the fix and green afterward. Clang and CTest pass 5/5. Live
+readback reaches 47 draws and changes from the unblended baseline, with
+no recorded VUID or device loss in the sampled frames. G12-408 runs the
+same build with FL_G11_PEEL unset to retest the full shader loop.
+
+G12-408 executes the full #11 loop without the peel workaround and
+reaches 47 passes and successful flips. Its #11 samples report zero
+finite nonzero RGB (lines 11177 and 13215), and its 17a1f00 guest entry
+census is all zero (lines 11062 and 13111). Luna verifies G12-407's
+blended captures remain dark grayscale noise. The early G12-408
+16da8ae00 translation failure belongs to the generic diagnostic dump;
+the actual renderer builds the pair at line 11383 and on later frames.
+
+| Cause | Supporting evidence | Contradicting evidence | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| One of the two flip dispatches writes the #11 entry | CS 16dadc800 loads 17a1f00 into s20 | Its d520 fetch reads it; the identified image stores use s0 and s8 | Trace loaded descriptors and store operands separately | Identify the producer or rule these dispatches out | One boot |
+| A queue-kick packet writes the entry or quad arguments | Both resources are empty in the flip trace, which omits the queue-kick lane | No direct write in the measured flip command stream | Decode queue-kick streams before counter execution | Writer opcode or CS with relevant storage binding | One boot |
+
+G12-409 finds 120x68 and 15x15 direct dispatches with all-zero program
+and resource registers. The HLE CS setter was padding the 25-dword
+command with NOPs. G12-410 emits the compute register bursts. The
+fixture checks decoded packet order, modifier bits, local size, padding
+and refusal cases. Live trace now observes CS `16dadc800` at `120x68x1`
+with local `16x16x1`, and CS `16dabc200` at `15x15x1` with local
+`32x18x1`. G12-411 captures the live descriptors for both programs.
+CS `16dadc800` d512 binds `17a1f00` to s20 and d520 samples it. Its
+image stores at d1324/d1829 use s0 from table word 0x88 (17d9c00) and
+d1820 uses s8 from word 0x80 (17c9d00). The other CS loads 17e9b00 and
+cbfde9d0 from its separate table. These dispatches are recorded only.
+G12-412 adds the bounded queue-kick probe. Clang and CTest 5/5 pass.
+
+G12-412 stayed in the pre-title loop. G12-413 enters the title and records
+queue-kick shaders 1799e6200, 1799e5900 and 16da86900. Luna confirmed
+that 16da86900 d17 (`e0102000 80020100`) is a GFX7 MUBUF
+`BUFFER_STORE_FORMAT_X` in s8–s11. The live descriptor base is the
+indirect argument address at 8988. d97 and d169 are untyped
+`BUFFER_STORE_DWORDX2` stores through the vertex buffer at f1158000
+and the shared buffer at ee269c00, respectively. The latter is also
+written by 1799e5900 d512 and read by 16da86900 at d38, d64 and later
+sites. These are buffer stores. The `0xe0` prefix selects MUBUF.
+
+G12-414 captures this dispatch order with the same unpeeled graphics
+loop. Lines 8987–8989 show zero bytes across the 128 KiB shared input
+and 1 MiB vertex buffer with `{0,1,0,0}` in the 16-byte indirect args.
+The current PM4 compute path snapshots the dispatches and does not
+execute them. The fixture verifies ordered register snapshots across
+partial rebinds and separate draw calls. G12-415 labels the GFX7
+buffer access opcodes and implements quad VS `V_LSHRREV_B32` with the
+five-bit hardware shift mask. The isolated regressions and all five
+CTest suites pass. Full quad VS flow, storage loads and compute
+execution remain open.
+
+G12-415 reproduces the unpeeled 47-pass frame with validation requested.
+The argument buffers still contain `{0,1,0,0}` at lines 12983, 13880,
+14474 and 15061. Luna reviewed all four captures in logs/g12_415_capture
+and found dark static, with no menu graphics or text. No recorded VUID
+or device loss. The next execution boundary is the queue dispatch chain,
+before the graphics indirect command reads its arguments.

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "../base/log.h"
@@ -240,6 +241,30 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
+        if (AtlasRouteTraceEnabled() && plan.primitiveType == 0x13 &&
+            plan.psProgramAddress == 0x16da87800ull) {
+            static unsigned quadTraces = 0;
+            if (quadTraces++ < 4) {
+                uint32_t args[4]{};
+                const bool readable = plan.indirectArgumentsAddress &&
+                    ReadableRange(plan.indirectArgumentsAddress, sizeof(args));
+                if (readable)
+                    std::memcpy(args, reinterpret_cast<const void*>(plan.indirectArgumentsAddress), sizeof(args));
+                FL_LOG("[g12-ui-quad] vs=%llx ps=%llx kind=%u args=%llx readable=%d words=%08x,%08x,%08x,%08x "
+                       "sgprs=%x,%x init=%x extent=%ux%u input=%x mrt=%x blend=%x",
+                       static_cast<unsigned long long>(plan.vsProgramAddress),
+                       static_cast<unsigned long long>(plan.psProgramAddress), static_cast<unsigned>(plan.kind),
+                       static_cast<unsigned long long>(plan.indirectArgumentsAddress), readable,
+                       args[0], args[1], args[2], args[3], plan.indirectBaseVertexSgpr,
+                       plan.indirectStartInstanceSgpr, plan.drawInitiator,
+                       plan.color0.width, plan.color0.height, plan.sampledSurfacePage,
+                       plan.mrtBasePage, plan.blendControl);
+                if (quadTraces == 1) {
+                    DumpShaderProgram("VS", plan.vsProgramAddress, plan.vsRsrc1, 0, false, true);
+                    DumpShaderProgram("PS", plan.psProgramAddress, plan.psRsrc1, 0, false, true);
+                }
+            }
+        }
         // G12-350e: sample two windows of eb2000 around the UI draws.
         if (AtlasRouteTraceEnabled() && plan.psProgramAddress == 0x16da8e400ull) {
             static unsigned watchCount = 0;

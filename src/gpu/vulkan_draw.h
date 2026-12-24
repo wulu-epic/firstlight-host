@@ -117,6 +117,8 @@ class VulkanDrawRenderer {
   // The object/pipeline allocation half lives in vulkan_draw_res.cpp.
   bool EnsureObjects(int width, int height, VkFormat format);
   bool EnsureRenderPass(VkFormat format);
+  bool EnsureLoadRenderPass();
+  bool CreateColorRenderPass(VkFormat format, bool preserve, VkRenderPass* out);
   enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead,
                          ChainUpload };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind,
@@ -169,6 +171,7 @@ class VulkanDrawRenderer {
 
   VkSampler sampler_ = VK_NULL_HANDLE;
   VkRenderPass pass_ = VK_NULL_HANDLE;
+  VkRenderPass loadPass_ = VK_NULL_HANDLE;
   VkFormat passFormat_ = VK_FORMAT_UNDEFINED;
   VkFramebuffer fb_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
@@ -236,6 +239,7 @@ class VulkanDrawRenderer {
     bool valid = false;
   };
   ChainTarget* EnsureChainTarget(uint64_t page, int w, int h, VkFormat format);
+  bool EnsureUiTileScalars();
   bool EnsureUiFinalInputs(ChainTarget* source, ChainTarget* output,
                            std::array<ChainTarget*, 4>& live);
   ChainTarget* FindChainTarget(uint64_t page);

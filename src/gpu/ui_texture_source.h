@@ -2,7 +2,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include "gpu/gnm_image_descriptor.h"
 namespace fl::gpu {
+inline size_t UiLinearR8Bytes(const GnmImageDescriptor& image) {
+  if (image.type != 9 || image.depth != 1 || image.tileMode != 8 ||
+      image.baseLevel || image.lastLevel || image.dataFormat != 1 || image.numberFormat != 0 ||
+      image.width == 0 || image.height == 0 || image.pitch != image.width ||
+      image.width > 4096 || image.height > 4096 ||
+      image.destinationSelect != std::array<uint32_t, 4>{4, 4, 4, 4}) return 0;
+  return static_cast<size_t>(image.width) * image.height;
+}
 inline size_t UiTiledR32Bytes(uint32_t format, uint32_t number, uint32_t tile,
                               uint32_t width, uint32_t height, uint32_t pitch) {
   if (format != 4 || number != 7 || tile != 0 || width == 0 ||

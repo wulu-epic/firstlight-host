@@ -10,6 +10,54 @@
 
 namespace fl::gpu {
 
+bool VulkanDrawRenderer::EnsureUiTileScalars() {
+  const auto& ud = job_.plan.userDataPs;
+  const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+  uint32_t words[8]{};
+  if (ud[8] != 0x880 || ud[9] != 0xfff000 || ud[10] != 0x0a500000 || ud[11] ||
+      !fl::hle::ReadableRange(table, sizeof(words))) {
+    job_.failureStage = "ui tile sampler or descriptor table";
+    return false;
+  }
+  std::memcpy(words, reinterpret_cast<const void*>(table), sizeof(words));
+  const auto buffers = DecodeUiTileScalars(words);
+  if (!buffers || !produceS2Map_ || !produceS2View_) {
+    job_.failureStage = "ui tile scalar descriptors";
+    return false;
+  }
+  // The preceding display copy allocated the same 256-byte texel buffers.
+  // Submissions wait for completion before repopulating their contents.
+  const Menu11Buffer* slots[] = {&writerS11_, &copyS10_};
+  for (size_t i = 0; i < (*buffers).size(); ++i) {
+    const auto& guest = (*buffers)[i];
+    if (!slots[i]->mapped || !slots[i]->view ||
+        !fl::hle::ReadableRange(guest.baseAddress, static_cast<size_t>(guest.ByteSize()))) {
+      job_.failureStage = "ui tile scalar range or staging";
+      return false;
+    }
+  }
+  std::memcpy(produceS2Map_, words, sizeof(words));
+  for (size_t i = 0; i < (*buffers).size(); ++i) {
+    const auto& guest = (*buffers)[i];
+    std::memset(slots[i]->mapped, 0, 256);
+    std::memcpy(slots[i]->mapped, reinterpret_cast<const void*>(guest.baseAddress),
+                static_cast<size_t>(guest.ByteSize()));
+  }
+  constexpr uint32_t bindings[] = {8, 11, 10};
+  const VkBufferView views[] = {produceS2View_, slots[0]->view, slots[1]->view};
+  VkWriteDescriptorSet writes[3]{};
+  for (size_t i = 0; i < std::size(writes); ++i) {
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = dset_;
+    writes[i].dstBinding = bindings[i];
+    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    writes[i].descriptorCount = 1;
+    writes[i].pTexelBufferView = &views[i];
+  }
+  rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+  return true;
+}
+
 bool VulkanDrawRenderer::EnsureUiFinalInputs(ChainTarget* source, ChainTarget* output,
                                             std::array<ChainTarget*, 4>& live) {
   const auto fail = [&](const char* stage) {

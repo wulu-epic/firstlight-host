@@ -11,6 +11,7 @@
 #include "../base/log.h"
 #include "../hle/libgnm_queue.h"
 #include "gpu/gnm_image_descriptor.h"
+#include "gpu/ui_texture_source.h"
 
 namespace fl::gpu {
 namespace {
@@ -36,7 +37,12 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     const bool uiR32 = route.cls == ChainPassClass::kUiDraw &&
                        route.texDataFormat == 4 && route.texNumberFormat == 7 &&
                        route.texTileMode == 0;
-    if (!uiR32 && ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
+    size_t r8Bytes = 0;
+    if (route.cls == ChainPassClass::kUiDraw && route.texDataFormat == 1) {
+        const auto desc = DecodeGnmImageDescriptor(std::span(job_.plan.userDataPs).first<8>());
+        if (desc) r8Bytes = UiLinearR8Bytes(*desc);
+    }
+    if (!uiR32 && !r8Bytes && ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
         job_.failureStage = "unsupported atlas data format";
         return false;
     }
@@ -51,6 +57,7 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         *outW = chainTexW_;
         *outH = chainTexH_;
         *outBytes = chainTexBytes_;
+        *outUpload = r8Bytes != 0;
         return true;
     }
     // (Re)create for the draw's texture (the atlas descriptors rotate).
@@ -64,8 +71,8 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
         chainTexMem_ = VK_NULL_HANDLE;
     }
-    const VkFormat format = uiR32 ? VK_FORMAT_R32_SFLOAT
-                                  : ChainVulkanFormat(route.texDataFormat);
+    const VkFormat format = uiR32 ? VK_FORMAT_R32_SFLOAT :
+                            r8Bytes ? VK_FORMAT_R8_UNORM : ChainVulkanFormat(route.texDataFormat);
     if (uiR32) {
         if (!AllocImage(route.texWidth, route.texHeight, format,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -94,7 +101,8 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         *outBytes = 0;
         return true;
     }
-    const auto blocks = DescribeGnmImageFormat(route.texDataFormat, 0);
+    const auto blocks = r8Bytes ? std::optional<GnmImageFormatInfo>{{1, 1, 1}} :
+                                  DescribeGnmImageFormat(route.texDataFormat, 0);
     if (!blocks) {
         job_.failureStage = "atlas format description";
         return false;
@@ -107,10 +115,9 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     }
     // Compressed images need block-aligned extents (round up; the
     // copy covers the whole image).
-    const uint32_t w = (route.texWidth + kTexBlock - 1) / kTexBlock *
-                       kTexBlock;
-    const uint32_t h = (route.texHeight + kTexBlock - 1) / kTexBlock *
-                       kTexBlock;
+    const uint32_t blockExtent = r8Bytes ? 1 : kTexBlock;
+    const uint32_t w = (route.texWidth + blockExtent - 1) / blockExtent * blockExtent;
+    const uint32_t h = (route.texHeight + blockExtent - 1) / blockExtent * blockExtent;
     if (!AllocImage(w, h, format,
                     VK_IMAGE_USAGE_SAMPLED_BIT |
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -122,6 +129,10 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     vi.image = chainTexImage_;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = format;
+    if (r8Bytes) {
+        vi.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
+                         VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
+    }
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (rt_.vkCreateImageView(device_, &vi, nullptr, &chainTexView_) !=
         VK_SUCCESS) {

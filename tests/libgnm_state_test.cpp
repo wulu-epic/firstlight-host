@@ -87,6 +87,33 @@ TEST(gnm_state_names_derive_to_pinned_nids) {
     }
 }
 
+TEST(gnm_compute_shader_emitter_binds_program_resources_and_local_size) {
+    const uint32_t cs[] = {0x16da100, 0, 0x2e0050, 0x18, 16, 16, 1};
+    uint32_t commands[26]{};
+    const auto commandAddress = reinterpret_cast<int64_t>(commands);
+    const auto registerAddress = reinterpret_cast<int64_t>(cs);
+    commands[25] = 0xfeedf00d;
+    CHECK_EQ(fl::hle::GnmEmitCsState(commandAddress, 25, registerAddress, 0x80), 0u);
+    fl::gpu::Pm4Recorder rec;
+    CHECK_EQ(fl::gpu::Pm4DecodeBuffer(commands, 25, rec), 4);
+    const auto& packets = rec.records();
+    CHECK_EQ(packets[0].opcode, 0x76u);
+    CHECK_EQ(packets[0].payload[0], 0x20cu);
+    CHECK_EQ(packets[0].payload[1], cs[0]);
+    CHECK_EQ(packets[1].payload[0], 0x212u);
+    CHECK_EQ(packets[1].payload[1], 0x2e0090u);
+    CHECK_EQ(packets[1].payload[2], cs[3]);
+    CHECK_EQ(packets[2].payload[0], 0x207u);
+    CHECK_EQ(packets[2].payload[1], 16u);
+    CHECK_EQ(packets[2].payload[2], 16u);
+    CHECK_EQ(packets[2].payload[3], 1u);
+    CHECK_EQ(packets[3].opcode, 0x10u);
+    CHECK_EQ(commands[25], 0xfeedf00du);
+    CHECK(fl::hle::GnmEmitCsState(commandAddress, 24, registerAddress) != 0);
+    CHECK(fl::hle::GnmEmitCsState(commandAddress, 25, registerAddress, 1) != 0);
+    CHECK(fl::hle::GnmEmitCsState(commandAddress, 25, 0) != 0);
+}
+
 TEST(gnm_state_registration_routes_by_nid_name_not_dwords) {
     // Session 34 wiring contract: every NID-name-unambiguous shader
     // stage routes to its own typed register-state tracker feed,

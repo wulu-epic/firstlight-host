@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "gpu/command_sink.h"
+#include "gpu/compute_packet_trace.h"
 
 namespace fl::gpu {
 
@@ -101,6 +102,7 @@ class FrameExecutor : public ICommandSink {
     uint64_t indirectBaseAddress_ = 0;
     bool expectColorExtent_ = false;
     bool expectColor1Extent_ = false;
+    ComputePacketTrace computeTrace_;
     std::vector<DrawPlan> plans_;
 };
 

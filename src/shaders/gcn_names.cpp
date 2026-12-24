@@ -80,6 +80,7 @@ const char* Vop2Name(uint32_t op) {
     case 8: return "V_MUL_F32";
     case 15: return "V_MIN_F32";
     case 16: return "V_MAX_F32";
+    case 22: return "V_LSHRREV_B32";
     case 27: return "V_AND_B32";
     case 31: return "V_MAC_F32";
     case 32: return "V_MADMK_F32";
@@ -126,6 +127,7 @@ const char* MtbufName(uint32_t op) {
 const char* MimgName(uint32_t op) {
     switch (op) {
     case 1: return "IMAGE_LOAD_MIP";
+    case 8: return "IMAGE_STORE";
     case 32: return "IMAGE_SAMPLE";
     case 39: return "IMAGE_SAMPLE_LZ";
     case 71: return "IMAGE_GATHER4_LZ";
@@ -143,6 +145,14 @@ const char* MubufName(uint32_t op) {
     case 5: return "BUFFER_STORE_FORMAT_XY";
     case 6: return "BUFFER_STORE_FORMAT_XYZ";
     case 7: return "BUFFER_STORE_FORMAT_XYZW";
+    case 0x0c: return "BUFFER_LOAD_DWORD";
+    case 0x0d: return "BUFFER_LOAD_DWORDX2";
+    case 0x0e: return "BUFFER_LOAD_DWORDX4";
+    case 0x0f: return "BUFFER_LOAD_DWORDX3";
+    case 0x1c: return "BUFFER_STORE_DWORD";
+    case 0x1d: return "BUFFER_STORE_DWORDX2";
+    case 0x1e: return "BUFFER_STORE_DWORDX4";
+    case 0x1f: return "BUFFER_STORE_DWORDX3";
     default: return nullptr;
     }
 }

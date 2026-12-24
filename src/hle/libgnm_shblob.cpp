@@ -127,13 +127,15 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     static uint64_t seenPs[4] = {};
     static uint64_t tracedVs[32] = {};
     static uint64_t tracedPs[32] = {};
+    static uint64_t tracedCs[32] = {};
     static std::mutex dumpHistoryMutex;
     const bool isPs = stage[0] == 'P';
+    const bool isCs = stage[0] == 'C';
     {
         std::lock_guard lock(dumpHistoryMutex);
         if (bypassCap || translationFailure) {
             if (!translationFailure && !AtlasProgramTraceEnabled(addr)) return;
-            uint64_t* traced = isPs ? tracedPs : tracedVs;
+            uint64_t* traced = isCs ? tracedCs : isPs ? tracedPs : tracedVs;
             bool added = false;
             for (int k = 0; k < 32; ++k) {
                 if (traced[k] == addr) return;
@@ -181,14 +183,14 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     }
     FL_LOG("[g4-prog] %s: code dwords=%d, header @d%d:", stage,
            tailAt, tailAt);
-    for (int q = tailAt; q < tailAt + 24 && q < 2048; q += 8) {
+    for (int q = tailAt; q < tailAt + 24 && q + 7 < 2048; q += 8) {
         FL_LOG(
             "[g4-prog]   h%02d.. %08x %08x %08x %08x %08x %08x %08x %08x",
             q, w[q], w[q + 1], w[q + 2], w[q + 3], w[q + 4], w[q + 5],
             w[q + 6], w[q + 7]);
     }
     // The full instruction stream (bounded by the header position).
-    for (int q = 0; q < tailAt; q += 8) {
+    for (int q = 0; q < tailAt && q + 7 < 2048; q += 8) {
         FL_LOG(
             "[g4-prog]   d%03d.. %08x %08x %08x %08x %08x %08x %08x %08x",
             q, w[q], w[q + 1], w[q + 2], w[q + 3], w[q + 4], w[q + 5],
@@ -218,7 +220,7 @@ void DumpShaderProgram(const char* stage, uint64_t addr, uint32_t rsrc1,
     // subset). Cached per (program hash, layout hash) - a shader
     // the engine re-references never retranslates (architecture.md
     // "on first sight (cached)").
-    if (isaCount > 0 && isaCount < 256) {
+    if (!isCs && !translationFailure && isaCount > 0 && isaCount < 256) {
         std::vector<uint32_t> module;
         const bool translated = fl::shaders::TranslateCached(
             isa, isaCount, isPs, &module);
@@ -434,6 +436,25 @@ bool DecodeCsStageRegs(const uint32_t* words, CsStageRegs* out) {
 
 uint64_t CsProgramAddr(const CsStageRegs& regs) {
     return ProgramAddrFrom(regs.pgm_lo, regs.pgm_hi);
+}
+
+bool EmitCsShaderRegisters(uint32_t* buffer, uint32_t capacity,
+                           uint64_t payload, uint32_t modifier) {
+    constexpr uint32_t kMinWords = 25;
+    constexpr uint32_t kModifierMask = 0x3c0;
+    if (!buffer || capacity < kMinWords || (modifier & ~kModifierMask) ||
+        !ReadableRange(payload, 7 * sizeof(uint32_t))) return false;
+    CsStageRegs regs{};
+    if (!DecodeCsStageRegs(reinterpret_cast<const uint32_t*>(payload), &regs) || regs.pgm_hi)
+        return false;
+    if (modifier) regs.rsrc1 = (regs.rsrc1 & ~kModifierMask) | modifier;
+    auto* dst = buffer;
+    RegisterPacket(dst, 0x76, 0x20c, {regs.pgm_lo, regs.pgm_hi});
+    RegisterPacket(dst, 0x76, 0x212, {regs.rsrc1, regs.rsrc2});
+    RegisterPacket(dst, 0x76, 0x207, {regs.num_thread_x, regs.num_thread_y, regs.num_thread_z});
+    PadRegisterSpan(dst, buffer + kMinWords);
+    RegStateOnSetCs(regs);
+    return true;
 }
 
 } // namespace fl::hle

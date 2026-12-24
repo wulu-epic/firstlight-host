@@ -26,15 +26,10 @@
 //
 // CONTENT NOTE (honest, ADR-006/ADR-015): the emitted bytes here are a
 // PM4 IT_NOP placeholder over exactly the caller's span - the real
-// shader-register context blobs ship with Phase 3 (ADR-001,
-// shadPS4-derived). The stream bookkeeping is exact either way. Session
-// 34 additionally routes the NID-name-unambiguous VS/PS subset through
-// the real register-state decoder (libgnm_shblob) into the
-// command-processor tracker (libgnm_regstate) - the decoded blob is
-// read from the caller's `a3` payload pointer (byte-verified live,
-// PROGRESS F-rows). ES/HS/LS/CS and the draw/wait emitters do not yet
-// have decoders and are routed unchanged (no guesswork, no fabricated
-// stage attribution from the ambiguous shared dword-count span).
+// shader-register context blobs ship with Phase 3 (ADR-001).
+// The VS, PS and CS emitters decode the stage's `a3` register payload
+// and write their observed register packets. CS preserves the caller's
+// 25-dword span and applies the RSRC1 modifier from `a4`.
 #ifndef FL_HLE_LIBGNM_STATE_H_
 #define FL_HLE_LIBGNM_STATE_H_
 

@@ -143,6 +143,8 @@ add_library(fl_host STATIC
   src/gpu/pm4_decode.cpp
   src/gpu/pm4_recorder.cpp
   src/gpu/draw_executor.cpp
+  src/gpu/compute_packet_trace.cpp
+  src/gpu/compute_dispatch.cpp
   src/gpu/chain_route.cpp
   src/gpu/gnm_image_descriptor.cpp
   src/gpu/vulkan_draw.cpp

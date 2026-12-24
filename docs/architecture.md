@@ -124,3 +124,15 @@ the color target mask, and exact dimensions from the GNM extent hints.
 The measured unblended fullscreen display writer runs its independent
 R16 color1 export through the single-attachment draw path. The next
 pass samples that live target through the point-sampled R16 route.
+BGRA UI draws use the captured blend control in the pipeline identity.
+When blending into a valid target, a compatible Vulkan load render pass
+preserves its color contents. The R8 UI tile path samples a tightly
+packed linear texture and populates the shader's indirect scalar buffers
+from the two bounded guest descriptors.
+
+`sceGnmSetCsShaderWithModifier` emits program, resource and local-size
+register packets into its 25-dword command span. The compute diagnostics
+associate direct dispatches with that state and sample live scalar
+descriptor loads. The queue-kick probe captures work outside the flip
+command stream, including the indirect quad's argument writer. Compute
+execution remains outside the host draw path.

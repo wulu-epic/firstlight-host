@@ -4,6 +4,17 @@
 #include <span>
 
 namespace fl::gpu {
+inline std::optional<std::array<GnmBufferDescriptor, 2>> DecodeUiTileScalars(
+    std::span<const uint32_t, 8> words) {
+  const auto first = DecodeGnmBufferDescriptor(words.first<4>());
+  const auto second = DecodeGnmBufferDescriptor(words.last<4>());
+  if (!first || !second || first->stride != 16 || second->stride != 16 ||
+      first->ByteSize() < 59 * 4 || first->ByteSize() > 256 ||
+      second->ByteSize() < 18 * 4 || second->ByteSize() > 256 ||
+      words[3] != 0x20077fac || words[7] != 0x20077fac)
+    return std::nullopt;
+  return std::array{*first, *second};
+}
 inline std::optional<std::array<GnmImageDescriptor, 4>> DecodeUiFinalTable(
     std::span<const uint32_t, 36> words) {
   constexpr std::array<uint32_t, 4> formats{10, 5, 2, 2};

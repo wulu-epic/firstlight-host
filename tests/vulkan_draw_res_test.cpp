@@ -100,6 +100,32 @@ TEST(vulkan_ui_final_table_checks_degamma_sampler_and_image_formats) {
     CHECK(!fl::gpu::DecodeUiFinalTable(words).has_value());
 }
 
+TEST(vulkan_ui_tile_validates_both_indirect_scalar_ranges) {
+    uint32_t words[8] = {0x10001000, 0x00100000, 15, 0x20077fac,
+                         0x10002000, 0x00100000, 5, 0x20077fac};
+    const auto buffers = fl::gpu::DecodeUiTileScalars(words);
+    CHECK(buffers.has_value());
+    CHECK_EQ((*buffers)[0].ByteSize(), 240u);
+    CHECK_EQ((*buffers)[1].ByteSize(), 80u);
+    words[6] = 4;
+    CHECK(!fl::gpu::DecodeUiTileScalars(words));
+    words[6] = 5;
+    words[2] = 14;
+    CHECK(!fl::gpu::DecodeUiTileScalars(words));
+}
+
+TEST(vulkan_ui_linear_r8_requires_tightly_packed_untiled_storage) {
+    fl::gpu::GnmImageDescriptor image{.width = 64, .height = 64, .depth = 1,
+        .pitch = 64, .dataFormat = 1, .numberFormat = 0, .type = 9, .tileMode = 8,
+        .destinationSelect = {4, 4, 4, 4}};
+    CHECK_EQ(fl::gpu::UiLinearR8Bytes(image), 4096u);
+    image.pitch = 128;
+    CHECK_EQ(fl::gpu::UiLinearR8Bytes(image), 0u);
+    image.pitch = 64;
+    image.tileMode = 14;
+    CHECK_EQ(fl::gpu::UiLinearR8Bytes(image), 0u);
+}
+
 TEST(vulkan_ui_gather_table_decodes_both_images_and_scalar) {
     uint32_t table[24] = {0x01852100, 0x1c400000, 0x7086c3bf, 0x94e00204,
                           0x007fe000, 0, 0, 0,

@@ -22,6 +22,7 @@
 
 #include "base/log.h"
 #include "base/sysv.h"
+#include "gpu/compute_packet_trace.h"
 #include "gpu/pm4_decode.h"
 #include "libgnm_stream_record.h"
 #include "nids/nid_derive.h"
@@ -592,6 +593,8 @@ void SatisfyFenceWaitContract() {
     if (ringBBase != 0 && ringBCur > ringBBase &&
         ringBCur - ringBBase < 0x100000 &&
         ReadableRange(ringBBase, ringBCur - ringBBase)) {
+        fl::gpu::TraceUiComputeQueue(reinterpret_cast<const uint32_t*>(ringBBase),
+                                     (ringBCur - ringBBase) / sizeof(uint32_t));
         ExecuteCounterPackets(reinterpret_cast<uint32_t*>(ringBBase),
                               reinterpret_cast<uint32_t*>(ringBCur));
     }
@@ -682,6 +685,7 @@ uint64_t FL_SYSV_ABI GnmDingDong(int64_t queueId, int64_t ringUsedDwords,
         auto* end = reinterpret_cast<uint32_t*>(w[1]);
         auto* cursor = reinterpret_cast<uint32_t*>(w[2]);
         if (begin != nullptr && cursor > begin && cursor <= end) {
+            fl::gpu::TraceUiComputeQueue(begin, static_cast<size_t>(cursor - begin));
             fences = ExecuteFencePackets(begin, cursor);
         }
     }

@@ -439,6 +439,19 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
                    op == 15 ? kGlslFMin : kGlslFMax, a, b));
             return true;
         }
+        case 22: {  // v_lshrrev_b32: src1 >> src0[4:0]
+            if (inst.encoding == InstEncoding::VOP3 && Vop3HasModifiers(inst)) return false;
+            const uint32_t amount = SrcU32(inst, 0, &ok);
+            if (!ok) return false;
+            const uint32_t value = SrcU32(inst, 1, &ok);
+            if (!ok) return false;
+            const uint32_t maskOps[] = {amount, w.ConstU32(tU32, 31)};
+            const uint32_t masked = w.EmitOp(tU32, kOpBitwiseAnd, maskOps, 2);
+            const uint32_t shiftOps[] = {value, masked};
+            const uint32_t shifted = w.EmitOp(tU32, kOpShiftRightLogical, shiftOps, 2);
+            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &shifted, 1));
+            return true;
+        }
         case 31: {  // v_mac_f32: dst = src0 * src1 + old dst
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);

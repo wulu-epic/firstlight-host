@@ -124,20 +124,35 @@ bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
 
 bool VulkanDrawRenderer::EnsureRenderPass(VkFormat format) {
   if (pass_ != VK_NULL_HANDLE && passFormat_ == format) return true;
+  if (loadPass_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyRenderPass(device_, loadPass_, nullptr);
+    loadPass_ = VK_NULL_HANDLE;
+  }
   if (pass_ != VK_NULL_HANDLE) {
     rt_.vkDestroyRenderPass(device_, pass_, nullptr);
     pass_ = VK_NULL_HANDLE;
     passFormat_ = VK_FORMAT_UNDEFINED;
   }
+  if (!CreateColorRenderPass(format, false, &pass_)) return false;
+  passFormat_ = format;
+  return true;
+}
+
+bool VulkanDrawRenderer::EnsureLoadRenderPass() {
+  return loadPass_ != VK_NULL_HANDLE || CreateColorRenderPass(passFormat_, true, &loadPass_);
+}
+
+bool VulkanDrawRenderer::CreateColorRenderPass(VkFormat format, bool preserve,
+                                                VkRenderPass* out) {
   VkAttachmentDescription att{};
   att.format = format;
   att.samples = VK_SAMPLE_COUNT_1_BIT;
   // Uncovered portions of partial draws start with defined black pixels.
-  att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  att.loadOp = preserve ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
   att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  att.initialLayout = preserve ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
   att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
   VkSubpassDescription sub{};
@@ -149,11 +164,10 @@ bool VulkanDrawRenderer::EnsureRenderPass(VkFormat format) {
   rpi.pAttachments = &att;
   rpi.subpassCount = 1;
   rpi.pSubpasses = &sub;
-  if (rt_.vkCreateRenderPass(device_, &rpi, nullptr, &pass_) != VK_SUCCESS) {
+  if (rt_.vkCreateRenderPass(device_, &rpi, nullptr, out) != VK_SUCCESS) {
     FL_LOG("[g5-draw] render pass failed");
     return false;
   }
-  passFormat_ = format;
   return true;
 }
 
