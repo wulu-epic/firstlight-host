@@ -7167,3 +7167,11 @@ The argument buffers still contain `{0,1,0,0}` at lines 12983, 13880,
 and found dark static, with no menu graphics or text. No recorded VUID
 or device loss. The next execution boundary is the queue dispatch chain,
 before the graphics indirect command reads its arguments.
+
+The G12-415 read-only process snapshot also found zero in both versions
+of the scalar count source (`ee269b00` and `f0069b00`). The d9 descriptor
+loads that source into s16, d11 reads the count, and d13 shifts it left
+by two for the d17 indirect-argument write. The probe captured
+`{2,64,0,0}` at the separate `cbe84480` control buffer. The zero count
+cannot be attributed solely to the final argument store. The compute
+sequence and its upstream count resource must be exercised together.

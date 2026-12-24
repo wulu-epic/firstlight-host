@@ -76,7 +76,8 @@ buffer that CS 16da86900 loads before updating it. The host does not
 execute these compute programs. G12-414 records zero guest data in the
 shared and vertex buffers and `{0,1,0,0}` in the draw arguments.
 G12-415 adds the quad VS's logical shift and confirms MUBUF store
-mnemonics with synthetic fixtures.
+mnemonics with synthetic fixtures. Its live snapshot also finds zero
+in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
