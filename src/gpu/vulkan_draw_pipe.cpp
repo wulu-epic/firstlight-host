@@ -70,20 +70,31 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const uint64_t variant = prepared ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size()) : 0;
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
-      job_.plan.colorExportTarget, blendControl, variant);
+      job_.plan.colorExportTarget, blendControl, variant,
+      static_cast<uint32_t>(passFormat_));
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
-  rt_.vkDeviceWaitIdle(device_);
-  if (pipe_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyPipeline(device_, pipe_, nullptr);
+  // G12-451: multi-slot cache. Cached pipelines reference their creation
+  // render pass (per-format passCache_); the cache is cleared only at
+  // teardown and on the (rare) overflow.
+  {
+    const auto it = pipeCache_.find(key);
+    if (it != pipeCache_.end()) {
+      pipe_ = it->second;
+      pipeKey_ = key;
+      return true;
+    }
+  }
+  // Cache cap: far beyond the observed distinct-key count (~10). On
+  // overflow, drop the whole cache (correct: pipelines are recreated
+  // on the next draw; cheap vs. unbounded VRAM growth).
+  if (pipeCache_.size() >= 256) {
+    for (auto& kv : pipeCache_) {
+      if (kv.second != VK_NULL_HANDLE)
+        rt_.vkDestroyPipeline(device_, kv.second, nullptr);
+    }
+    pipeCache_.clear();
     pipe_ = VK_NULL_HANDLE;
-  }
-  if (vsMod_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
-    vsMod_ = VK_NULL_HANDLE;
-  }
-  if (psMod_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyShaderModule(device_, psMod_, nullptr);
-    psMod_ = VK_NULL_HANDLE;
+    FL_LOG("[g5-draw] pipeline cache overflow, cleared");
   }
   // Translate both stages from the engine's own programs (the cached
   // path). The interface reaches the emitted module (E116: the VS's
@@ -339,6 +350,17 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   }
   VkShaderModuleCreateInfo mi{
       VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  // G12-451: modules are only needed for pipeline creation; drop stale
+  // ones before create (was deferred to the next rebuild, now cached
+  // pipelines keep the rebuild path rare).
+  if (vsMod_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
+    vsMod_ = VK_NULL_HANDLE;
+  }
+  if (psMod_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyShaderModule(device_, psMod_, nullptr);
+    psMod_ = VK_NULL_HANDLE;
+  }
   mi.pCode = vsWords.data();
   mi.codeSize = vsWords.size() * 4;
   if (rt_.vkCreateShaderModule(device_, &mi, nullptr, &vsMod_) !=
@@ -408,6 +430,25 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     return false;
   }
   pipeKey_ = key;
+  pipeCache_[key] = pipe_;
+  // G12-451 diagnostic: which key component drives rebuilds.
+  FL_LOG("[g5-draw] rebuild key: vs=%llx ps=%llx kind=%llu topo=%d blend=%08x cet=%u var=%016llx fmt=%d",
+         static_cast<unsigned long long>(vsAddr),
+         static_cast<unsigned long long>(psAddr),
+         static_cast<unsigned long long>(key.kind),
+         static_cast<int>(*topology), blendControl,
+         job_.plan.colorExportTarget, key.shaderVariant,
+         static_cast<int>(passFormat_));
+  // Modules are baked into the pipeline; drop them now (recreated on
+  // the next cache-miss build).
+  if (vsMod_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
+    vsMod_ = VK_NULL_HANDLE;
+  }
+  if (psMod_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyShaderModule(device_, psMod_, nullptr);
+    psMod_ = VK_NULL_HANDLE;
+  }
   FL_LOG("[g5-draw] pipeline built vs=%llx ps=%llx",
          static_cast<unsigned long long>(vsAddr),
          static_cast<unsigned long long>(psAddr));
@@ -447,23 +488,90 @@ bool VulkanDrawRenderer::UpdateDescriptors(VkImageView view) {
 }
 
 bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
+  // G12-451: per-(w,h,format) object-set pool. The engine alternates
+  // render-target formats per draw (observed B8G8R8A8_UNORM <->
+  // R16G16B16A16_SFLOAT inside one frame); the old single-set code
+  // destroyed and reallocated every image/fb/buffer/pipeline per flip
+  // (911 pipeline rebuilds + thousands of image allocs per boot).
   if (fb_ != VK_NULL_HANDLE && objWidth_ == width &&
       objHeight_ == height && passFormat_ == format) {
     return true;
   }
-  if (colorImage_ != VK_NULL_HANDLE) {
+  if (!EnsureRenderPass(format)) return false;
+
+  MainObjSet* act = [&]() -> MainObjSet* {
+    for (auto& s : objPool_) {
+      if (s.width == width && s.height == height && s.format == format)
+        return &s;
+    }
+    if (objPool_.size() >= 4) {
+      // LRU-free simple policy: evict the oldest set. Idle first: an
+      // in-flight submit may still reference its image/fb.
+      rt_.vkDeviceWaitIdle(device_);
+      DestroyObjSet(objPool_.front());
+      objPool_.erase(objPool_.begin());
+    }
+    MainObjSet s{};
+    s.width = width;
+    s.height = height;
+    s.format = format;
+    const size_t bgraBytes =
+        static_cast<size_t>(width) * height * 4;
+    const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
+                                  ? bgraBytes * 2 : bgraBytes;
+    if (!AllocImage(width, height, format,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    &s.img, &s.mem)) {
+      FL_LOG("[g5-draw] color image FAILED");
+      DestroyObjSet(s);
+      return nullptr;
+    }
+    VkImageViewCreateInfo cvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    cvi.image = s.img;
+    cvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    cvi.format = format;
+    cvi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (rt_.vkCreateImageView(device_, &cvi, nullptr, &s.view) !=
+        VK_SUCCESS) {
+      DestroyObjSet(s);
+      return nullptr;
+    }
+    // The view must outlive fb (a framebuffer's attachments stay valid
+    // for as long as it is used - E112).
+    VkFramebufferCreateInfo fbi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fbi.renderPass = pass_;
+    fbi.attachmentCount = 1;
+    fbi.pAttachments = &s.view;
+    fbi.width = width;
+    fbi.height = height;
+    fbi.layers = 1;
+    if (rt_.vkCreateFramebuffer(device_, &fbi, nullptr, &s.fb) !=
+        VK_SUCCESS) {
+      DestroyObjSet(s);
+      return nullptr;
+    }
+    (void)bgraBytes;
+    (void)colorBytes;
+    objPool_.push_back(s);
+    return &objPool_.back();
+  }();
+  if (act == nullptr || act->fb == VK_NULL_HANDLE) return false;
+
+  // Activate the set.
+  fb_ = act->fb;
+  colorImage_ = act->img;
+  colorMem_ = act->mem;
+  colorView_ = act->view;
+
+  // Shared scratch: frame upload image + stage/read buffers - keyed by
+  // size only, grow on demand (never shrinks).
+  const size_t bgraBytes = static_cast<size_t>(width) * height * 4;
+  const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
+                                ? bgraBytes * 2 : bgraBytes;
+  if (frameImage_ == VK_NULL_HANDLE || frameW_ != width ||
+      frameH_ != height) {
     rt_.vkDeviceWaitIdle(device_);
-    if (fb_ != VK_NULL_HANDLE) {
-      rt_.vkDestroyFramebuffer(device_, fb_, nullptr);
-      fb_ = VK_NULL_HANDLE;
-    }
-    // The framebuffer's attachment view dies only AFTER the
-    // framebuffer (E112: destroying it early = a use-after-free in
-    // the driver's vkCmdBeginRenderPass).
-    if (colorView_ != VK_NULL_HANDLE) {
-      rt_.vkDestroyImageView(device_, colorView_, nullptr);
-      colorView_ = VK_NULL_HANDLE;
-    }
     if (frameView_ != VK_NULL_HANDLE) {
       rt_.vkDestroyImageView(device_, frameView_, nullptr);
       frameView_ = VK_NULL_HANDLE;
@@ -476,6 +584,26 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       rt_.vkFreeMemory(device_, frameMem_, nullptr);
       frameMem_ = VK_NULL_HANDLE;
     }
+    if (!AllocImage(width, height, VK_FORMAT_B8G8R8A8_UNORM,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                        VK_IMAGE_USAGE_SAMPLED_BIT,
+                    &frameImage_, &frameMem_)) {
+      return false;
+    }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = frameImage_;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_B8G8R8A8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (rt_.vkCreateImageView(device_, &vi, nullptr, &frameView_) !=
+        VK_SUCCESS) {
+      return false;
+    }
+    frameW_ = width;
+    frameH_ = height;
+  }
+  if (stageBuf_ == VK_NULL_HANDLE || stageBytes_ < bgraBytes) {
+    rt_.vkDeviceWaitIdle(device_);
     if (stageBuf_ != VK_NULL_HANDLE) {
       rt_.vkDestroyBuffer(device_, stageBuf_, nullptr);
       stageBuf_ = VK_NULL_HANDLE;
@@ -486,14 +614,14 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       stageMem_ = VK_NULL_HANDLE;
       stageMap_ = nullptr;
     }
-    if (colorImage_ != VK_NULL_HANDLE) {
-      rt_.vkDestroyImage(device_, colorImage_, nullptr);
-      colorImage_ = VK_NULL_HANDLE;
+    if (!AllocBuffer(bgraBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                     &stageBuf_, &stageMem_, &stageMap_)) {
+      return false;
     }
-    if (colorMem_ != VK_NULL_HANDLE) {
-      rt_.vkFreeMemory(device_, colorMem_, nullptr);
-      colorMem_ = VK_NULL_HANDLE;
-    }
+    stageBytes_ = bgraBytes;
+  }
+  if (readBuf_ == VK_NULL_HANDLE || readBytes_ < colorBytes) {
+    rt_.vkDeviceWaitIdle(device_);
     if (readBuf_ != VK_NULL_HANDLE) {
       rt_.vkDestroyBuffer(device_, readBuf_, nullptr);
       readBuf_ = VK_NULL_HANDLE;
@@ -504,75 +632,29 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       readMem_ = VK_NULL_HANDLE;
       readMap_ = nullptr;
     }
-    readBytes_ = 0;
-    if (pipe_ != VK_NULL_HANDLE) {
-      rt_.vkDestroyPipeline(device_, pipe_, nullptr);
-      pipe_ = VK_NULL_HANDLE;
+    if (!AllocBuffer(colorBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     &readBuf_, &readMem_, &readMap_,
+                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
+      return false;
     }
-  }
-  if (!EnsureRenderPass(format)) return false;
-  const size_t bgraBytes = static_cast<size_t>(width) * height * 4;
-  const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
-                                ? bgraBytes * 2 : bgraBytes;
-  if (!AllocImage(width, height, format,
-                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                  &colorImage_, &colorMem_)) {
-    FL_LOG("[g5-draw] color image FAILED");
-    return false;
-  }
-  if (!AllocImage(width, height, VK_FORMAT_B8G8R8A8_UNORM,
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                      VK_IMAGE_USAGE_SAMPLED_BIT,
-                  &frameImage_, &frameMem_)) {
-    return false;
-  }
-  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  vi.image = frameImage_;
-  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  vi.format = VK_FORMAT_B8G8R8A8_UNORM;
-  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (rt_.vkCreateImageView(device_, &vi, nullptr, &frameView_) !=
-      VK_SUCCESS) {
-    return false;
-  }
-  if (!AllocBuffer(bgraBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &stageBuf_,
-                   &stageMem_, &stageMap_)) {
-    return false;
-  }
-  if (!AllocBuffer(colorBytes,
-                   VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                   &readBuf_, &readMem_, &readMap_,
-                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
-    return false;
-  }
-  readBytes_ = colorBytes;
-  stageBytes_ = bgraBytes;
-  VkImageViewCreateInfo cvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  cvi.image = colorImage_;
-  cvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  cvi.format = format;
-  cvi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (rt_.vkCreateImageView(device_, &cvi, nullptr, &colorView_) !=
-      VK_SUCCESS) {
-    return false;
-  }
-  // The view must outlive fb_ (a framebuffer's attachments stay valid
-  // for as long as it is used - E112).
-  VkFramebufferCreateInfo fbi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-  fbi.renderPass = pass_;
-  fbi.attachmentCount = 1;
-  fbi.pAttachments = &colorView_;
-  fbi.width = width;
-  fbi.height = height;
-  fbi.layers = 1;
-  if (rt_.vkCreateFramebuffer(device_, &fbi, nullptr, &fb_) !=
-      VK_SUCCESS) {
-    return false;
+    readBytes_ = colorBytes;
   }
   objWidth_ = width;
   objHeight_ = height;
   return true;
+}
+
+void VulkanDrawRenderer::DestroyObjSet(MainObjSet& s) {
+  if (fb_ == s.fb) fb_ = VK_NULL_HANDLE;
+  if (colorView_ == s.view) colorView_ = VK_NULL_HANDLE;
+  if (colorImage_ == s.img) colorImage_ = VK_NULL_HANDLE;
+  if (colorMem_ == s.mem) colorMem_ = VK_NULL_HANDLE;
+  if (s.fb != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, s.fb, nullptr);
+  if (s.view != VK_NULL_HANDLE)
+    rt_.vkDestroyImageView(device_, s.view, nullptr);
+  if (s.img != VK_NULL_HANDLE) rt_.vkDestroyImage(device_, s.img, nullptr);
+  if (s.mem != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, s.mem, nullptr);
+  s = {};
 }
 
 }  // namespace fl::gpu

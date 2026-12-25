@@ -15,7 +15,7 @@
 #include "shaders/gcn_spirv_flow.h"
 
 #include <cstdlib>
-#include <iostream>
+#include "base/log.h"
 
 namespace fl::shaders {
 namespace {
@@ -793,9 +793,8 @@ struct FlowEmitter {
             }
             if (!EmitInst(d)) {
                 if (std::getenv("FL_FLOW_TRACE") != nullptr) {
-                    std::cerr << "flow: inst " << d << " enc "
-                              << (unsigned)inst.encoding << " op "
-                              << (unsigned)inst.opcode << " unsupported\n";
+                    FL_LOG("flow: inst %u enc %u op %u unsupported", d,
+                           (unsigned)inst.encoding, (unsigned)inst.opcode);
                 }
                 return false;
             }
@@ -887,7 +886,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     if (iface.inspectDword != UINT32_MAX &&
         (!flow || std::find(instDwords.begin(), instDwords.end() - 1, iface.inspectDword) == instDwords.end() - 1)) return false;
     if (std::getenv("FL_FLOW_TRACE") != nullptr && !flow)
-        std::cerr << "flow: plan failed\n";
+        FL_LOG("flow: plan failed");
     GcnSpirvCtx c;
     c.model = kModelFragment;
     c.hasFlow = flow;
@@ -920,7 +919,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     if (useSlots) {
         if (!DeclarePsResources(c, insts, count, iface, imageEpochs, &images, &unsignedImages, samplers)) {
             if (std::getenv("FL_FLOW_TRACE") != nullptr)
-                std::cerr << "flow: DeclarePsResources failed\n";
+                FL_LOG("flow: DeclarePsResources failed");
             return false;
         }
     } else {
@@ -933,7 +932,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     std::vector<uint32_t> scalarBuffers(count);
     if (!DeclareScalarBuffers(c, insts, count, iface, instDwords, &scalarBuffers)) {
         if (std::getenv("FL_FLOW_TRACE") != nullptr)
-            std::cerr << "flow: DeclareScalarBuffers failed\n";
+            FL_LOG("flow: DeclareScalarBuffers failed");
         return false;
     }
     c.RegVcc();
@@ -955,7 +954,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         }
         if (!em.EmitRegion(0, instDwords[count])) {
             if (std::getenv("FL_FLOW_TRACE") != nullptr) {
-                std::cerr << "flow: region walk failed\n";
+                FL_LOG("flow: region walk failed");
             }
             return false;
         }
@@ -964,8 +963,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             // A trampoline whose target the walk never reached: the
             // plan promised a join that does not exist.
             if (std::getenv("FL_FLOW_TRACE") != nullptr) {
-                std::cerr << "flow: " << em.pendingMerges.size()
-                          << " unflushed merges\n";
+                FL_LOG("flow: %zu unflushed merges",
+                       em.pendingMerges.size());
             }
             return false;
         }

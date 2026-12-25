@@ -246,7 +246,26 @@ void VulkanDrawRenderer::Shutdown() {
     quadCoverageQuery_ = VK_NULL_HANDLE;
   }
   quadCoverageSamples_ = 0;
-  if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
+  // G12-451: pipe_ mirrors a pipeCache_ entry; destroy the whole cache
+  // once (no separate pipe_ destroy - that would double-free the entry).
+  for (auto& kv : pipeCache_) {
+    if (kv.second != VK_NULL_HANDLE)
+      rt_.vkDestroyPipeline(device_, kv.second, nullptr);
+  }
+  pipeCache_.clear();
+  pipe_ = VK_NULL_HANDLE;
+  // G12-451: pooled object sets and per-format render passes.
+  for (auto& s : objPool_) DestroyObjSet(s);
+  objPool_.clear();
+  for (auto& kv : passCache_) {
+    if (kv.second.pass != VK_NULL_HANDLE)
+      rt_.vkDestroyRenderPass(device_, kv.second.pass, nullptr);
+    if (kv.second.load != VK_NULL_HANDLE)
+      rt_.vkDestroyRenderPass(device_, kv.second.load, nullptr);
+  }
+  passCache_.clear();
+  pass_ = VK_NULL_HANDLE;
+  loadPass_ = VK_NULL_HANDLE;
   if (playout_ != VK_NULL_HANDLE)
     rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);
   // Destroying the pool releases its descriptor set.
@@ -254,13 +273,6 @@ void VulkanDrawRenderer::Shutdown() {
     rt_.vkDestroyDescriptorPool(device_, dpool_, nullptr);
   if (dsl_ != VK_NULL_HANDLE)
     rt_.vkDestroyDescriptorSetLayout(device_, dsl_, nullptr);
-  if (fb_ != VK_NULL_HANDLE) rt_.vkDestroyFramebuffer(device_, fb_, nullptr);
-  if (colorView_ != VK_NULL_HANDLE)
-    rt_.vkDestroyImageView(device_, colorView_, nullptr);
-  if (loadPass_ != VK_NULL_HANDLE)
-    rt_.vkDestroyRenderPass(device_, loadPass_, nullptr);
-  if (pass_ != VK_NULL_HANDLE)
-    rt_.vkDestroyRenderPass(device_, pass_, nullptr);
   if (scalarView_ != VK_NULL_HANDLE)
     rt_.vkDestroyBufferView(device_, scalarView_, nullptr);
   if (scalarBuf_ != VK_NULL_HANDLE)
@@ -290,9 +302,6 @@ void VulkanDrawRenderer::Shutdown() {
     if (stageMap_ != nullptr) rt_.vkUnmapMemory(device_, stageMem_);
     rt_.vkFreeMemory(device_, stageMem_, nullptr);
   }
-  if (colorImage_ != VK_NULL_HANDLE)
-    rt_.vkDestroyImage(device_, colorImage_, nullptr);
-  if (colorMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, colorMem_, nullptr);
   if (readBuf_ != VK_NULL_HANDLE)
     rt_.vkDestroyBuffer(device_, readBuf_, nullptr);
   if (readMem_ != VK_NULL_HANDLE) {

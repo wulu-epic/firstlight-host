@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include <dbghelp.h>
+
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
 #include "safe_read.h"
@@ -144,7 +146,87 @@ void DumpThread(HANDLE th, DWORD tid) {
                        &slots[static_cast<size_t>(haveCount)])) {
         ++haveCount;
     }
+    // G12-451: real x64 unwind walk (STACKFRAME64 uses the PE unwind data,
+    // no PDB needed) - raw slots held stale frames, this gives the true
+    // return chain. Capture frame PCs while suspended, print after resume.
+    static std::vector<uint64_t> walkPcs;
+    walkPcs.clear();
+    {
+        CONTEXT wctx = ctx;
+        wctx.ContextFlags = CONTEXT_FULL;
+        STACKFRAME64 sf{};
+        sf.AddrPC.Mode = AddrModeFlat;
+        sf.AddrPC.Offset = ctx.Rip;
+        sf.AddrFrame.Mode = AddrModeFlat;
+        sf.AddrFrame.Offset = ctx.Rbp;
+        sf.AddrStack.Mode = AddrModeFlat;
+        sf.AddrStack.Offset = ctx.Rsp;
+        const HANDLE proc = GetCurrentProcess();
+        for (int f = 0; f < 24; ++f) {
+            if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, th, &sf, &wctx,
+                             nullptr, SymFunctionTableAccess64,
+                             SymGetModuleBase64, nullptr))
+                break;
+            if (sf.AddrPC.Offset == 0) break;
+            walkPcs.push_back(sf.AddrPC.Offset);
+        }
+    }
     ResumeThread(th);
+    // Print the unwound chain: module+offset always, symbol name when a
+    // PDB is available for the module.
+    {
+        static std::vector<MODULEENTRY32W> mods;
+        if (mods.empty()) {
+            HANDLE msnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,
+                                                    GetCurrentProcessId());
+            if (msnap != INVALID_HANDLE_VALUE) {
+                MODULEENTRY32W me2{};
+                me2.dwSize = sizeof(me2);
+                if (Module32FirstW(msnap, &me2)) {
+                    do {
+                        mods.push_back(me2);
+                    } while (Module32NextW(msnap, &me2));
+                }
+                CloseHandle(msnap);
+            }
+        }
+        int fi = 0;
+        for (const uint64_t pc : walkPcs) {
+            const char* mod = nullptr;
+            uint64_t mb = 0;
+            for (const auto& m : mods) {
+                const uint64_t base = reinterpret_cast<uint64_t>(m.modBaseAddr);
+                if (pc >= base && pc < base + m.modBaseSize) {
+                    mod = nullptr;
+                    static char nameBuf[256];
+                    WideCharToMultiByte(CP_UTF8, 0, m.szModule, -1, nameBuf,
+                                        sizeof(nameBuf), nullptr, nullptr);
+                    mod = nameBuf;
+                    mb = base;
+                    break;
+                }
+            }
+            if (mod != nullptr) {
+                std::fprintf(stderr, "watchdog:   frame[%02d] pc=0x%llx %s+0x%llx",
+                             fi, static_cast<unsigned long long>(pc), mod,
+                             static_cast<unsigned long long>(pc - mb));
+            } else {
+                std::fprintf(stderr, "watchdog:   frame[%02d] pc=0x%llx",
+                             fi, static_cast<unsigned long long>(pc));
+            }
+            char symBuf[sizeof(SYMBOL_INFO) + 256]{};
+            SYMBOL_INFO* si = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+            si->SizeOfStruct = sizeof(SYMBOL_INFO);
+            si->MaxNameLen = 255;
+            DWORD64 disp = 0;
+            if (SymFromAddr(GetCurrentProcess(), pc, &disp, si)) {
+                std::fprintf(stderr, "  %s+0x%llx", si->Name,
+                             static_cast<unsigned long long>(disp));
+            }
+            std::fprintf(stderr, "\n");
+            ++fi;
+        }
+    }
     // Wait-state introspection (frame-loop stall analysis): when the
     // thread is in the decoded wait spin, dump slot/target + the
     // counter table entries - the exact discriminator for what the
@@ -439,6 +521,13 @@ void DumpThread(HANDLE th, DWORD tid) {
 
 void DumpAllThreads() {
     const DWORD pid = GetCurrentProcessId();
+    // G12-451: dbghelp symbol/module tracking for StackWalk64 frames.
+    static bool symsInit = false;
+    if (!symsInit) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS |
+                      SYMOPT_LOAD_LINES);
+        symsInit = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != 0;
+    }
     // L108: print the host module base once per dump so offline map-based
     // symbolization of raw stack slots is possible (ASLR).
     static bool basePrinted = false;

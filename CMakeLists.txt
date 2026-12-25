@@ -334,7 +334,7 @@ add_executable(flboot
   tools/flboot/scene_probe.cpp
   tools/flboot/op_delivery.cpp
 )
-target_link_libraries(flboot PRIVATE fl_host)
+target_link_libraries(flboot PRIVATE fl_host dbghelp)
 
 # The guest runs on the host thread stack (loader::InvokeEntry transfers
 # with the live rsp; there is no dedicated guest stack). The engine

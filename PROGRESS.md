@@ -7377,3 +7377,86 @@ the previous day held the FLPort project lock; they were killed and
 the stale FLPort.lock removed, then the headless MCP server ran on
 port 8081 for this investigation (scripts/ghidra-mcp-serve.sh
 streamable-http 8081).
+
+## G12-451..455 (2026-12-25) - THE MAIN-THREAD PARK NAMED (PostJob, not cerr);
+the pipeline-cache thrash root-caused and fixed (12,269 -> 33 builds per boot)
+
+The cerr-in-translate-path attribution (multiple park samples pointing at the
+same flboot data address with rax=0x1e4) was WRONG. The 9 cerr->FL_LOG edits in
+gcn_spirv_ctx.cpp/gcn_spirv_ps.cpp were kept (they remove real streambuf-lock
+churn from a hot path and killed the early log flood), but run8 still parked
+the main thread with the identical rcx/rax signature - the lock object is a
+member of VulkanDrawRenderer, not std::cerr.
+
+G12-451 (the decisive tool): thread_dump.cpp now performs a real x64 unwind
+per sampled thread (STACKFRAME64 over PE unwind data; SymInitialize/SymFromAddr
+for names) instead of raw rsp slots, and the build now emits debug info
+(CMAKE_CXX_FLAGS=-Zi, linker /DEBUG, fresh flboot.pdb 14.5 MB; the old map and
+pdb were stale since Dec 4/14, which is why every earlier offline
+symbolization was approximate). The first real main-thread stack:
+  RtlSleepConditionVariableSRW <- SleepConditionVariableSRW <- Cnd_wait <-
+  std::condition_variable::wait<lambda at vulkan_draw_chain.cpp:157> <-
+  VulkanDrawRenderer::PostJob <- RenderChainPass <- ExecuteChainPasses <-
+  ExecuteDrawPlans <- GnmSubmitAndFlipCommandBuffers.
+The main thread is NOT stuck on a lock held elsewhere; it is the by-design
+synchronous GPU-worker wait (PostJob posts a job and waits for jobDone_).
+The real question became: why does the main thread spend boot inside this
+wait thousands of times?
+
+G12-452 (measurement): run8 logged 12,269 "[g5-draw] pipeline built" lines;
+the same (vs,ps) pairs rebuilt hundreds-to-thousands of times (top pair
+2,106x). Every rebuild destroys the pipeline + shader modules, does
+vkDeviceWaitIdle, re-translates both stages, and recreates the pipeline -
+each one blocking the main thread in PostJob's CV.
+
+G12-453 (instrumented rebuild key): a one-line diagnostic on the build path
+showed the key components vs/ps/kind/topology/blend/cet/variant stable while
+passFormat_ alternated 44 (VK_FORMAT_B8G8R8A8_UNORM) <->
+97 (VK_FORMAT_R16G16B16A16_SFLOAT) draw-by-draw. Three compounding
+single-slot designs thrashed on that flip:
+  a) BuildPipeline's one-pipeline cache (pipe_/pipeKey_) - any alternation
+     between two keys = rebuild every draw;
+  b) EnsureRenderPass destroyed and recreated the render pass on every
+     format change (and the old code cleared pipelines with it);
+  c) EnsureObjects destroyed and reallocated EVERY object (color image,
+     views, framebuffer, stage/read buffers, pipelines) on any
+     (w,h,format) change - thousands of 1080p image alloc/free cycles.
+
+G12-454 (the fix, all in src/gpu/):
+  - draw_topology.h: DrawPipelineIdentity gains passFormat (VkFormat the
+    pipeline was built for); DrawPipelineKey takes it.
+  - vulkan_draw.h: pipeCache_ (bounded map, 256) keyed by the full identity
+    incl. format; passCache_ (per-format {pass, load} render passes);
+    objPool_ (per-(w,h,format) MainObjSet {fb, img, mem, view}, cap 4);
+    frameW_/frameH_ for the shared frame image.
+  - vulkan_draw_pipe.cpp BuildPipeline: cache lookup by full key; insert on
+    build; modules destroyed right after pipeline creation; overflow clears
+    the cache (bounded VRAM). No per-switch destroy/waitidle.
+  - vulkan_draw_pipe.cpp EnsureObjects: rewritten around the object-set
+    pool; scratch (frame image, stage buffer, read buffer) is shared and
+    grow-only, recreated only when the size grows (WaitIdle before each
+    destroy). DestroyObjSet is the single teardown helper.
+  - vulkan_draw_res.cpp: EnsureRenderPass/EnsureLoadRenderPass now select
+    per-format cached passes and never destroy; teardown destroys them.
+  - vulkan_draw_init.cpp: full teardown walks pipeCache_, objPool_,
+    passCache_.
+G12-455 (run12 verification, logs/g12_455_run12_pool.log): pipeline builds
+12,269 -> 33 (plateau; the honest per-boot compile set). Present frames
+advance continuously (frame #450 at 153.6s, #510 at 294.3s). The title
+skull collage renders and was captured clean via PrintWindow
+(logs/g12_455_pre_cross/). Posted Cross reaches the guest end to end
+([pad-win] msg=down -> [pad] handle=1 buttons=4000 -> 0000 on release).
+Cadence is still ~0.4 fps (30 logged present frames per ~70 s), so the
+gate capture after Cross shows the same artwork.
+
+NEW LEAD (run12 probe tick): the splash movie request now PROGRESSES then
+ERRORS: reqState 2 -> 4 -> 5 with reqErr=0x80820012 (f2841 1 -> 0, gate
+f297d8/a8 cleared). 0x80820012 is INVESTIGATION 13's error-done fast-path
+value, written by three guest sites (0x2f55fb / 0x2f8bf2 / 0x2f9bdd) into
+req+0x26d8; the L76 bridge poller (FUN_005c9b00) then reports ready-with-
+failure, so the FSM advanced to loader=4 but splash stays 3 and the guest
+never reaches the interactive title (pad polled once, [pad-poll] n=1). The
+L88 file-size stitch works (the request got past the 0x80820017
+never-submitted state); the error now comes from one of the three later
+error exits - next step is a Ghidra decode of those three sites against a
+live run to name the failing branch.

@@ -124,22 +124,29 @@ bool VulkanDrawRenderer::AllocBuffer(size_t bytes, uint32_t usage,
 
 bool VulkanDrawRenderer::EnsureRenderPass(VkFormat format) {
   if (pass_ != VK_NULL_HANDLE && passFormat_ == format) return true;
-  if (loadPass_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyRenderPass(device_, loadPass_, nullptr);
-    loadPass_ = VK_NULL_HANDLE;
+  // G12-451: per-format pass cache. The engine alternates render-target
+  // formats per draw (observed B8G8R8A8_UNORM <-> R16G16B16A16_SFLOAT
+  // within one frame); the old code destroyed the pass (and everything
+  // built on it) on every flip.
+  PassSet& ps = passCache_[static_cast<uint32_t>(format)];
+  if (ps.pass == VK_NULL_HANDLE &&
+      !CreateColorRenderPass(format, false, &ps.pass)) {
+    return false;
   }
-  if (pass_ != VK_NULL_HANDLE) {
-    rt_.vkDestroyRenderPass(device_, pass_, nullptr);
-    pass_ = VK_NULL_HANDLE;
-    passFormat_ = VK_FORMAT_UNDEFINED;
-  }
-  if (!CreateColorRenderPass(format, false, &pass_)) return false;
+  pass_ = ps.pass;
+  loadPass_ = ps.load;  // VK_NULL_HANDLE until EnsureLoadRenderPass
   passFormat_ = format;
   return true;
 }
 
 bool VulkanDrawRenderer::EnsureLoadRenderPass() {
-  return loadPass_ != VK_NULL_HANDLE || CreateColorRenderPass(passFormat_, true, &loadPass_);
+  PassSet& ps = passCache_[static_cast<uint32_t>(passFormat_)];
+  if (ps.load == VK_NULL_HANDLE &&
+      !CreateColorRenderPass(passFormat_, true, &ps.load)) {
+    return false;
+  }
+  loadPass_ = ps.load;
+  return true;
 }
 
 bool VulkanDrawRenderer::CreateColorRenderPass(VkFormat format, bool preserve,

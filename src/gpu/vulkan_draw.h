@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include "gpu/chain_route.h"
 #include "gpu/compute_dispatch.h"
@@ -119,6 +121,17 @@ class VulkanDrawRenderer {
   bool EnsureObjects(int width, int height, VkFormat format);
   bool EnsureRenderPass(VkFormat format);
   bool EnsureLoadRenderPass();
+  // G12-451: pooled per-(w,h,format) render-target sets + per-format
+  // render passes (the engine alternates target formats per draw).
+  struct MainObjSet {
+    int width = 0, height = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+  };
+  void DestroyObjSet(MainObjSet& s);
   bool CreateColorRenderPass(VkFormat format, bool preserve, VkRenderPass* out);
   enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead,
                          ChainUpload };
@@ -188,6 +201,39 @@ class VulkanDrawRenderer {
   VkShaderModule vsMod_ = VK_NULL_HANDLE;
   VkShaderModule psMod_ = VK_NULL_HANDLE;
   DrawPipelineIdentity pipeKey_{};
+  // G12-451: the single-slot cache (pipe_/pipeKey_) thrashed whenever two
+  // draw states alternated (observed: the same vs/ps pair rebuilt 2,106x
+  // per boot, each rebuild blocking the main thread in PostJob's CV wait
+  // behind vkDeviceWaitIdle + full re-translation). Multi-slot cache;
+  // pipe_ stays "the currently bound" handle and always mirrors an entry.
+  struct PipeKeyHash {
+    size_t operator()(const DrawPipelineIdentity& k) const noexcept {
+      uint64_t h = 0x9E3779B97F4A7C15ull;
+      const auto mix = [&h](uint64_t v) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+      };
+      mix(k.vsAddr);
+      mix(k.psAddr);
+      mix(k.kind);
+      mix(static_cast<uint64_t>(k.topology));
+      mix(k.colorExportTarget);
+      mix(k.blendControl);
+      mix(k.shaderVariant);
+      mix(k.passFormat);
+      return static_cast<size_t>(h);
+    }
+  };
+  std::unordered_map<DrawPipelineIdentity, VkPipeline, PipeKeyHash>
+      pipeCache_;
+  // G12-451: per-format render passes and per-(w,h,format) object sets.
+  struct PassSet {
+    VkRenderPass pass = VK_NULL_HANDLE;
+    VkRenderPass load = VK_NULL_HANDLE;
+  };
+  std::unordered_map<uint32_t, PassSet> passCache_;
+  std::vector<MainObjSet> objPool_;
+  int frameW_ = 0;
+  int frameH_ = 0;
 
   char deviceName_[256] = {};
   bool synthStripLogged_ = false;

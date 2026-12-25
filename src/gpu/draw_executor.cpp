@@ -54,9 +54,32 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     // payloads are not decoded here: a matching pair is only a candidate
     // address until the packet's own layout and selectors are established.
     static const bool traceTarget = std::getenv("FL_DIAG_GPU_TARGET") != nullptr;
-    if (traceTarget) computeTrace_.Packet(packet);
+    if (traceTarget) {
+        computeTrace_.Packet(packet);
+        if (packet.type == 3 && (packet.opcode == 0x25 || packet.opcode == 0x2c ||
+                                packet.opcode == 0x30 || packet.opcode == 0x35 ||
+                                packet.opcode == 0x38 || packet.opcode == 0x9c)) {
+            static std::atomic<unsigned> seen{0};
+            if (seen.fetch_add(1) < 16)
+                FL_LOG("[g12-late-draw-packet] op=%02x count=%u target=%x vs=%llx ps=%llx first=%08x",
+                       packet.opcode, packet.count, state_.mrtBasePage,
+                       static_cast<unsigned long long>(state_.vsProgramAddress),
+                       static_cast<unsigned long long>(state_.psProgramAddress), packet.dwords[0]);
+        }
+    }
     const auto traceTargetDraw = [&](const DrawPlan& plan) {
         if (!traceTarget) return;
+        if (plan.mrt1BasePage == 0x17a1f00u) {
+            static std::atomic<unsigned> secondary[2]{};
+            const bool armed = (plan.colorTargetMask & 0xf0u) != 0;
+            if (secondary[armed].fetch_add(1) < 24)
+                FL_LOG("[g12-menu-entry-mrt1] armed=%d vs=%llx ps=%llx color0=%x color1=%x mask=%x "
+                       "info=%x pitch=%x slice=%x extent=%ux%u kind=%u count=%u",
+                       armed, static_cast<unsigned long long>(plan.vsProgramAddress),
+                       static_cast<unsigned long long>(plan.psProgramAddress), plan.mrtBasePage, plan.mrt1BasePage,
+                       plan.colorTargetMask, plan.color1.info, plan.color1.pitch, plan.color1.slice,
+                       plan.color1.width, plan.color1.height, static_cast<unsigned>(plan.kind), plan.vertexCount);
+        }
         unsigned slot = 0;
         if (plan.mrtBasePage == 0x17a1f00u) slot = 0;
         else if (plan.mrtBasePage == 0x00ebd700u) slot = 1;
@@ -259,6 +282,14 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                     state_.vsRsrc1 = v;
                 }
             } else {
+                if (traceTarget && v == 0x17a1f00 && rel >= 0x318 && rel <= 0x381 &&
+                    (rel - 0x318) % 15 == 0) {
+                    static std::atomic<unsigned> seen{0};
+                    if (seen.fetch_add(1) < 12)
+                        FL_LOG("[g12-menu-entry-color] slot=%u rel=%x vs=%llx ps=%llx",
+                               (rel - 0x318) / 15, rel, static_cast<unsigned long long>(state_.vsProgramAddress),
+                               static_cast<unsigned long long>(state_.psProgramAddress));
+                }
                 if (rel >= 0x191 && rel <= 0x195) {
                     const unsigned slot = rel - 0x191;
                     state_.psInputControl[slot] = v;

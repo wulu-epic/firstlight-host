@@ -117,18 +117,30 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Identify the GPU queue wait that parks the main thread after the
-   boot poll in the healthy variant (title presenting, pad polls stopped
-   at n=1). Thread-sample the main loop thread during title quiescence
-   and resolve its wait site; correlate with the pending GNM queue
-   submission it expects to complete. The parked variant keeps polling
-   and sees presses, so the shared blocker is this stall, not pad input.
-2. Compare per-frame compositor inputs and final flip pixels. Confirm
-   recognizable menu output with a capture when the display changes.
-3. Profile stalled native threads and correlate pending work with I/O and
-   eb2000 population. Keep the intermittent pre-UI boot separate.
-4. Locate the upstream writer of 17a1f00 independently. The two measured
-   flip dispatches have no identified store to that page.
+1. THE BOOT GATE: the splash movie request now errors-done instead of
+   freezing (run12 probe tick: reqState 2->4->5, reqErr=0x80820012,
+   loader=4 splash=3). Decode the three 0x80820012 writer sites
+   (guest 0x2f55fb / 0x2f8bf2 / 0x2f9bdd, req+0x26d8) with the Ghidra
+   FLPort project (scripts/ghidra-mcp-serve.sh streamable-http 8081,
+   logs/gmcp.py) against a live run to name the failing branch. The L88
+   file-size stitch works; the failure is one of the later error exits.
+2. THE MENU GATE (unblocks with 1): pad-poll stays n=1 because the guest
+   never reaches the interactive title. Once the movie completes, the
+   pad path is already verified end to end (PostMessageW -> WndProc ->
+   [pad] buttons=4000); send Cross and capture with
+   tools/dev/capture_window.py (positional args, nohup+disown for
+   background) to confirm the menu transition.
+3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
+   (33 builds/boot). Profile the per-frame cost: each chain pass runs
+   synchronously through PostJob (CV wait) with a queue wait idle +
+   readback; consider batching passes per submit or moving the readback
+   off the critical path.
+4. The cerr->FL_LOG shader-path edits landed but the Memalign-BIG flood
+   (~53 KB/s) returned later in the run; gate it behind
+   FL_DIAG_GPU_TARGET (it is already diagnostic-only) or rate-limit.
+5. Optional leftovers: dim-quad mystery (peak RGB 0.00151157); upstream
+   writer of 17a1f00; scanline artifacts reappeared in run12 captures
+   (g12_455_after_cross) - check the alternating-format passes.
 
 ## Retrieval map
 

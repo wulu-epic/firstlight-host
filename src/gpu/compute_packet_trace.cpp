@@ -147,6 +147,14 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
             }
             if (trace_ && packet.type == 3 && packet.opcode != 0x10) {
                 const auto* p = packet.dwords;
+                if (packet.opcode == 0x24 || packet.opcode == 0x25 || packet.opcode == 0x27 ||
+                    packet.opcode == 0x2c || packet.opcode == 0x2d || packet.opcode == 0x30 ||
+                    packet.opcode == 0x35 || packet.opcode == 0x38 || packet.opcode == 0x9c) {
+                    static std::atomic<unsigned> queuedDraws{0};
+                    if (queuedDraws.fetch_add(1) < 16)
+                        FL_LOG("[g12-queued-draw-packet] op=%02x count=%u nested=%d first=%08x",
+                               packet.opcode, packet.count, nested_, p[0]);
+                }
                 const bool gdsDma = packet.opcode == 0x50 && packet.count == 6 &&
                     (((p[0] >> 29) & 3u) == 1 || ((p[0] >> 20) & 3u) == 1);
                 const bool gdsCopy = packet.opcode == 0x40 && packet.count == 5 &&
@@ -162,6 +170,12 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
                 }
                 for (uint32_t i = 0; i < packet.count; ++i) {
                     const uint32_t value = packet.dwords[i];
+                    if (value == 0x17a1f00 || value == 0x7a1f0000) {
+                        static std::atomic<unsigned> entryHits{0};
+                        if (entryHits.fetch_add(1) < 16)
+                            FL_LOG("[g12-menu-entry-kick] op=%02x word=%u value=%08x count=%u first=%08x",
+                                   packet.opcode, i, value, packet.count, p[0]);
+                    }
                     if (value != 0x17a1f00 && value != 0x7a1f0000 &&
                         value != 0xf0089c00 && value != 0xee289c00 &&
                         value != 0xf0069b00 && value != 0xee269b00) continue;

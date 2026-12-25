@@ -3,7 +3,7 @@
 
 #include "shaders/gcn_spirv_ctx.h"
 
-#include <iostream>
+#include "base/log.h"
 
 namespace fl::shaders {
 namespace {
@@ -468,7 +468,7 @@ uint32_t GcnSpirvCtx::SLoad(uint32_t code) {
     }
     if (code < 104) return Load(sVars[code], tU32);
     if (std::getenv("FL_FLOW_TRACE") != nullptr)
-        std::cerr << "flow: SLoad(" << code << ") out of range\n";
+        FL_LOG("flow: SLoad(%u) out of range", code);
     return 0;
 }
 
@@ -494,7 +494,7 @@ uint32_t GcnSpirvCtx::SLoadHi(uint32_t code) {
     }
     if (code < 104 && (code & 1u) == 0) return Load(sVars[code + 1], tU32);
     if (std::getenv("FL_FLOW_TRACE") != nullptr)
-        std::cerr << "flow: SLoadHi(" << code << ") out of range\n";
+        FL_LOG("flow: SLoadHi(%u) out of range", code);
     return 0;
 }
 
