@@ -4,6 +4,7 @@
 #include "hle/pad_state.h"
 #include "hle/video_out_configure.h"
 #include "hle/video_out_state.h"
+#include "host/pad_keyboard.h"
 #include "nids/import_registry.h"
 #include "nids/nid_derive.h"
 #include "test_harness.h"
@@ -44,10 +45,27 @@ TEST(pad_open_read_neutral_state) {
     fl::hle::GuestPadData data{};
     CHECK_EQ(read(h, &data), 0);
     CHECK_EQ(static_cast<int>(data.connected), 1);
+    CHECK_EQ(static_cast<int>(data.connectedCount), 1);
     CHECK_EQ(static_cast<int>(data.leftStick.x), 128);  // sticks centered
     CHECK_EQ(static_cast<int>(data.rightStick.y), 128);
     CHECK_EQ(data.buttons, 0u);
     CHECK(read(h, &data) == 0 && data.timestamp == 2);  // timestamps advance
+}
+
+TEST(pad_reads_keyboard_press_release_and_focus_reset) {
+    fl::hle::PadService pad;
+    const int32_t handle = pad.Open(1);
+    fl::hle::GuestPadData data{};
+    fl::host::UpdateKeyboardPadButton(0x4000, true);
+    fl::host::UpdateKeyboardPadButton(0x0040, true);
+    CHECK_EQ(pad.ReadState(handle, &data), 0);
+    CHECK_EQ(data.buttons, 0x4040u);
+    fl::host::UpdateKeyboardPadButton(0x4000, false);
+    CHECK_EQ(pad.ReadState(handle, &data), 0);
+    CHECK_EQ(data.buttons, 0x0040u);
+    fl::host::ResetKeyboardPad();
+    CHECK_EQ(pad.ReadState(handle, &data), 0);
+    CHECK_EQ(data.buttons, 0u);
 }
 
 TEST(pad_state_injection_and_outputs) {

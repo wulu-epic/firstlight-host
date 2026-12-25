@@ -10,6 +10,7 @@
 
 #include "../base/log.h"
 #include "../gpu/vulkan_swapchain.h"
+#include "host/pad_keyboard.h"
 
 #include <atomic>
 #include <chrono>
@@ -58,8 +59,31 @@ void EnsureWindowSizedFor(int w, int h) {
            winW, winH, w, h, scale);
 }
 
+uint32_t PadButtonForKey(WPARAM key) {
+    // OpenOrbis OrbisPadButton masks. Keyboard controls are window-local.
+    switch (key) {
+    case VK_RETURN: return 0x4000; // Cross
+    case VK_ESCAPE: return 0x2000; // Circle
+    case VK_UP: return 0x0010;
+    case VK_RIGHT: return 0x0020;
+    case VK_DOWN: return 0x0040;
+    case VK_LEFT: return 0x0080;
+    default: return 0;
+    }
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+            if (const uint32_t button = PadButtonForKey(wp)) {
+                UpdateKeyboardPadButton(button, msg == WM_KEYDOWN);
+                return 0;
+            }
+            break;
+        case WM_KILLFOCUS:
+            ResetKeyboardPad();
+            break;
         case WM_PAINT:
             if (present_internal::VulkanAlive()) {
                 // Vulkan owns the window pixels in this mode; a GDI paint
@@ -70,11 +94,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
+            ResetKeyboardPad();
             PostQuitMessage(0);
             return 0;
         default:
-            return DefWindowProc(hwnd, msg, wp, lp);
+            break;
     }
+    return DefWindowProc(hwnd, msg, wp, lp);
 }
 
 void UiThreadMain() {

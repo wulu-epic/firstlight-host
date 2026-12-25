@@ -4,6 +4,7 @@
 // responsibility: exact guest-memory shapes for the pad and video-out
 // services.
 #include <cstdint>
+#include <cstddef>
 
 namespace fl::hle {
 
@@ -33,7 +34,11 @@ struct GuestPadData {
     uint8_t connected;
     uint64_t timestamp;
     uint8_t ext[16];
+    uint8_t connectedCount;
+    uint8_t reserved[15];
 };
+static_assert(sizeof(GuestPadData) == 120);
+static_assert(offsetof(GuestPadData, connectedCount) == 104);
 
 // OrbisPadInformation (verified: pad.h).
 struct GuestPadInformation {

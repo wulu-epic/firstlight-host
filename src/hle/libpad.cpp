@@ -1,6 +1,7 @@
 #include "hle/libpad.h"
 
 #include "base/sysv.h"
+#include "base/log.h"
 #include "hle/pad_state.h"
 #include "nids/nid_derive.h"
 
@@ -18,7 +19,15 @@ int32_t FL_SYSV_ABI PadClose(int32_t handle) {
 }
 
 int32_t FL_SYSV_ABI PadReadState(int32_t handle, GuestPadData* out) {
-    return GlobalPadService().ReadState(handle, out);
+    const int32_t result = GlobalPadService().ReadState(handle, out);
+    if (result == 0) {
+        static thread_local uint32_t previous = UINT32_MAX;
+        if (previous != out->buttons) {
+            previous = out->buttons;
+            FL_LOG("[pad] handle=%d buttons=%04x", handle, out->buttons);
+        }
+    }
+    return result;
 }
 
 int32_t FL_SYSV_ABI PadGetControllerInformation(int32_t handle,

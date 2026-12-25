@@ -153,3 +153,7 @@ reads the real 16-bit indices, runs its guest fetch and vertex shaders,
 and uploads the BC3 texture with its 8×8 block tile order restored to
 linear layout. The draw blends into the live display target before the
 existing final composite and flip.
+
+The Windows game window maps Enter to Cross, Escape to Circle, and the
+arrow keys to the D-pad. The guest pad combines those key states with its
+pad data and clears the keyboard state when the window loses focus.

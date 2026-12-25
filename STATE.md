@@ -3,8 +3,8 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-446 verified. Clang build and CTest 5/5 passed.
-  Final compositor checkpoint e258903. Ordered compute replay is opt-in
+- **Last synced:** G12-447 verified. Clang and MSVC CTest 5/5 passed.
+  Graphics checkpoint 9d3c5ec. Ordered compute replay is opt-in
   with `FL_G12_RUN_COMPUTE=1` for a single batch or `=2` for the measured
   repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -107,8 +107,9 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Verify whether the real title state accepts the input that advances
-   to the menu, and capture the resulting control draws if it does.
+1. Find the control-layer draw or its source. G12-447 confirms the
+   game sees Cross down and up while the artwork continues presenting,
+   with no confirmed menu transition.
 2. Compare per-frame compositor inputs and final flip pixels. Confirm
    recognizable menu output with a capture when the display changes.
 3. Profile stalled native threads and correlate pending work with I/O and

@@ -7324,3 +7324,8 @@ The horizontal stripes are visible in the decoded guest atlas, the direct
 draw and the final window. The observed artwork contains no readable menu
 controls. Capture folder `logs/g12_446_capture` contains the indexed target
 and window frames.
+
+G12-447 connects the window keyboard to the guest pad service. The guest
+logs `buttons=4000` and then `buttons=0000` for a real Enter press and
+release. The title artwork continues to present, with no confirmed menu
+transition. The native MSVC and Clang CTest runs both pass 5/5.

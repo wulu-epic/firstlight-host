@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "host/pad_keyboard.h"
+
 namespace fl::hle {
 
 int32_t PadService::Open(int32_t /*userId*/) {
@@ -12,6 +14,8 @@ int32_t PadService::Open(int32_t /*userId*/) {
     p.data.leftStick = {128, 128};
     p.data.rightStick = {128, 128};
     p.data.connected = 1;
+    p.data.connectedCount = 1;
+    p.data.orientation.w = 1.0f;
     pads_.emplace(handle, p);
     return handle;
 }
@@ -34,6 +38,7 @@ int32_t PadService::ReadState(int32_t handle, GuestPadData* out) {
     auto it = pads_.find(handle);
     if (it == pads_.end() || out == nullptr) return -1;
     *out = it->second.data;
+    out->buttons |= fl::host::KeyboardPadButtons();
     out->timestamp = ++it->second.ticks;
     return 0;
 }
