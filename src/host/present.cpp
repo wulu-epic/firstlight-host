@@ -76,6 +76,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_KEYDOWN:
         case WM_KEYUP:
+            // G12-448 diag: prove posted/sent key messages reach this proc.
+            FL_LOG("[pad-win] msg=%s wp=%04x lp=%p",
+                   msg == WM_KEYDOWN ? "down" : "up", wp, lp);
             if (const uint32_t button = PadButtonForKey(wp)) {
                 UpdateKeyboardPadButton(button, msg == WM_KEYDOWN);
                 return 0;

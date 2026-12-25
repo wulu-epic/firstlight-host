@@ -7329,3 +7329,51 @@ G12-447 connects the window keyboard to the guest pad service. The guest
 logs `buttons=4000` and then `buttons=0000` for a real Enter press and
 release. The title artwork continues to present, with no confirmed menu
 transition. The native MSVC and Clang CTest runs both pass 5/5.
+
+G12-448 instruments the host pad path to settle the menu-input gate.
+The WndProc logs every key message ([pad-win] msg=down|up wp=%04x) and
+PadReadState logs a heartbeat ([pad-poll] n=... every 1800 calls) plus a
+button-change line. Run1 (parked variant, all-black gate0-flip, zero
+ui-compute-load) and run2 (missing FL_G12_RUN_COMPUTE, zero lane=kick)
+were killed as invalid variants. Run3 pressed Cross with no evidence
+captured. Run4 booted healthy (title artwork verified via own capture
+at ~5.5 min), then two Cross presses posted with PostMessageW reached
+WndProc ([pad-win] msg=down wp=000d) while the heartbeat stayed at n=1:
+in the healthy variant the guest polled the pad exactly once at
+t=18.75s (during boot) and never again.
+
+G12-449 answers why with the Ghidra FLPort project plus live
+ReadProcessMemory. The main loop FUN_0030cf50 (called from
+FUN_0030ca70, the process main) calls FUN_002a66b0 every frame, which
+updates two pad-state objects (DAT_01f41bf0, DAT_01f42510) through
+FUN_002a66f0 -> FUN_002a7450. FUN_002a7450 polls scePadReadState
+(import thunk FUN_00a698a0 via GOT 0xe977a8) once per convergence
+iteration, opens the pad through FUN_00a69890 = scePadOpen(userId from
+DAT_00f2d538/DAT_00f2d53c), and closes it through FUN_002a71b0
+(scePadClose, handle = -1) when the enable byte obj+0x11c clears.
+A first-poll stack walk captured the guest call chain: 0x2a75bd,
+0x2a673c, 0x2a66d1, 0x30d096, 0x5cb565, 0x69c7b0, 0x5cb491, 0x30cb20,
+0x6ffdaf (top = near the entry). Live reads (bias +0x10000) in run6:
+main-loop run flag DAT_00e9cef4 = 1, user DAT_00f2d538 = 1, pad1
+handle = 1, enable = 1, state = 0; pad2 closed and disabled. A first
+live-read attempt without the bias produced wrong-address values and
+was discarded.
+
+Run6 (parked variant) polls the pad continuously (heartbeats n=1800,
+3600, 5400) and a posted Cross press was observed end to end:
+[pad-win] msg=down wp=000d, then [pad] handle=1 buttons=4000, then
+buttons=0000 on release. The pad input path is therefore VERIFIED
+WORKING END TO END in this variant: window message -> WndProc ->
+keyboard pad state -> guest scePadReadState -> button bits. The
+remaining split is the variant behavior, not the pad: the healthy
+variant's main thread polls once and then parks at a GPU queue wait
+(H5: boot quiescence is at a GPU queue, not a pad wait) while workers
+present the title; the parked variant keeps polling but never starts
+the UI (all-black flips, zero ui-compute-load). Both variants fail the
+menu-transition gate on the GPU-queue stall, not on pad input.
+
+Ghidra project hygiene: three orphaned ghidra-mcp stdio servers from
+the previous day held the FLPort project lock; they were killed and
+the stale FLPort.lock removed, then the headless MCP server ran on
+port 8081 for this investigation (scripts/ghidra-mcp-serve.sh
+streamable-http 8081).

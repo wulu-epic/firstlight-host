@@ -5,6 +5,10 @@
 #include "hle/pad_state.h"
 #include "nids/nid_derive.h"
 
+#include <atomic>
+#include <cstring>
+#include <intrin.h>
+
 namespace fl::hle {
 namespace {
 
@@ -21,6 +25,34 @@ int32_t FL_SYSV_ABI PadClose(int32_t handle) {
 int32_t FL_SYSV_ABI PadReadState(int32_t handle, GuestPadData* out) {
     const int32_t result = GlobalPadService().ReadState(handle, out);
     if (result == 0) {
+        // G12-448 diag: heartbeat proves the guest still polls the pad.
+        static std::atomic<uint64_t> polls{0};
+        const uint64_t n = ++polls;
+        if (n == 1 || (n % 1800) == 0) {
+            FL_LOG("[pad-poll] n=%llu buttons=%04x",
+                   static_cast<unsigned long long>(n), out->buttons);
+        }
+        // G12-448 diag: capture the guest return address of every distinct
+        // call site so the dormant-polling question can be answered in
+        // Ghidra (who polls, and why only once). _ReturnAddress lands in
+        // the tp-shim pool, so walk the stack window above it for values
+        // in guest code range (guest is mapped at host+0x10000; guest
+        // code addrs appear as small 0x100000..0xB00000 values).
+        if (n == 1) {
+            uintptr_t rsp;
+            _AddressOfReturnAddress() ;
+            rsp = reinterpret_cast<uintptr_t>(&rsp);
+            for (int64_t off = 0; off < 2048; off += 8) {
+                uint64_t v = 0;
+                std::memcpy(&v, reinterpret_cast<const void*>(rsp + off), 8);
+                if (v >= 0x100000ull && v < 0xB00000ull) {
+                    FL_LOG("[pad-stack] rsp%+04lld guest 0x%llx",
+                           static_cast<long long>(off),
+                           static_cast<unsigned long long>(v - 0x10000ull));
+                    if (off > 512) break;
+                }
+            }
+        }
         static thread_local uint32_t previous = UINT32_MAX;
         if (previous != out->buttons) {
             previous = out->buttons;

@@ -47,6 +47,16 @@ G12-446 verifies the draw reaches the flip. The artwork's stripes are
 already present in the decoded atlas. See `logs/g12_445_capture` and
 `logs/g12_446_capture` for Luna's reviewed frames.
 
+G12-448/449 verify the pad input path end to end and move the gate.
+The guest main loop polls the pad every frame (FUN_0030cf50 ->
+FUN_002a66b0 -> FUN_002a66f0 -> FUN_002a7450, two pad objects at
+DAT_01f41bf0/DAT_01f42510); a posted Cross press reached the guest
+([pad] buttons=4000 then 0000) in the parked variant. The healthy
+variant's main thread parks at a GPU queue wait after the boot poll,
+matching H5: boot quiescence is at a GPU queue, not a pad wait. The
+parked variant polls forever but never starts the UI. The menu gate is
+the GPU-queue stall, not pad input.
+
 G12-350d/k show ebd700 readback with 4,147,200 nonzero halfwords and
 the same hash. This does not establish recognizable menu pixels. The logs
 also show PS 16da8de00 failing on unsupported atlas format. G12-386 confirms
@@ -107,9 +117,12 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Find the control-layer draw or its source. G12-447 confirms the
-   game sees Cross down and up while the artwork continues presenting,
-   with no confirmed menu transition.
+1. Identify the GPU queue wait that parks the main thread after the
+   boot poll in the healthy variant (title presenting, pad polls stopped
+   at n=1). Thread-sample the main loop thread during title quiescence
+   and resolve its wait site; correlate with the pending GNM queue
+   submission it expects to complete. The parked variant keeps polling
+   and sees presses, so the shared blocker is this stall, not pad input.
 2. Compare per-frame compositor inputs and final flip pixels. Confirm
    recognizable menu output with a capture when the display changes.
 3. Profile stalled native threads and correlate pending work with I/O and
