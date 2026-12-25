@@ -77,6 +77,9 @@ int g_changeLines = 0;
 // G12-222: the sound-graph root as seen at the graph tick (log on change)
 uint64_t g_gtickRoot = 0xdeadbeef;
 int g_gtickLines = 0;
+// G12-459: bounded diagnostic flag (FL_DIAG_AUDIO_READY=1) + hit counter.
+bool g_forceAudioReady = false;
+int g_audioReadyForced = 0;
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
 
 LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
@@ -114,6 +117,31 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             p.armed = false;  // getter stays one-shot
         }
         *reinterpret_cast<uint8_t*>(p.hostAddr) = p.original;
+        // G12-459: bounded diagnostic (FL_DIAG_AUDIO_READY=1) - force the
+        // audio-object readiness check FUN_00530330 to return true (Rax=1,
+        // jump straight to its ret at guest 0x530350; leaf, no prologue)
+        // and log every forced answer. This bypasses INVESTIGATION 13's
+        // unbound-handles hole so the FSM's downstream behavior can be
+        // observed. The honest path (populating the sound graph) remains
+        // the real fix; nothing here fabricates guest-visible state beyond
+        // the readiness answer.
+        if (isSample && g_forceAudioReady &&
+            std::strncmp(p.name, "s-audioready", 12) == 0) {
+            const uint64_t dev = c->Rdi;
+            uint64_t handles = 0;
+            uint32_t state = 0;
+            ReadU64(dev + 0x50, &handles);
+            ReadU32(dev + 0x70, &state);
+            std::fprintf(stderr,
+                         "fl: [audio-ready-force] hit=%d dev=0x%llx "
+                         "state=%u handles=0x%llx -> forced TRUE\n",
+                         ++g_audioReadyForced,
+                         static_cast<unsigned long long>(dev), state,
+                         static_cast<unsigned long long>(handles));
+            c->Rax = 1;
+            c->Rip = 0x530350ull + g_probeBias;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         c->Rip = p.hostAddr;  // re-execute the restored instruction (E81: Rip
                               // may land ON or AFTER the int3 byte)
         const uint64_t obj = c->Rdi;
@@ -1520,6 +1548,8 @@ void PlantSceneProbes(uint64_t loadBias) {
         {"s-pumpabort 002f9bda", 0x2f9bdaull},
     };
     g_probeBias = loadBias;
+    g_forceAudioReady =
+        std::getenv("FL_DIAG_AUDIO_READY") != nullptr;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter
     // Sizing law (skill section 7.4): derive the loop bound from the def
     // lists, never a hand count - a def list longer than the array overflowed

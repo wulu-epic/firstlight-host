@@ -7504,3 +7504,18 @@ consumption so the graph root != 0 and the device object binds handles), or,
 as a bounded diagnostic, a fail-closed probe of how far the FSM gets when
 FUN_00530330 is satisfied. The H10 diagnostic (native start + bounded
 session pump) already reached stage-9 entries=2 (G12-233).
+
+## G12-459 (2026-12-25) - run16 with FL_DIAG_AUDIO_READY=1: the abort is gone;
+## the request plays on - the consumer stall (G12-303) is the remaining gate
+
+The bounded diagnostic works as designed: with FUN_00530330 forced TRUE
+(92 forced answers by 60s), the run15 pacing-timeout abort never fires and
+the splash request runs in state 4 continuously (reqState 2 -> 4, no
+error-done, loader=4). But the FSM still does not advance past 4 in 6.6
+minutes - this is INVESTIGATION 13's established consumer stall (G12-303:
+request capacity 10, consumed 3, produced 11; FUN_002f5f10 waits at
+produced-consumed >= capacity-2, decode emits stop - the consumer never
+releases frames). With the readiness hole bypassed, the movie pipeline now
+sits exactly at that consumer stall - the next gate on the path to the
+interactive title. The forced-ready diagnostic is env-gated and off by
+default; it fabricates nothing guest-visible beyond the readiness answer.

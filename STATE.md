@@ -117,16 +117,16 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. THE BOOT GATE (NAMED, G12-458): the splash movie request is aborted by
-   FUN_002fde50's pacing timeout because the movie's audio-device object
-   never binds handles (FUN_00530330 false: +0x70 state and +0x50 handles
-   unbound) -> error-done 0x80820012 (FUN_002f5570, retGuest=0x2fdfef,
-   run15) -> loader frozen at 4/splash=3 -> the guest never reaches the
-   interactive title. The root is INVESTIGATION 13 H9/H10 (empty sound
-   graph, init_sound scheduler wake). Next: the honest path (populate the
-   graph: H10 native start + bounded session pump, stage-9 consumption so
-   the graph root != 0 and handles bind), or a bounded diagnostic that
-   satisfies FUN_00530330 to see how far the FSM advances.
+1. THE BOOT GATE (two named stalls, both measured): (a) FIXED-BY-DIAGNOSTIC
+   - the pacing-timeout abort (FUN_002fde50 -> FUN_002f5570 error-done
+   0x80820012) fires because the movie audio-device object never binds
+   handles; FL_DIAG_AUDIO_READY=1 (G12-459) forces FUN_00530330 true and
+   the request plays on without erroring. (b) NOW THE ACTIVE BLOCKER -
+   the movie FRAME-CONSUMER stall (G12-303: capacity 10, consumed 3,
+   produced 11; FUN_002f5f10 waits at produced-consumed >= capacity-2;
+   decode emits stop). Name the consumer/release side (INVESTIGATION 13
+   H1/H2): who should drain the decoded-AU ring (req+0x2620 feed triplet,
+   the ~10-slot ring) and which completion the port must deliver.
 2. THE MENU GATE (unblocks with 1): pad-poll stays n=1 because the guest
    never reaches the interactive title. Once the movie completes, the
    pad path is already verified end to end (PostMessageW -> WndProc ->
