@@ -558,3 +558,16 @@ TEST(chain_route_ui_draw_covers_unknown_content_passes) {
     plan.userDataPs[3] = 0;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
+TEST(chain_route_preserves_only_the_sampled_quad_atlas_level) {
+    fl::gpu::DrawPlan plan{};
+    plan.psProgramAddress = 0x16da98f00ull;
+    plan.mrtBasePage = 0xf12785;
+    plan.color0.width = 64;
+    plan.color0.height = 64;
+    fl::gpu::ChainRoute route{};
+    route.cls = fl::gpu::ChainPassClass::kAtlas;
+    route.texAddr = 0x1799e7700ull;
+    CHECK(fl::gpu::IsUiQuadTextureWriter(plan, route));
+    ++plan.mrtBasePage;
+    CHECK(!fl::gpu::IsUiQuadTextureWriter(plan, route));
+}

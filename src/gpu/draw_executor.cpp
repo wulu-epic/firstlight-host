@@ -259,6 +259,11 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                     state_.vsRsrc1 = v;
                 }
             } else {
+                if (rel >= 0x191 && rel <= 0x195) {
+                    const unsigned slot = rel - 0x191;
+                    state_.psInputControl[slot] = v;
+                    state_.psInputControlMask |= 1u << slot;
+                }
                 switch (rel) {
                 case 0x08e: state_.colorTargetMask = v; break;
                 case 0x1e0: state_.blendControl = v; break;

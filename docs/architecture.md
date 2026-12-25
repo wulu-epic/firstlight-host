@@ -134,5 +134,22 @@ from the two bounded guest descriptors.
 register packets into its 25-dword command span. The compute diagnostics
 associate direct dispatches with that state and sample live scalar
 descriptor loads. The queue-kick probe captures work outside the flip
-command stream, including the indirect quad's argument writer. Compute
-execution remains outside the host draw path.
+command stream, including the indirect quad's argument writer. With
+`FL_G12_RUN_COMPUTE=1`, the queue walker can replay the three captured quad
+producers in order using their guest shader words and descriptors. The
+diagnostic executor stages each dispatch's stores until all its workgroups
+finish and stops the sequence at the first unsupported instruction or
+unavailable memory range.
+The replay applies the captured GDS clear and counter readback in queue
+order. The same wave executor can inspect the resulting guest vertex
+shader exports. The renderer consumes those exports as triangle-list
+vertices and binds the guest pixel shader's draw-time image and buffer
+descriptors. The recorded 64×64 boot atlas remains keyed by guest page
+for the later quad sample. `FL_G12_RUN_COMPUTE=2` enables the experimental
+replay of later measured batches as queue extents advance.
+
+The same opt-in path handles the measured indexed UI artwork draw. It
+reads the real 16-bit indices, runs its guest fetch and vertex shaders,
+and uploads the BC3 texture with its 8×8 block tile order restored to
+linear layout. The draw blends into the live display target before the
+existing final composite and flip.

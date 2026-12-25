@@ -52,6 +52,46 @@ static bool HasOpWord(const std::vector<uint32_t>& m, uint32_t opcode) {
     return false;
 }
 
+TEST(gcn_spirv_ps_raw_buffer_load_requires_a_matching_bounded_descriptor) {
+    const uint32_t code[] = {0xe0382008, 0x80020200}; // buffer_load_dwordx4 v[2:5], v0, s[8:11], 0 idxen offset:8
+    const auto inst = DecodeInstruction(code, 2);
+    GcnSpirvIntr iface{};
+    std::vector<uint32_t> module;
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
+    iface.rawBuffer = {10, 5, 7, 1u << 2};
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module)); // offset plus four words exceeds a record
+    iface.rawBuffer.strideDwords = 8;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    CHECK(HasOpWord(module, 95));  // OpImageFetch
+    CHECK(HasOpWord(module, 176)); // OpULessThan
+}
+
+TEST(gcn_spirv_ps_round_to_nearest_even_emits_glsl_roundeven) {
+    const uint32_t code[] = {0x7e004700}; // v_rndne_f32 v0, v0
+    const auto inst = DecodeInstruction(code, 1);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool roundEven = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffff) == 12 && (module[i] >> 16) == 6 && module[i + 4] == 2)
+            roundEven = true;
+    }
+    CHECK(roundEven);
+}
+
+TEST(gcn_spirv_ps_med3_preserves_the_clamp_modifier) {
+    const uint32_t code[] = {0xd2ae0801, 0x02010080}; // v_med3_f32 v1, 0, 0, 0 clamp
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool clamp = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffff) == 12 && (module[i] >> 16) == 8 && module[i + 4] == 43)
+            clamp = true;
+    }
+    CHECK(clamp);
+}
+
 TEST(gcn_spirv_ps_unsigned_bitfield_extract_masks_offset_and_width) {
     const uint32_t code[] = {0xd2900010, 0x02051102};
     const auto inst = DecodeInstruction(code, 2);

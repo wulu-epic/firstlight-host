@@ -66,6 +66,22 @@ void TraceUiQuadBufferInputs(const ComputeDispatchPlan& plan) {
     }
 }
 
+void TraceQueueDispatchShape(const ComputeDispatchPlan& plan) {
+    if (!plan.programAddress || plan.groups[1] != 1 || plan.groups[2] != 1) return;
+    struct Shape { uint64_t address; uint32_t groups; };
+    static thread_local std::array<Shape, 32> seen{};
+    for (auto& shape : seen) {
+        if (shape.address == plan.programAddress && shape.groups == plan.groups[0]) return;
+        if (shape.address != 0) continue;
+        shape = {plan.programAddress, plan.groups[0]};
+        FL_LOG("[g12-queue-shape] cs=%llx groups=%u local=%u rsrc=%08x/%08x ud=%08x,%08x,%08x,%08x",
+               static_cast<unsigned long long>(plan.programAddress), plan.groups[0], plan.localSize[0],
+               plan.resources[0], plan.resources[1], plan.userData[0], plan.userData[4],
+               plan.userData[8], plan.userData[12]);
+        return;
+    }
+}
+
 }  // namespace
 
 void ComputePacketTrace::Packet(const Pm4Packet& packet, bool queueKick) {
@@ -99,22 +115,65 @@ void ComputePacketTrace::Packet(const Pm4Packet& packet, bool queueKick) {
     fl::hle::DumpShaderProgram("CS", address, resources[0], resources[1], false, true);
 }
 
-void TraceUiComputeQueue(const uint32_t* words, size_t count) {
+size_t ComputeQueueCursor::Update(const uint32_t* words, size_t count) {
+    // The counter walker replaces consumed fence headers with NOPs. Track
+    // the submitted extent independently of those in-place changes.
+    const size_t start = base_ == words && count >= previousCount_ ? previousCount_ : 0;
+    previousCount_ = count;
+    base_ = words;
+    return start;
+}
+
+void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
     static const bool enabled = std::getenv("FL_DIAG_GPU_QUEUE") != nullptr;
-    if (!enabled || !words || count == 0 || count > 0x40000) return;
+    const bool run = UiComputeExecutionEnabled();
+    if ((!enabled && !run) || !words || count > 0x40000) return;
+    static thread_local ComputeQueueCursor cursors[2];
+    const size_t firstNew = UiComputeContinuousReplay() ? cursors[management].Update(words, count) : 0;
+    if (count == 0 || (!enabled && firstNew == count)) return;
     class TraceSink final : public ICommandSink {
     public:
+        TraceSink(bool trace, bool execute, const uint32_t* firstNew)
+            : trace_(trace), execute_(execute), firstNew_(firstNew) {}
         void Packet(const Pm4Packet& packet) override {
-            compute.Packet(packet, true);
-            if (packet.type == 3 && packet.opcode != 0x10) {
+            if (trace_) compute.Packet(packet, true);
+            const bool fresh = nested_ ? nestedFresh_ : packet.dwords + packet.count > firstNew_;
+            if (execute_) {
+                if (fresh) RunUiComputeQueuePacket(packet);
+                if (const auto plan = dispatch.Packet(packet); fresh && plan) {
+                    if (trace_) TraceQueueDispatchShape(*plan);
+                    RunUiComputeProgram(*plan);
+                }
+            }
+            if (trace_ && packet.type == 3 && packet.opcode != 0x10) {
+                const auto* p = packet.dwords;
+                const bool gdsDma = packet.opcode == 0x50 && packet.count == 6 &&
+                    (((p[0] >> 29) & 3u) == 1 || ((p[0] >> 20) & 3u) == 1);
+                const bool gdsCopy = packet.opcode == 0x40 && packet.count == 5 &&
+                    ((p[0] & 15u) == 3 || ((p[0] >> 8) & 15u) == 3);
+                const bool gdsWrite = packet.opcode == 0x37 && packet.count >= 4 &&
+                    ((p[0] >> 8) & 15u) == 3;
+                if (gdsDma || gdsCopy || gdsWrite) {
+                    static std::atomic<unsigned> gdsLogs{0};
+                    if (gdsLogs.fetch_add(1) < 32)
+                        FL_LOG("[g12-ui-gds] op=%02x count=%u words=%08x,%08x,%08x,%08x,%08x,%08x",
+                               packet.opcode, packet.count, p[0], p[1], p[2], p[3],
+                               packet.count > 4 ? p[4] : 0, packet.count > 5 ? p[5] : 0);
+                }
                 for (uint32_t i = 0; i < packet.count; ++i) {
                     const uint32_t value = packet.dwords[i];
                     if (value != 0x17a1f00 && value != 0x7a1f0000 &&
-                        value != 0xf0089c00 && value != 0xee289c00) continue;
+                        value != 0xf0089c00 && value != 0xee289c00 &&
+                        value != 0xf0069b00 && value != 0xee269b00) continue;
                     static std::atomic<unsigned> hits{0};
-                    if (hits.fetch_add(1) < 32)
-                        FL_LOG("[g12-ui-kick-ref] op=%02x word=%u value=%08x count=%u",
-                               packet.opcode, i, value, packet.count);
+                    if (hits.fetch_add(1) < 32) {
+                        uint32_t payload[6]{};
+                        std::copy_n(p, (std::min)(packet.count, 6u), payload);
+                        FL_LOG("[g12-ui-kick-ref] op=%02x word=%u value=%08x count=%u "
+                               "words=%08x,%08x,%08x,%08x,%08x,%08x",
+                               packet.opcode, i, value, packet.count, payload[0], payload[1],
+                               payload[2], payload[3], payload[4], payload[5]);
+                    }
                 }
             }
             if (nested_ || packet.opcode != 0x3f || packet.count < 3) return;
@@ -122,14 +181,20 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count) {
             const uint32_t size = packet.dwords[2] & 0xffffu;
             if (!size || !fl::hle::ReadableRange(ib, size * sizeof(uint32_t))) return;
             nested_ = true;
+            nestedFresh_ = fresh;
             Pm4DecodeBuffer(reinterpret_cast<const uint32_t*>(ib), size, *this);
             nested_ = false;
         }
 
     private:
         ComputePacketTrace compute;
+        ComputeRegisterState dispatch;
+        bool trace_;
+        bool execute_;
+        const uint32_t* firstNew_;
         bool nested_ = false;
-    } sink;
+        bool nestedFresh_ = false;
+    } sink(enabled, run, words + firstNew);
     Pm4DecodeBuffer(words, count, sink);
 }
 

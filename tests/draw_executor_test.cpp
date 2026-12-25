@@ -67,6 +67,23 @@ void Run(const std::vector<uint32_t>& cb, FrameExecutor& exec,
 
 }  // namespace
 
+TEST(draw_executor_snapshots_pixel_input_linkage_per_draw) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x191, {2, 0, 4, 0x401});
+    DrawIndexAuto(cb, 4);
+    SetContext(cb, 0x194, {0x402});
+    DrawIndexAuto(cb, 4);
+    Pm4Recorder recorder;
+    FrameExecutor executor;
+    Run(cb, executor, recorder);
+    CHECK_EQ(executor.plans().size(), 2u);
+    CHECK_EQ(executor.plans()[0].psInputControlMask, 0xfu);
+    CHECK_EQ(executor.plans()[0].psInputControl[0], 2u);
+    CHECK_EQ(executor.plans()[0].psInputControl[1], 0u);
+    CHECK_EQ(executor.plans()[0].psInputControl[3], 0x401u);
+    CHECK_EQ(executor.plans()[1].psInputControl[3], 0x402u);
+}
+
 TEST(compute_dispatch_snapshots_partial_register_writes_in_packet_order) {
     std::vector<uint32_t> cb;
     SetSh(cb, 0x48, {0x12345});  // graphics program must not bind compute

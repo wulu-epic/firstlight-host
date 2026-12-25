@@ -632,7 +632,8 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             return true;
         }
         if (op == 343) {  // v_med3_f32: the 3-input median
-            if (Vop3HasModifiers(inst)) return false;
+            constexpr uint64_t clamp = 1ull << 11;
+            if (inst.hex & (kVop3ModifierMask & ~clamp)) return false;
             const uint32_t a = SrcF32(inst, 0, &ok);
             const uint32_t b = SrcF32(inst, 1, &ok);
             const uint32_t c = SrcF32(inst, 2, &ok);
@@ -642,7 +643,11 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             const uint32_t minAbC[2] = {maxAb, c};
             const uint32_t minMaxC = ExtInst2(tF32, kGlslFMin, maxAb, c);
             const uint32_t ops[2] = {minAb, minMaxC};
-            VStore(inst.dst[0].code, ExtInst2(tF32, kGlslFMax, minAb, minMaxC));
+            uint32_t result = ExtInst2(tF32, kGlslFMax, minAb, minMaxC);
+            if (inst.hex & clamp)
+                result = ExtInst3(tF32, kGlslFClamp, result,
+                                  w.ConstF32(tF32, 0.0f), w.ConstF32(tF32, 1.0f));
+            VStore(inst.dst[0].code, result);
             return true;
         }
         return false;
@@ -691,6 +696,12 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             const uint32_t saturateHigh[] = {above, maxInt, lowResult};
             const uint32_t result = w.EmitOp(tU32, kOpSelect, saturateHigh, 3);
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &result, 1));
+            return true;
+        }
+        case 35: {  // v_rndne_f32
+            const uint32_t value = SrcF32(inst, 0, &ok);
+            if (!ok) return false;
+            VStore(inst.dst[0].code, ExtInst1(tF32, kGlslRoundEven, value));
             return true;
         }
         case 32:  // v_fract_f32

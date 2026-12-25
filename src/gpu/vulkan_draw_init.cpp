@@ -241,6 +241,11 @@ void VulkanDrawRenderer::Shutdown() {
   // The chain framebuffers reference pass_ and their own views: they
   // die before the render pass and the device.
   DestroyChainTargets();
+  if (quadCoverageQuery_ != VK_NULL_HANDLE) {
+    rt_.vkDestroyQueryPool(device_, quadCoverageQuery_, nullptr);
+    quadCoverageQuery_ = VK_NULL_HANDLE;
+  }
+  quadCoverageSamples_ = 0;
   if (pipe_ != VK_NULL_HANDLE) rt_.vkDestroyPipeline(device_, pipe_, nullptr);
   if (playout_ != VK_NULL_HANDLE)
     rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);

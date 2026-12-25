@@ -190,6 +190,23 @@ TEST(translate_cached_hits_after_first_translate) {
     CHECK_EQ(static_cast<uint64_t>(2), cache.Misses());
 }
 
+TEST(translate_cached_separates_raw_buffer_bounds_and_flat_inputs) {
+    const uint32_t code[] = {0xc8080000, 0xe0302000, 0x80000100, 0xbf810000};
+    fl::shaders::GcnInst isa[4];
+    const auto n = DecodeAll(code, 4, isa);
+    fl::shaders::ShaderCache cache;
+    fl::shaders::GcnSpirvIntr iface{};
+    iface.rawBuffer = {10, 4, 2, 1};
+    std::vector<uint32_t> initial, larger, flat;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &initial, &cache, nullptr, &iface));
+    ++iface.rawBuffer.records;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &larger, &cache, nullptr, &iface));
+    CHECK(initial != larger);
+    iface.flatInputMask = 1;
+    CHECK(fl::shaders::TranslateCached(isa, n, true, &flat, &cache, nullptr, &iface));
+    CHECK(larger != flat);
+}
+
 TEST(translate_cached_rejects_outside_the_subset) {
     fl::shaders::GcnInst isa[16];
     // v_sad_u32 with a non-const-zero src1 = the honest-rejection

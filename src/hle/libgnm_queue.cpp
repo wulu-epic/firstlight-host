@@ -594,7 +594,7 @@ void SatisfyFenceWaitContract() {
         ringBCur - ringBBase < 0x100000 &&
         ReadableRange(ringBBase, ringBCur - ringBBase)) {
         fl::gpu::TraceUiComputeQueue(reinterpret_cast<const uint32_t*>(ringBBase),
-                                     (ringBCur - ringBBase) / sizeof(uint32_t));
+                                     (ringBCur - ringBBase) / sizeof(uint32_t), true);
         ExecuteCounterPackets(reinterpret_cast<uint32_t*>(ringBBase),
                               reinterpret_cast<uint32_t*>(ringBCur));
     }

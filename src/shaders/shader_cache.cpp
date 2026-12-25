@@ -137,6 +137,13 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(ifaceHash, psIface->zeroDepthEqual ? 1u : 0u);
         ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->typedBufferSgpr),
                             psIface->typedBufferBinding), psIface->typedBufferRecords);
+        ifaceHash = Mix(ifaceHash, psIface->flatInputMask);
+        ifaceHash = Mix(ifaceHash, psIface->inspectDword);
+        if (psIface->inspectDword != UINT32_MAX) {
+            for (const uint32_t reg : psIface->inspectRegisters) ifaceHash = Mix(ifaceHash, reg);
+        }
+        const auto& raw = psIface->rawBuffer;
+        ifaceHash = Mix(Mix(Mix(Mix(ifaceHash, raw.binding), raw.strideDwords), raw.records), raw.sgprMask);
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->images.size()));
         for (const auto& image : psIface->images) {
             ifaceHash = Mix(Mix(ifaceHash, image.sgpr), image.binding);

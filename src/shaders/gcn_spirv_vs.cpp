@@ -245,4 +245,26 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
     return true;
 }
 
+void QuadExportVertexModule(uint32_t flatParameterMask, std::vector<uint32_t>* out) {
+    GcnSpirvCtx c;
+    c.model = kModelVertex;
+    const uint32_t exports[] = {c.RegPosV4(), c.RegOutV4(0, flatParameterMask & 1),
+        c.RegOutV4(1, flatParameterMask & 2), c.RegOutV4(2, flatParameterMask & 4),
+        c.RegOutV4(3, flatParameterMask & 8), c.RegOutV4(4, flatParameterMask & 16)};
+    const uint32_t vertex = c.RegVertexIndex();
+    const uint32_t input = c.RegTexBuf(0, 2);
+    c.BeginPrelude();
+    c.EmitGlobals();
+    c.BeginFunction();
+    const uint32_t image = c.Load(input, c.tBufImage);
+    const uint32_t scale[] = {c.Load(vertex, c.tU32), c.w.ConstU32(c.tU32, 6)};
+    const uint32_t base = c.w.EmitOp(c.tU32, kOpIMul, scale, 2);
+    for (uint32_t i = 0; i < std::size(exports); ++i) {
+        const uint32_t add[] = {base, c.w.ConstU32(c.tU32, i)};
+        const uint32_t fetch[] = {image, c.w.EmitOp(c.tU32, kOpIAdd, add, 2)};
+        c.w.OpStore(exports[i], c.w.EmitOp(c.tV4, kOpImageFetch, fetch, 2));
+    }
+    c.Finish(out);
+}
+
 }  // namespace fl::shaders

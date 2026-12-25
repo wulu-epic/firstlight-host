@@ -3,12 +3,17 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-415 verified. Clang build and CTest 5/5 passed.
-  Final compositor checkpoint e258903.
+- **Last synced:** G12-446 verified. Clang build and CTest 5/5 passed.
+  Final compositor checkpoint e258903. Ordered compute replay is opt-in
+  with `FL_G12_RUN_COMPUTE=1` for a single batch or `=2` for the measured
+  repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
   the FL_G11_PEEL one-iteration workaround.
-- **Milestone:** The flip reads successfully. G12-387 presented solid gray.
+- **Milestone:** G12-445/446 present recognizable title artwork. Luna
+  identifies the skull and magenta bandana in the actual window. The
+  direct indexed draw changes 1,855,895 RGB pixels on `ebd700`. No menu
+  labels or controls are recognizable. G12-387 presented solid gray.
   G12-390 advanced to 1799f00 and presented near-black. Luna verified both
    captures. G12-401 reached the final compositor and presented black.
    G12-404 rendered animated grayscale noise (Luna verified the capture).
@@ -20,6 +25,27 @@ Read its latest G12 entries selectively. Update both files on material changes.
   +0x74 starts at 0xffffffff (pending sentinel). See the G385 evidence.
 
 ## Current investigation
+
+G12-422 executes all three quad producers in queue order. The first two
+commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
+`0x408` to `f0069b00`. The third writes the stream at `f1158000` and sets
+the indirect arguments at `f0089c00` to `{2664,1,0,0}`. G12-424 verifies
+all 2,664 VS exports. G12-430 submits the corresponding 3,996 translated
+triangle-list vertices to Vulkan with the guest PS. G12-433 executes later
+11/26-group batches and submits repeated draws. G12-434 preserves the
+boot atlas at `f12785`, verifies 1,020 nonzero RGB pixels there, and
+binds the live image in the quad PS. G12-436 confirms fragment coverage
+while four before/after quad readbacks change zero RGB or alpha pixels.
+The `f12582` 1×1 slot is zero. The menu's HDR entry `17a1f00` is a
+separate zero input.
+
+G12-442 finds the quad's pre-pack shader RGB peaks at 0.00151157,
+below half an 8-bit step on the measured frame. G12-443 finds a separate
+six-index UI draw sampling the populated tiled BC3 atlas at `1797c0000`.
+G12-445 executes its fetch shader, VS and PS with the measured index order.
+G12-446 verifies the draw reaches the flip. The artwork's stripes are
+already present in the decoded atlas. See `logs/g12_445_capture` and
+`logs/g12_446_capture` for Luna's reviewed frames.
 
 G12-350d/k show ebd700 readback with 4,147,200 nonzero halfwords and
 the same hash. This does not establish recognizable menu pixels. The logs
@@ -81,8 +107,8 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Execute the measured quad producer dispatches in queue order. Verify
-   real vertex and argument writes before enabling the indirect draw.
+1. Verify whether the real title state accepts the input that advances
+   to the menu, and capture the resulting control draws if it does.
 2. Compare per-frame compositor inputs and final flip pixels. Confirm
    recognizable menu output with a capture when the display changes.
 3. Profile stalled native threads and correlate pending work with I/O and

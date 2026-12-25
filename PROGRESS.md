@@ -9,7 +9,13 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-15 - **Current status:** Phase 3,
+- **Last updated:** 2026-12-25. Phase 3 remains open. G12-422 verifies
+  all three ordered quad compute producers, 666 quads and 2,664 indirect
+  vertices. G12-433 verifies repeated quad submissions. G12-445 presents
+  recognizable artwork from the recovered indexed UI draw and G12-446
+  verifies its direct RGB contribution. Menu controls are still missing.
+  See STATE.md for the current gates.
+- **Historical checkpoint (2026-12-15):** Phase 3,
   Investigation 13 remains open. G7's crash gates are closed, and the
   recognized chain routes exist, but interactive-menu acceptance is
   not met. Movie/audio scene construction remains unresolved: baseline
@@ -3159,6 +3165,25 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-25 - G12-443..446 indexed artwork reaches the window.** A
+previously skipped indexed draw uploads its actual BC3 texture and runs
+its fetched vertex data through the guest shaders. Luna identified the
+magenta-bandana skull collage in the window. G12-446 verifies about
+1.86 million changed RGB pixels in the draw's target. No menu labels
+or buttons are visible.
+
+**2026-12-25 - G12-430..434 draws and atlas handoff.** The quad's real
+vertices and pixel shader now reach Vulkan on repeated queue submissions.
+The draw-time 64×64 atlas is retained under its guest page. The first
+draw's before and after RGB images remain black. See the evidence below.
+
+**2026-12-24 - G12-416..427 ordered quad compute and live shader probes.**
+The measured queue dispatches write the quad stream and indirect count.
+The guest VS exports positions and parameters for every indirect vertex.
+The pixel shader still fails translation, and no quad draw is submitted.
+Luna verifies the G12-422 frames remain dark speckle. The replay is opt-in
+and one-shot. See the queue compute evidence at the end of this file.
 
 **2026-12-15 - G12-271 ownership and Windows thread-entry fixes.**
 The separate native-op ownership registries are replaced by shared,
@@ -7175,3 +7200,127 @@ by two for the d17 indirect-argument write. The probe captured
 `{2,64,0,0}` at the separate `cbe84480` control buffer. The zero count
 cannot be attributed solely to the final argument store. The compute
 sequence and its upstream count resource must be exercised together.
+
+### Queue compute execution
+
+| Hypothesis | Supporting evidence | Contradicting evidence | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| Executing the captured queue dispatches supplies the quad data | The last dispatch contains real stores to the vertex and argument V#s | The upstream scalar count was also zero | Run the exact dispatches in recorded order with real descriptor data | Nonzero vertex bytes and indirect count at the draw | Live boot |
+| The quad is empty even when the queue executes | The count resource is separate from the vertex store surface | The queue never ran on the host before G12-416 | Check committed stores and the subsequent indirect command | Determine whether the count or an earlier input still blocks the draw | Same boot |
+
+G12-416 introduces a bounded wave64 executor for the measured compute
+workgroup shape. The synthetic store and failure rollback fixtures pass
+with the Clang build and all five CTest suites. The first live opt-in
+replay reaches CS 1799e6200, d58 `7ed40503`, and stops with zero stores
+committed. The instruction is V_READFIRSTLANE_B32 with destination
+VCC_LO. The initial implementation accepted only ordinary SGPR targets.
+
+G12-417 adds a synthetic masked-wave VCC destination check. It fails
+before the destination fix and passes afterward. The live run stays in
+the pre-title loop. G12-418 reaches CS 1799e6200 and commits 11,324
+distinct dwords. The next dispatch, CS 1799e5900, stops at d498
+V_CMP_CLASS_F32 without committing its writes. The vertex and indirect
+buffers are still empty. The GFX7 class predicate is now implemented and
+the next run traces PM4 accesses to global data share.
+
+G12-419 reaches the second producer's GDS `DS_APPEND` at d506. The
+queue DMA initializes GDS at byte offset `0x404` for `0x200` bytes.
+G12-420 adds the append operation and its masked-lane rollback fixture.
+That boot exposes a guest read at `f005fff4` spanning adjacent Windows
+memory regions. The range check now validates each region independently.
+G12-421 completes the second dispatch with 23,206 distinct dword stores
+and observes the four-byte DMA transfer from GDS `0x408` to the count
+buffer `ee269b00`, between dispatches two and three.
+
+G12-422 executes that DMA in order, transferring the accumulated value
+666 to `f0069b00` on this boot. CS `16da86900` commits 2,665 distinct
+dwords. Its output at `f1158000` begins `4295e5d3,6,42957cbf,31` and
+the indirect arguments at `f0089c00` read `{2664,1,0,0}`. The graphics
+plan for VS `16da8c300` and PS `16da87800` sees the same indirect args.
+The chain currently rejects this indirect primitive `0x13`, and later
+frames return to zero args because replay is one-shot. Luna reviewed
+all four G12-422 captures and found near-black speckle with no
+recognizable menu. The experiment uses the guest's shaders, buffer
+descriptors and DMA payloads. It does not seed a synthetic draw count.
+
+G12-423 runs the quad VS on the measured indirect vertex range and reaches
+`V_BFE_U32` at d77. G12-424 adds that opcode and reports 2,664 of 2,664
+positions with PARAM0 through PARAM4. The first clip-space position words
+are `3f5b8400,bf54100f,3f000000,3f800000`. Primitive `0x13` is GFX7
+`DI_PT_QUADLIST`, per the AMD enum. Earlier entries that call it a rect
+list refer to this same quad-list draw.
+
+G12-425 probes PS `16da87800` with live descriptors. Its S_BUFFER_LOAD
+at d125 uses s4 from the table V# at +28 dwords. G12-426 maps that V# and
+reaches the raw MUBUF load at d10. The raw V# is in the same table at +24
+dwords and has a 52-byte stride with one record. G12-427 adds bounded raw
+MUBUF loads to the PS translator and reaches `V_RNDNE_F32` at d77.
+The synthetic raw-load regression fails before the emitter change and
+passes afterward. Geometry and PS probes have not submitted a quad draw.
+
+G12-428 advances through the round-even instruction to MED3 with clamp.
+G12-429 adds clamp and emits 8,783 SPIR-V words, validated by `spirv-val`
+for Vulkan 1.2. One Clang CTest run failed the existing bootstrap TLS
+assertion and passed on rerun without a source change.
+
+G12-430 expands the quad list into 3,996 triangle-list vertices, binds
+the PS resources and submits to `ebd700` with no logged Vulkan validation
+error. Both G430 modules pass `spirv-val`. Luna's window captures show
+dark speckle. G12-431 adds direct before/after readback and finds zero
+changed RGB pixels. Its first continuous attempt repeats an already-run
+batch and skips later producers. G12-432 identifies 26-group variants of
+producers two and three and measures 1,332 finite-area triangles with an
+in-frame corner in the first draw. Its three `f12582` bindings and the
+guest `f12785` bytes are zero at upload time.
+
+G12-433 collects the complete measured sequence before writing, validates
+the GDS DMA destination against the argument writer's count V#, and skips
+already-attempted or nonzero indirect records. Alternating fresh batches
+execute with 11 or 26 groups in the second and third dispatches. Indirect
+draws repeatedly submit 3,996, 7,998, or 9,516 triangle-list vertices.
+
+G12-434 traces the quad's `f12785` sample to an earlier 64×64 BC1 atlas
+draw. That draw had used an extent-keyed scratch target, so the quad
+fell back to zero guest bytes. Retaining the actual page yields 1,020
+nonzero RGB pixels in the atlas and a live bind at slot 3. The `f12582`
+1×1 bindings remain zero. The first measured quad still changes neither
+RGB nor alpha. The separate `17a1f00` HDR entry also reads zero.
+
+G12-435 reads four consecutive quad draw targets before and after the
+actual submits. All have zero changed RGB and alpha. The live atlas has
+1,020 pixels with nonzero alpha as well as RGB, and the measured exports
+at the assumed flat input all carry buffer index zero. G12-436 confirms
+each real draw covers fragments. The non-precise Vulkan occlusion queries
+return 41,129, 79,514, 41,124 and 92,015, with successful results and no
+validation messages. Those draws still change zero RGB pixels. The
+remaining quad issue is downstream of vertex production and rasterization.
+
+G12-437 records the quad's SPI input controls `0,2,3,0x424,4`. G12-438
+applies the original linkage including the flat passthrough from PARAM4.
+Final quad readbacks remain zero. G12-439 measures real atlas color at
+PS d80, with 252 RGB pixels in the scratch readback. G12-442 measures
+the same frame at four instructions using an RGBA16F scratch target.
+The d158 peak RGB is `0x1631` (0.00151157), below half an 8-bit UNORM
+step. The four measurements do not change the presented draw or its
+blend state. The quad generates color too dim to survive quantization
+on that measured frame.
+
+G12-443 identifies a separate missing color contribution. The indexed
+triangle list VS `1799e8900` / PS `1799e9100` draws to `ebd700` using
+16-bit indices `0,1,2,3,1,0`. The guest BC3 source at `1797c0000` has
+916,776 nonzero bytes out of 1,048,576. Luna compared the decoded source
+layouts and found coherent artwork with the 8×8 Morton block layout.
+The old title dispatch required auto draws and skipped this indexed
+pass before routing. Its fetch shader loads float32 position, float16
+UV, and UNORM8 vertex color from three guest descriptors.
+
+G12-444 lands the indexed path and passes CTest 5/5; the live run stalls
+before title rendering. G12-445 repeats the indexed draw successfully
+with Vulkan validation enabled. Luna confirms recognizable title artwork
+in the window, including the central magenta-bandana skull and words from
+the underlying collage. G12-446 reads `ebd700` before and after the
+indexed draw and measures 1,855,895 changed RGB pixels out of 2,073,600.
+The horizontal stripes are visible in the decoded guest atlas, the direct
+draw and the final window. The observed artwork contains no readable menu
+controls. Capture folder `logs/g12_446_capture` contains the indexed target
+and window frames.

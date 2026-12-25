@@ -701,6 +701,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                                                    const ChainRoute& route,
                                                    VkImageView* outEntryView) {
     const bool isRoot = plan.psProgramAddress == kLdrCombinePs;
+    const bool isQuad = route.cls == ChainPassClass::kUiQuad;
+    const bool hasFourth = isRoot || isQuad;
     const auto entry = DecodeGnmImageDescriptor(
         std::span<const uint32_t, 8>(plan.userDataPs, 8));
     if (!entry || entry->type != 9) {
@@ -726,7 +728,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         {*entry, true},
         {GnmImageDescriptor{}, true},
         {GnmImageDescriptor{}, true},
-        {GnmImageDescriptor{}, isRoot},
+        {GnmImageDescriptor{}, hasFourth},
     };
     // t8/t0/t16 decode from the table words.
     const auto decodeAt = [&](int wordOff, SlotDec& out) {
@@ -741,7 +743,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     SlotDec t8 = decs[1];
     SlotDec t16 = decs[3];
     if (!decodeAt(0, t0) || !decodeAt(8, t8) ||
-        (isRoot && !decodeAt(16, t16))) {
+        (hasFourth && !decodeAt(16, t16))) {
         job_.failureStage = "writer table T#";
         return false;
     }
@@ -825,6 +827,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             }
             writerLive_[i] = live;
             writerViews_[i] = view;
+            if (isQuad) FL_LOG("[g12-quad-texture] slot=%d page=%llx source=live extent=%ux%u",
+                              i, static_cast<unsigned long long>(page), d.width, d.height);
             // Release any owned image this slot no longer uses.
             if (owned[i]->img != VK_NULL_HANDLE) {
                 if (owned[i]->view != VK_NULL_HANDLE)
@@ -889,9 +893,19 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             job_.failureStage = "writer slot guest range";
             return false;
         }
+        if (isQuad) {
+            size_t first = 0;
+            const auto* data = reinterpret_cast<const void*>(d.baseAddress);
+            const bool nonzero = FirstNonZero(data, bytes, &first);
+            uint32_t head = 0;
+            std::memcpy(&head, data, (std::min)(bytes, sizeof(head)));
+            FL_LOG("[g12-quad-texture] slot=%d addr=%llx extent=%ux%u tile=%u nonzero=%d first=%zu head=%08x",
+                   i, static_cast<unsigned long long>(d.baseAddress), d.width, d.height,
+                   d.tileMode, nonzero, first, head);
+        }
         uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
                       stageNeed,
-                      !TileModeLikelyLinear(d.tileMode)};
+                      !TileModeLikelyLinear(d.tileMode) && !(isQuad && d.width == 1 && d.height == 1)};
         stageNeed += bytes;
         writerViews_[i] = slot.view;
     }
@@ -971,6 +985,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     // The writer's VS scalar texel (binding 16): the V# at the VS ud
     // words 4..5 (G12-348 - the VS's S_BUFFER site dereferences it,
     // same texel law as the PS's sites).
+    if (!isQuad) {
     const uint64_t vsAddr =
         static_cast<uint64_t>(plan.userDataVs[4]) |
         (static_cast<uint64_t>(plan.userDataVs[5] & 0xFFu) << 32);
@@ -1000,17 +1015,23 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     }
     std::memcpy(writerVsScalar_.mapped,
                 reinterpret_cast<const void*>(vsAddr), kProduceS2Bytes);
+    }
     // The second scalar V# (binding 11): the writer's S_BUFFER site
     // (d064) reads the buffer descriptor at table words 24..27; the
     // root's S_BUFFER site (d065) reads the one at words 28..31. The
     // desc words are decoded manually (the T#-shaped words would
     // reject DecodeGnmBufferDescriptor: 0x94e00f2e>>30 = 2).
-    const uint32_t s11Off = isRoot ? 28 : 24;
+    const uint32_t s11Off = hasFourth ? 28 : 24;
     const uint64_t s11Addr =
         static_cast<uint64_t>(blocks[s11Off]) |
         (static_cast<uint64_t>(blocks[s11Off + 1] & 0xFFu) << 32);
-    if (s11Addr < 0x1000000ull ||
-        !fl::hle::ReadableRange(s11Addr, kProduceS2Bytes)) {
+    size_t s11Bytes = kProduceS2Bytes;
+    if (isQuad) {
+        const auto scalar = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + s11Off, 4));
+        if (!scalar || scalar->ByteSize() < 59 * sizeof(uint32_t)) return false;
+        s11Bytes = static_cast<size_t>((std::min)(uint64_t{kProduceS2Bytes}, scalar->ByteSize()));
+    }
+    if (s11Addr < 0x1000000ull || !fl::hle::ReadableRange(s11Addr, s11Bytes)) {
         job_.failureStage = "writer s11 range";
         return false;
     }
@@ -1034,16 +1055,43 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         }
     }
     std::memcpy(writerS11_.mapped,
-                reinterpret_cast<const void*>(s11Addr),
-                kProduceS2Bytes);
+                reinterpret_cast<const void*>(s11Addr), s11Bytes);
+    if (s11Bytes < kProduceS2Bytes)
+        std::memset(static_cast<uint8_t*>(writerS11_.mapped) + s11Bytes, 0, kProduceS2Bytes - s11Bytes);
+    if (isQuad) {
+        const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + 24, 4));
+        if (!raw || raw->baseAddress < 0x1000000ull || !raw->ByteSize() || raw->ByteSize() > kProduceS2Bytes ||
+            !fl::hle::ReadableRange(raw->baseAddress, raw->ByteSize())) {
+            job_.failureStage = "quad raw buffer range";
+            return false;
+        }
+        if (copyS10_.buffer == VK_NULL_HANDLE &&
+            !AllocBuffer(kProduceS2Bytes, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                         &copyS10_.buffer, &copyS10_.memory, &copyS10_.mapped)) return false;
+        if (copyS10_.view == VK_NULL_HANDLE) {
+            VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+            view.buffer = copyS10_.buffer;
+            view.format = VK_FORMAT_R32_UINT;
+            view.range = kProduceS2Bytes;
+            if (rt_.vkCreateBufferView(device_, &view, nullptr, &copyS10_.view) != VK_SUCCESS) return false;
+        }
+        std::memcpy(copyS10_.mapped, reinterpret_cast<const void*>(raw->baseAddress), raw->ByteSize());
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = dset_;
+        write.dstBinding = 10;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+        write.pTexelBufferView = &copyS10_.view;
+        rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    }
 
     // The descriptor writes: the writer family (16da88700/16da91000)
     // walks images 0/t8/t0(+t0 again at binding 7), the root walks
     // 0/t8/t0-as-b4/t16-as-b7. Binding 0 (the entry) rides
     // EnsureChainInputs via outEntryView.
-    VkImageView b4 = writerViews_[2];
-    VkImageView b6 = writerViews_[1];
-    VkImageView b7 = isRoot ? writerViews_[3] : writerViews_[2];
+    VkImageView b4 = writerViews_[isQuad ? 3 : 2];
+    VkImageView b6 = writerViews_[isQuad ? 2 : 1];
+    VkImageView b7 = writerViews_[isQuad ? 1 : isRoot ? 3 : 2];
     VkDescriptorImageInfo infos[3] = {};
     const VkImageView views[3] = {b4, b6, b7};
     for (int i = 0; i < 3; ++i) {
@@ -1089,7 +1137,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     w16.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     w16.descriptorCount = 1;
     w16.pTexelBufferView = &writerVsScalar_.view;
-    rt_.vkUpdateDescriptorSets(device_, 1, &w16, 0, nullptr);
+    if (!isQuad) rt_.vkUpdateDescriptorSets(device_, 1, &w16, 0, nullptr);
     *outEntryView = writerViews_[0];
     return true;
 }

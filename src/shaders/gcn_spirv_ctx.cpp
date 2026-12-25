@@ -16,9 +16,9 @@ constexpr uint16_t kOpOpConstantFalse = 42;
 static_assert(kOpOpConstantFalse == kOpConstantFalse, "the grammar pin");
 }  // namespace
 
-uint32_t GcnSpirvCtx::RegOutV4(uint32_t location) {
+uint32_t GcnSpirvCtx::RegOutV4(uint32_t location, bool flat) {
     const uint32_t id = w.Id();
-    globals.push_back({id, kOutV4, location, 0});
+    globals.push_back({id, kOutV4, location, flat});
     return id;
 }
 
@@ -35,9 +35,9 @@ uint32_t GcnSpirvCtx::RegPosV4() {
     return id;
 }
 
-uint32_t GcnSpirvCtx::RegInV4(uint32_t location) {
+uint32_t GcnSpirvCtx::RegInV4(uint32_t location, bool flat) {
     const uint32_t id = w.Id();
-    globals.push_back({id, kInV4, location, 0});
+    globals.push_back({id, kInV4, location, flat});
     return id;
 }
 
@@ -161,6 +161,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kOutV4:
         case kInV4:
             w.OpDecorateLit(g.id, kDecLocation, g.a);
+            if (g.b) w.OpDecorate(g.id, kDecFlat);
             break;
         case kPosV4:
             // BuiltIn Position is emitted by the VS translator (the

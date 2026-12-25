@@ -36,6 +36,7 @@ constexpr uint16_t kOpFMul = 133;
 constexpr uint16_t kOpFDiv = 136;
 constexpr uint16_t kOpFAdd = 129;  // OpFAdd (grammar-pinned)
 constexpr uint16_t kOpIAdd = 128;
+constexpr uint16_t kOpIMul = 132;
 constexpr uint16_t kOpISub = 130;
 constexpr uint16_t kOpShiftRightLogical = 194;
 constexpr uint16_t kOpBitFieldUExtract = 203;
@@ -91,6 +92,7 @@ constexpr uint16_t kOpLabel = 248;
 constexpr uint16_t kOpReturn = 253;
 constexpr uint16_t kOpFunctionEnd = 56;
 // GLSL.std.450 extended instructions (GLSL.std.450.h).
+constexpr uint32_t kGlslRoundEven = 2;
 constexpr uint32_t kGlslFAbs = 4;
 constexpr uint32_t kGlslFloor = 8;
 constexpr uint32_t kGlslFract = 10;
@@ -112,6 +114,7 @@ constexpr uint32_t kStoragePushConstant = 9;  // 6 = Private (wrong)
 constexpr uint32_t kStorageUniformConstant = 0;
 constexpr uint32_t kStorageFunction = 7;
 constexpr uint32_t kDecBuiltIn = 11;
+constexpr uint32_t kDecFlat = 14;
 constexpr uint32_t kDecLocation = 30;
 constexpr uint32_t kDecDescriptorSet = 34;
 constexpr uint32_t kDecBinding = 33;
@@ -154,6 +157,10 @@ struct GcnSpirvCtx {
     uint32_t psTypedBuffer = 0;
     uint32_t psTypedSgpr = UINT32_MAX;
     uint32_t psTypedRecords = 0;
+    uint32_t psRawBuffer = 0;
+    uint32_t psRawStride = 0;
+    uint32_t psRawRecords = 0;
+    uint32_t psRawSgprMask = 0;
     uint32_t tScalarBuf = 0, tUVec4 = 0;
     uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;
@@ -208,9 +215,9 @@ struct GcnSpirvCtx {
                                    // annotation pass (before the types)
 
     // --- allocation phase ---
-    uint32_t RegOutV4(uint32_t location);
+    uint32_t RegOutV4(uint32_t location, bool flat = false);
     uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
-    uint32_t RegInV4(uint32_t location);
+    uint32_t RegInV4(uint32_t location, bool flat = false);
     uint32_t RegImage(uint32_t set, uint32_t binding);
     uint32_t RegUintImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);
@@ -285,6 +292,7 @@ struct GcnSpirvCtx {
     // the live register variables (SLoad/SStore). Returns false for
     // anything outside the supported subset.
     bool EmitFlowScalar(const GcnInst& inst);
+    bool EmitRawBufferLoad(const GcnInst& inst);
     // The 64-bit scalar source under flow: the (lo, hi) id pair for a
     // b64 operand - a register pair, vcc/exec, or an inline constant
     // replicated (0 / +n) or sign-extended (-n) to both halves.

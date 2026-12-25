@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "gpu/chain_route.h"
+#include "gpu/compute_dispatch.h"
 #include "gpu/draw_executor.h"
 #include "gpu/draw_topology.h"
 #include "gpu/vulkan_loader.h"
@@ -92,7 +93,7 @@ class VulkanDrawRenderer {
   // page. The route (chain_route.h) names the pass's own resource
   // surface; |route.uvAddr| is resolved by the caller (it reads the
   // guest's ud12 block).
-  bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route);
+  bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route, UiQuadDraw quad = {});
   // G12-207: the movie quad joins the chain - the decoded I420
   // surface converts to BGRA on the caller's side and uploads into a
   // chain target keyed by the surface's page, so the composite that
@@ -128,6 +129,7 @@ class VulkanDrawRenderer {
   // chain target's view passes here for GPU-side pass-to-pass input.
   bool UpdateDescriptors(VkImageView view = VK_NULL_HANDLE);
   bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
+  bool UploadVertexTexels(const void* source, size_t bytes, bool trace);
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
@@ -161,6 +163,9 @@ class VulkanDrawRenderer {
   size_t readBytes_ = 0;
 
   VkBuffer vbuf_ = VK_NULL_HANDLE;
+  size_t vbufCapacity_ = 0;
+  VkQueryPool quadCoverageQuery_ = VK_NULL_HANDLE;
+  unsigned quadCoverageSamples_ = 0;
   VkDeviceMemory vbufMem_ = VK_NULL_HANDLE;
   VkBufferView vbufView_ = VK_NULL_HANDLE;
 
@@ -196,6 +201,7 @@ class VulkanDrawRenderer {
   // posts a job and waits for the completion.
   struct Job {
     DrawPlan plan;
+    UiQuadDraw quad;
     uint64_t vsAddr = 0;
     uint64_t psAddr = 0;
     InputKind kind = InputKind::Movie;

@@ -451,6 +451,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         }
         return true;
     }
+    case static_cast<uint32_t>(InstEncoding::MUBUF):
+        return c.EmitRawBufferLoad(inst);
     case static_cast<uint32_t>(InstEncoding::MTBUF): {
         if (op != 2 || c.psTypedBuffer == 0 || c.psTypedRecords == 0 ||
             inst.src[2].code * 4 != c.psTypedSgpr || !inst.bufIdxen || inst.bufOffen ||
@@ -634,9 +636,12 @@ struct FlowEmitter {
         }
         return true;
     }
+    uint32_t inspectDword = UINT32_MAX;
+    std::array<uint32_t, 3> inspectRegisters{2, 3, 4};
     bool EmitInst(uint32_t d) {
         const GcnInst* at = InstAt(d);
         const GcnInst& inst = *at;
+        if (inspectDword != UINT32_MAX && inst.encoding == InstEncoding::EXP) return true;
         switch (inst.encoding) {
         case InstEncoding::SMRD:
             return EmitScalarLoad(d);
@@ -794,6 +799,11 @@ struct FlowEmitter {
                 }
                 return false;
             }
+            if (d == inspectDword) {
+                const auto& regs = inspectRegisters;
+                const uint32_t value[] = {c.VLoad(regs[0]), c.VLoad(regs[1]), c.VLoad(regs[2]), c.w.ConstF32(c.tF32, 1.0f)};
+                c.w.OpStore(outVar, c.w.EmitOp(c.tV4, kOpCompositeConstruct, value, 4));
+            }
             d += inst.lengthDwords;
         }
         return true;
@@ -874,6 +884,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         }
     }
     const bool flow = PlanFlow(insts, instDwords.data(), count, &flowPlan);
+    if (iface.inspectDword != UINT32_MAX &&
+        (!flow || std::find(instDwords.begin(), instDwords.end() - 1, iface.inspectDword) == instDwords.end() - 1)) return false;
     if (std::getenv("FL_FLOW_TRACE") != nullptr && !flow)
         std::cerr << "flow: plan failed\n";
     GcnSpirvCtx c;
@@ -888,9 +900,17 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     if (iface.typedBufferSgpr != UINT32_MAX && iface.typedBufferRecords != 0)
         c.psTypedBuffer = c.RegTexBuf(iface.samplerSet, iface.typedBufferBinding);
+    if (iface.rawBuffer.sgprMask != 0) {
+        c.psRawStride = iface.rawBuffer.strideDwords;
+        c.psRawRecords = iface.rawBuffer.records;
+        c.psRawSgprMask = iface.rawBuffer.sgprMask;
+        if (!c.psRawStride || !c.psRawRecords || uint64_t{c.psRawStride} * c.psRawRecords > INT32_MAX)
+            return false;
+        c.psRawBuffer = c.RegScalarBuf(iface.samplerSet, iface.rawBuffer.binding);
+    }
     uint32_t inputVars[8] = {};
     for (uint32_t a = 0; a < usedAttrs && a < 8; ++a) {
-        if (attrUsed[a]) inputVars[a] = c.RegInV4(a);
+        if (attrUsed[a]) inputVars[a] = c.RegInV4(a, (iface.flatInputMask & (1u << a)) != 0);
     }
     std::vector<uint32_t> images(count);
     std::vector<uint8_t> unsignedImages(count);
@@ -926,6 +946,10 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                        inputVars, usedAttrs, images.data(),
                        unsignedImages.data(), samplers, scalarBuffers.data(),
                        outVar, useSlots, {}, 0, false};
+        em.inspectDword = iface.inspectDword;
+        em.inspectRegisters = iface.inspectRegisters;
+        if (em.inspectDword != UINT32_MAX &&
+            std::ranges::any_of(em.inspectRegisters, [&](uint32_t reg) { return reg >= c.vRegCount; })) return false;
         for (uint32_t d : flowPlan.blockStarts) {
             if (d != 0) em.labels.push_back({d, c.w.Id()});
         }

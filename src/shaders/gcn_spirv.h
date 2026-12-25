@@ -2,6 +2,7 @@
 // VS stages). See the per-stage files for the scope notes.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -47,6 +48,15 @@ struct GcnSpirvIntr {
     uint32_t typedBufferSgpr = UINT32_MAX;
     uint32_t typedBufferBinding = 0;
     uint32_t typedBufferRecords = 0;
+    uint32_t flatInputMask = 0;
+    uint32_t inspectDword = UINT32_MAX;
+    std::array<uint32_t, 3> inspectRegisters{2, 3, 4};
+    struct RawBuffer {
+        uint32_t binding = 0;
+        uint32_t strideDwords = 0;
+        uint32_t records = 0;
+        uint32_t sgprMask = 0; // bit N denotes descriptor s[4*N:4*N+3]
+    } rawBuffer;
 };
 
 // The movie-quad VS translation interface.
@@ -75,5 +85,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
 bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
                         const VsSpirvIntr& iface,
                         std::vector<uint32_t>* out);
+
+void QuadExportVertexModule(uint32_t flatParameterMask, std::vector<uint32_t>* out);
 
 }  // namespace fl::shaders

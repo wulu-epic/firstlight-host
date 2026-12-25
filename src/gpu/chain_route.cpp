@@ -370,4 +370,10 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     return route;
 }
 
+bool IsUiQuadTextureWriter(const DrawPlan& plan, const ChainRoute& route) {
+    return route.cls == ChainPassClass::kAtlas && plan.psProgramAddress == kAtlasPs &&
+           plan.mrtBasePage == 0xf12785 && plan.color0.width == 64 && plan.color0.height == 64 &&
+           route.texAddr == 0x1799e7700ull;
+}
+
 }  // namespace fl::gpu

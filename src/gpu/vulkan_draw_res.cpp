@@ -253,8 +253,22 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
            plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2],
            plan.userDataVs[3], bytes);
   }
-  if (vbuf_ == VK_NULL_HANDLE) {
-    if (!AllocBuffer(65536,
+  return UploadVertexTexels(src != nullptr ? static_cast<const void*>(src) :
+                           static_cast<const void*>(kSynthStrip), bytes, traceUiUpload);
+}
+
+bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bool trace) {
+  if (!source || !bytes || bytes > 16 * 1024 * 1024) return false;
+  if (bytes > vbufCapacity_ || vbufView_ == VK_NULL_HANDLE) {
+    if (vbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
+    if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
+    if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
+    vbufView_ = VK_NULL_HANDLE;
+    vbuf_ = VK_NULL_HANDLE;
+    vbufMem_ = VK_NULL_HANDLE;
+    vbufCapacity_ = 0;
+    const size_t capacity = (std::max)(size_t{65536}, (bytes + 15) & ~size_t{15});
+    if (!AllocBuffer(capacity,
                      VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      &vbuf_, &vbufMem_, nullptr)) {
@@ -263,11 +277,12 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
     VkBufferViewCreateInfo bvi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
     bvi.buffer = vbuf_;
     bvi.format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    bvi.range = 65536;
+    bvi.range = capacity;
     if (rt_.vkCreateBufferView(device_, &bvi, nullptr, &vbufView_) !=
         VK_SUCCESS) {
       return false;
     }
+    vbufCapacity_ = capacity;
   }
   // Fill through a scratch staging upload on the command buffer.
   void* map = nullptr;
@@ -277,9 +292,7 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
                    &map)) {
     return false;
   }
-  std::memcpy(map, src != nullptr ? static_cast<const void*>(src)
-                                  : static_cast<const void*>(kSynthStrip),
-              bytes);
+  std::memcpy(map, source, bytes);
   const auto releaseTmp = [&] {
     if (map != nullptr) rt_.vkUnmapMemory(device_, tmpMem);
     if (tmp != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, tmp, nullptr);
@@ -310,7 +323,7 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
   const auto result = SubmitAndWait(
       [&] { return rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE); },
       [&] { return rt_.vkQueueWaitIdle(queue_); });
-  if (traceUiUpload || result.result != VK_SUCCESS) {
+  if (trace || result.result != VK_SUCCESS) {
     FL_LOG("[g12-vbuf] vs=%llx ps=%llx cls=%u stage=%u rc=%d (%s) bytes=%zu",
            static_cast<unsigned long long>(job_.vsAddr),
            static_cast<unsigned long long>(job_.psAddr),

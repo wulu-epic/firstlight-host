@@ -2,6 +2,8 @@
 
 #include <array>
 #include <optional>
+#include <span>
+#include <vector>
 
 #include "gpu/command_sink.h"
 
@@ -24,5 +26,28 @@ private:
     std::array<uint32_t, 2> program_{};
     ComputeDispatchPlan state_{};
 };
+
+bool UiComputeExecutionEnabled();
+bool UiComputeContinuousReplay();
+void RunUiComputeProgram(const ComputeDispatchPlan& plan);
+void RunUiComputeQueuePacket(const Pm4Packet& packet);
+struct DrawPlan;
+inline constexpr uint32_t kUiQuadProbeTarget = 0xff000001u;
+struct UiQuadProbe {
+    uint32_t dword;
+    std::vector<uint32_t> pixelModule;
+};
+struct UiQuadDraw {
+    std::vector<std::array<uint32_t, 4>> texels;
+    std::vector<uint32_t> vertexModule;
+    std::vector<uint32_t> pixelModule;
+    std::vector<UiQuadProbe> probes;
+    std::vector<uint8_t> linearTexture;
+};
+UiQuadDraw PrepareUiQuadDraw(const DrawPlan& plan, std::span<const uint32_t, 4> args);
+class VulkanDrawRenderer;
+bool SubmitUiQuadDraw(VulkanDrawRenderer& renderer, const DrawPlan& plan, UiQuadDraw quad);
+bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+void TraceIndexedUi(const DrawPlan& plan);
 
 }  // namespace fl::gpu

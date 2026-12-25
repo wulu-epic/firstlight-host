@@ -14,6 +14,14 @@ private:
     ComputeRegisterState state_;
 };
 
-void TraceUiComputeQueue(const uint32_t* words, size_t count);
+struct ComputeQueueCursor {
+    size_t Update(const uint32_t* words, size_t count);
+
+private:
+    const uint32_t* base_ = nullptr;
+    size_t previousCount_ = 0;
+};
+
+void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management = false);
 
 }  // namespace fl::gpu

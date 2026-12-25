@@ -38,6 +38,7 @@ enum class ChainPassClass {
     kUiDraw,        // the generic UI content pass (G12-349f): an
                     // unrouted program whose ud T# names a live chain
                     // target - fullscreen triangle, no blend yet
+    kUiQuad,        // indirect GFX7 quad list, expanded to Vulkan triangles
 };
 
 struct ChainRoute {
@@ -64,6 +65,7 @@ struct ChainRoute {
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);
+bool IsUiQuadTextureWriter(const DrawPlan& plan, const ChainRoute& route);
 std::optional<DrawPlan> IsolateDisplayWriterColor1(const DrawPlan& plan,
                                                    const ChainRoute& route);
 

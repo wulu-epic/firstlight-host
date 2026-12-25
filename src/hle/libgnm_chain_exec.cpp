@@ -8,6 +8,7 @@
 
 #include "../base/log.h"
 #include "../gpu/chain_route.h"
+#include "../gpu/compute_dispatch.h"
 #include "../gpu/gnm_image_descriptor.h"
 #include "../gpu/menu11_resources.h"
 #include "../gpu/readback_format.h"
@@ -241,15 +242,22 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
-        if (AtlasRouteTraceEnabled() && plan.primitiveType == 0x13 &&
+        if (AtlasRouteTraceEnabled()) fl::gpu::TraceIndexedUi(plan);
+        if (rendered < kMaxPasses && fl::gpu::RenderIndexedUi(renderer, plan)) {
+            lastTarget = plan.mrtBasePage;
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
+                                         plan.sampledSurfacePage, lastTarget, plan.psProgramAddress};
+            continue;
+        }
+        if ((AtlasRouteTraceEnabled() || fl::gpu::UiComputeExecutionEnabled()) && plan.primitiveType == 0x13 &&
             plan.psProgramAddress == 0x16da87800ull) {
+            uint32_t args[4]{};
+            const bool readable = plan.indirectArgumentsAddress &&
+                ReadableRange(plan.indirectArgumentsAddress, sizeof(args));
+            if (readable)
+                std::memcpy(args, reinterpret_cast<const void*>(plan.indirectArgumentsAddress), sizeof(args));
             static unsigned quadTraces = 0;
             if (quadTraces++ < 4) {
-                uint32_t args[4]{};
-                const bool readable = plan.indirectArgumentsAddress &&
-                    ReadableRange(plan.indirectArgumentsAddress, sizeof(args));
-                if (readable)
-                    std::memcpy(args, reinterpret_cast<const void*>(plan.indirectArgumentsAddress), sizeof(args));
                 FL_LOG("[g12-ui-quad] vs=%llx ps=%llx kind=%u args=%llx readable=%d words=%08x,%08x,%08x,%08x "
                        "sgprs=%x,%x init=%x extent=%ux%u input=%x mrt=%x blend=%x",
                        static_cast<unsigned long long>(plan.vsProgramAddress),
@@ -264,6 +272,15 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                     DumpShaderProgram("PS", plan.psProgramAddress, plan.psRsrc1, 0, false, true);
                 }
             }
+            if (readable && plan.kind == fl::gpu::DrawKind::Indirect && rendered < kMaxPasses) {
+                auto quad = fl::gpu::PrepareUiQuadDraw(plan, args);
+                if (!quad.texels.empty() && fl::gpu::SubmitUiQuadDraw(renderer, plan, std::move(quad))) {
+                    lastTarget = plan.mrtBasePage;
+                    renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kUiQuad), 0,
+                                                 lastTarget, plan.psProgramAddress};
+                }
+            }
+            continue;
         }
         // G12-350e: sample two windows of eb2000 around the UI draws.
         if (AtlasRouteTraceEnabled() && plan.psProgramAddress == 0x16da8e400ull) {
@@ -621,9 +638,9 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             // overwritten per draw). If a pass ever samples an atlas
             // page, the composite's HasChainTarget check fails closed
             // and names the gap.
+            const bool quadTexture = fl::gpu::UiComputeExecutionEnabled() && fl::gpu::IsUiQuadTextureWriter(plan, route);
             fl::gpu::DrawPlan scratch = plan;
-            scratch.mrtBasePage = AtlasScratchPage(plan.color0.width,
-                                                   plan.color0.height);
+            if (!quadTexture) scratch.mrtBasePage = AtlasScratchPage(plan.color0.width, plan.color0.height);
             if (!renderer.RenderChainPass(scratch, route)) {
                 static bool atlasFailLogged = false;
                 if (!atlasFailLogged) {
@@ -633,6 +650,15 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                     atlasFailLogged = true;
                 }
                 break;
+            }
+            if (quadTexture) {
+                std::vector<uint32_t> pixels(64 * 64);
+                const bool readback = renderer.ChainReadback(plan.mrtBasePage, pixels.data(), pixels.size() * 4, 64, 64);
+                const auto rgb = std::count_if(pixels.begin(), pixels.end(), [](uint32_t value) { return (value & 0xffffffu) != 0; });
+                const auto alpha = std::count_if(pixels.begin(), pixels.end(), [](uint32_t value) { return (value >> 24) != 0; });
+                FL_LOG("[g12-quad-atlas] src=%llx target=%x readback=%d nonzero-rgb=%zu/%zu nonzero-alpha=%zu",
+                       static_cast<unsigned long long>(route.texAddr), plan.mrtBasePage, readback,
+                       static_cast<size_t>(rgb), pixels.size(), static_cast<size_t>(alpha));
             }
             renderedTrace[rendered] = {static_cast<unsigned>(route.cls), route.texAddr >> 8,
                                        scratch.mrtBasePage, plan.psProgramAddress};

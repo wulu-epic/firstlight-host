@@ -269,6 +269,7 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   // the tabled composite (G12-349) does the same.
   const int writeCount =
       route.cls == ChainPassClass::kDisplayWriter ||
+              route.cls == ChainPassClass::kUiQuad ||
               route.cls == ChainPassClass::kLdrCopy ||
               (route.cls == ChainPassClass::kComposite &&
                route.descPtrAddr != 0)

@@ -15,6 +15,7 @@
 #include "../hle/libgnm_queue.h"
 #include "../hle/libgnm_shblob.h"
 #include "shaders/gcn_spirv.h"
+#include "shaders/shader_cache.h"
 
 #include <cstdio>
 #include <cstring>
@@ -60,14 +61,16 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     }
   }
   if (!topology) return false;
+  const bool prepared = kind == InputKind::Chain && !job_.quad.texels.empty();
   const uint32_t blendControl = kind == InputKind::Chain &&
-      job_.route.cls == ChainPassClass::kUiDraw && passFormat_ == VK_FORMAT_B8G8R8A8_UNORM
+      (job_.route.cls == ChainPassClass::kUiDraw || prepared) && passFormat_ == VK_FORMAT_B8G8R8A8_UNORM
           ? job_.plan.blendControl : 0;
   const auto blend = DecodeGnmUiBlend(blendControl);
   if (!blend) return false;
+  const uint64_t variant = prepared ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size()) : 0;
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
-      job_.plan.colorExportTarget, blendControl);
+      job_.plan.colorExportTarget, blendControl, variant);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   rt_.vkDeviceWaitIdle(device_);
   if (pipe_ != VK_NULL_HANDLE) {
@@ -105,7 +108,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
     vsIface.vgprCount = ((vsRsrc1 & 0x3Fu) + 1u) * 4u;
   }
   std::vector<uint32_t> vsWords, psWords;
-  const bool vsOk =
+  if (prepared) vsWords = job_.quad.vertexModule;
+  const bool vsOk = prepared ? !vsWords.empty() :
       fl::hle::TranslateProgram(vsAddr, false, &vsWords, &vsIface);
   FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
          vsWords.size());
@@ -295,7 +299,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   if (psRsrc1 != 0) {
     psIface.vgprCount = ((psRsrc1 & 0x3Fu) + 1u) * 4u;
   }
-  const bool psOk = fl::hle::TranslateProgram(
+  if (prepared) psWords = job_.quad.pixelModule;
+  const bool psOk = prepared ? !psWords.empty() : fl::hle::TranslateProgram(
       psAddr, true, &psWords, nullptr,
       kind == InputKind::Movie ? nullptr : &psIface);
   FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,

@@ -75,6 +75,7 @@ add_library(fl_host STATIC
   src/shaders/gcn_spirv_flow.cpp
   src/shaders/shader_cache.cpp
   src/shaders/gcn_spirv_ps.cpp
+  src/shaders/gcn_spirv_ps_buffer.cpp
   src/shaders/gcn_spirv_vs.cpp
   src/hle/libgnm_pm4_census.cpp
   src/hle/libgnm_queue.cpp
@@ -145,6 +146,14 @@ add_library(fl_host STATIC
   src/gpu/draw_executor.cpp
   src/gpu/compute_packet_trace.cpp
   src/gpu/compute_dispatch.cpp
+  src/gpu/ui_compute_execute.cpp
+  src/gpu/ui_compute_guest.cpp
+  src/gpu/ui_indexed.cpp
+  src/gpu/ui_quad_prepare.cpp
+  src/gpu/ui_quad_submit.cpp
+  src/shaders/gcn_compute.cpp
+  src/shaders/gcn_compute_memory.cpp
+  src/shaders/gcn_compute_vector.cpp
   src/gpu/chain_route.cpp
   src/gpu/gnm_image_descriptor.cpp
   src/gpu/vulkan_draw.cpp
@@ -279,6 +288,7 @@ add_executable(fl_tests
   tests/libvideodec_test.cpp
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
+  tests/gcn_compute_test.cpp
   tests/chain_route_test.cpp
   tests/menu11_resources_test.cpp
   tests/gnm_image_descriptor_test.cpp

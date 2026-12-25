@@ -1,0 +1,73 @@
+#include "gpu/ui_compute_guest.h"
+
+#include <cstring>
+
+#include "hle/libgnm_queue.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+namespace fl::gpu {
+namespace {
+
+bool MappedGuestRange(uint64_t address, size_t size, bool write) {
+    if (!size || address < 0x1000000 || address >= 0x1c4000000ull ||
+        size > 0x1c4000000ull - address) return false;
+#ifdef _WIN32
+    const uint64_t end = address + size;
+    while (address < end) {
+        MEMORY_BASIC_INFORMATION region{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) ||
+            region.State != MEM_COMMIT || (region.Protect & PAGE_GUARD)) return false;
+        const DWORD protection = region.Protect & 0xff;
+        const bool writable = protection == PAGE_READWRITE || protection == PAGE_WRITECOPY;
+        const bool readable = writable || protection == PAGE_READONLY ||
+            protection == PAGE_EXECUTE_READ || protection == PAGE_EXECUTE_READWRITE;
+        if (!(write ? writable : readable)) return false;
+        const uint64_t regionEnd = reinterpret_cast<uint64_t>(region.BaseAddress) + region.RegionSize;
+        if (regionEnd <= address) return false;
+        address = regionEnd;
+    }
+    return true;
+#else
+    return !write && fl::hle::ReadableRange(address, size);
+#endif
+}
+
+}  // namespace
+
+bool GuestComputeMemory::Read(uint64_t address, std::span<uint32_t> words) {
+    if (!MappedGuestRange(address, words.size_bytes(), false)) {
+        rejectedAddress = address;
+        return false;
+    }
+    std::memcpy(words.data(), reinterpret_cast<const void*>(address), words.size_bytes());
+    return true;
+}
+
+bool GuestComputeMemory::Commit(std::span<const shaders::ComputeWrite> writes) {
+    for (const auto& write : writes) {
+        if (!MappedGuestRange(write.address, sizeof(uint32_t), true)) {
+            rejectedAddress = write.address;
+            return false;
+        }
+    }
+    for (const auto& write : writes)
+        std::memcpy(reinterpret_cast<void*>(write.address), &write.value, sizeof(write.value));
+    return true;
+}
+
+std::span<const uint32_t> GuestShader(uint64_t address) {
+    constexpr uint32_t capacity = 2048;
+    if (!MappedGuestRange(address, capacity * sizeof(uint32_t), false)) return {};
+    const auto* code = reinterpret_cast<const uint32_t*>(address);
+    const uint32_t tail = fl::shaders::BinaryInfoOffset(code, capacity);
+    if (tail == fl::shaders::kBinaryInfoNotFound) return {};
+    const uint32_t end = fl::shaders::WalkInstructionsToEndpgm(code, tail, true);
+    if (end >= tail) return {};
+    return {code, end + 1};
+}
+
+}  // namespace fl::gpu

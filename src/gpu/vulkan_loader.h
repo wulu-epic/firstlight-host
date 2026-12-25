@@ -114,6 +114,12 @@ namespace fl::gpu {
   X(vkCmdSetScissor)              \
   X(vkCmdPushConstants)           \
   X(vkCmdDraw)                    \
+  X(vkCreateQueryPool)             \
+  X(vkDestroyQueryPool)            \
+  X(vkGetQueryPoolResults)         \
+  X(vkCmdResetQueryPool)           \
+  X(vkCmdBeginQuery)               \
+  X(vkCmdEndQuery)                 \
   X(vkCmdCopyBuffer)              \
   X(vkCmdCopyImageToBuffer)       \
   X(vkCreateSampler)              \

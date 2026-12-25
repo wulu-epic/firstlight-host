@@ -82,7 +82,7 @@ void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
 }  // namespace
 
 bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
-                                         const ChainRoute& route) {
+                                         const ChainRoute& route, UiQuadDraw quad) {
   if (!alive()) {
     LogAtlasFailureOnce(plan, route, "renderer not alive", chainCount_,
                         kChainTargets, stageBytes());
@@ -98,6 +98,7 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
     job_.plan = plan;
+    job_.quad = std::move(quad);
     job_.vsAddr = plan.vsProgramAddress;
     job_.psAddr = plan.psProgramAddress;
     job_.kind = InputKind::Chain;
@@ -271,13 +272,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                      job_.plan.vsRsrc1, job_.plan.psRsrc1)) {
     return fail("build pipeline");
   }
-  if (!EnsureVbuf(job_.plan, false)) return fail("vertex buffer");
+  const bool quad = route.cls == ChainPassClass::kUiQuad;
+  const bool prepared = !job_.quad.texels.empty();
+  if (prepared ? !UploadVertexTexels(job_.quad.texels.data(),
+                                  job_.quad.texels.size() * sizeof(job_.quad.texels[0]), true)
+           : !EnsureVbuf(job_.plan, false)) return fail("vertex buffer");
   auto* target = EnsureChainTarget(job_.chainTargetPage, w, h, targetFormat);
   if (target == nullptr) {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
                                              : "chain target creation");
   }
-  const bool preserveColor = target->valid && route.cls == ChainPassClass::kUiDraw &&
+  const bool preserveColor = target->valid && (route.cls == ChainPassClass::kUiDraw || prepared) &&
       targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30));
   if (preserveColor && !EnsureLoadRenderPass()) return fail("ui blend render pass");
   // The PS image input (binding 0): the pass-to-pass input target's
@@ -304,7 +309,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                                                : "producer inputs");
     }
     inputView = entryView;
-  } else if (route.cls == ChainPassClass::kDisplayWriter) {
+  } else if (route.cls == ChainPassClass::kDisplayWriter || quad) {
     // The display-writer family: up to four image slots (live chain
     // targets or owned uploads), the 256-byte table texel, the
     // second scalar V#, and the loaded-sampler binding.
@@ -484,11 +489,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       return fail("atlas texture setup");
     }
     inputView = chainTexView_;
-    if (upload && !fl::hle::ReadableRange(texAddr, texBytes)) {
+    const auto& linear = job_.quad.linearTexture;
+    if (upload && linear.empty() && !fl::hle::ReadableRange(texAddr, texBytes)) {
       return fail("atlas texture guest range");
     }
+    if (upload && !linear.empty() && texBytes != linear.size()) return fail("atlas linear texture size");
     if (upload) {
-      std::memcpy(stageMap_, reinterpret_cast<const void*>(texAddr),
+      std::memcpy(stageMap_, linear.empty() ? reinterpret_cast<const void*>(texAddr) : linear.data(),
                   texBytes);
     }
     sampleBarrier = upload;
@@ -1119,7 +1126,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       !RecordProduceUploads(route)) {
     return fail("producer upload record");
   }
-  if (route.cls == ChainPassClass::kDisplayWriter &&
+  if ((route.cls == ChainPassClass::kDisplayWriter || quad) &&
       !RecordDisplayWriterUploads(route)) {
     return fail("writer upload record");
   }
@@ -1165,7 +1172,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     input->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
-  if (route.cls == ChainPassClass::kDisplayWriter ||
+  if (route.cls == ChainPassClass::kDisplayWriter || quad ||
       route.cls == ChainPassClass::kLdrCopy) {
     // The live-bound slots: barrier their targets to SHADER_READ and
     // track the layout (the combineSecond pattern). The copy's slots
@@ -1203,6 +1210,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
   }
   target->valid = false;
+  static const bool traceQuadCoverage = std::getenv("FL_G12_QUAD_CAPTURE") != nullptr;
+  const bool measureCoverage = quad && route.targetPage != kUiQuadProbeTarget && traceQuadCoverage && quadCoverageSamples_ < 4;
+  if (measureCoverage && quadCoverageQuery_ == VK_NULL_HANDLE) {
+    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    info.queryType = VK_QUERY_TYPE_OCCLUSION;
+    info.queryCount = 1;
+    if (rt_.vkCreateQueryPool(device_, &info, nullptr, &quadCoverageQuery_) != VK_SUCCESS)
+      quadCoverageQuery_ = VK_NULL_HANDLE;
+  }
+  const bool query = measureCoverage && quadCoverageQuery_ != VK_NULL_HANDLE;
+  if (query) rt_.vkCmdResetQueryPool(cmd_, quadCoverageQuery_, 0, 1);
   rt_.vkCmdBeginRenderPass(cmd_, &rp, VK_SUBPASS_CONTENTS_INLINE);
   rt_.vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_);
   VkViewport viewport{0.f, 0.f, static_cast<float>(w),
@@ -1239,7 +1257,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (skipDraw) {
       FL_LOG("[g12-menu11] probe B: draw SKIPPED");
     } else {
+      if (query) rt_.vkCmdBeginQuery(cmd_, quadCoverageQuery_, 0, 0);
       rt_.vkCmdDraw(cmd_, job_.plan.vertexCount, 1, 0, 0);
+      if (query) rt_.vkCmdEndQuery(cmd_, quadCoverageQuery_, 0);
     }
   }
   rt_.vkCmdEndRenderPass(cmd_);
@@ -1262,6 +1282,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail("wait for render queue", waitRc);
   }
   target->valid = true;
+  if (query) {
+    ++quadCoverageSamples_;
+    uint64_t samples = 0;
+    const VkResult rc = rt_.vkGetQueryPoolResults(device_, quadCoverageQuery_, 0, 1,
+        sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT);
+    FL_LOG("[g12-quad-samples] passes=%llu rc=%d", static_cast<unsigned long long>(samples), static_cast<int>(rc));
+  }
   if (route.cls == ChainPassClass::kMenuProducer) {
     if (auto* prior = FindChainTarget(menu11PriorPage_))
       prior->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

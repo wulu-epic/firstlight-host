@@ -37,6 +37,7 @@ struct DrawPipelineIdentity {
   VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
   uint32_t colorExportTarget = 0;
   uint32_t blendControl = 0;
+  uint64_t shaderVariant = 0;
   bool operator==(const DrawPipelineIdentity&) const = default;
 };
 
@@ -44,8 +45,9 @@ inline DrawPipelineIdentity DrawPipelineKey(uint64_t vsAddr, uint64_t psAddr,
                                             uint64_t kind,
                                             VkPrimitiveTopology topology,
                                             uint32_t colorExportTarget = 0,
-                                            uint32_t blendControl = 0) noexcept {
-  return {vsAddr, psAddr, kind, topology, colorExportTarget, blendControl};
+                                            uint32_t blendControl = 0,
+                                            uint64_t shaderVariant = 0) noexcept {
+  return {vsAddr, psAddr, kind, topology, colorExportTarget, blendControl, shaderVariant};
 }
 
 }  // namespace fl::gpu
