@@ -117,13 +117,16 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. THE BOOT GATE: the splash movie request now errors-done instead of
-   freezing (run12 probe tick: reqState 2->4->5, reqErr=0x80820012,
-   loader=4 splash=3). Decode the three 0x80820012 writer sites
-   (guest 0x2f55fb / 0x2f8bf2 / 0x2f9bdd, req+0x26d8) with the Ghidra
-   FLPort project (scripts/ghidra-mcp-serve.sh streamable-http 8081,
-   logs/gmcp.py) against a live run to name the failing branch. The L88
-   file-size stitch works; the failure is one of the later error exits.
+1. THE BOOT GATE (NAMED, G12-458): the splash movie request is aborted by
+   FUN_002fde50's pacing timeout because the movie's audio-device object
+   never binds handles (FUN_00530330 false: +0x70 state and +0x50 handles
+   unbound) -> error-done 0x80820012 (FUN_002f5570, retGuest=0x2fdfef,
+   run15) -> loader frozen at 4/splash=3 -> the guest never reaches the
+   interactive title. The root is INVESTIGATION 13 H9/H10 (empty sound
+   graph, init_sound scheduler wake). Next: the honest path (populate the
+   graph: H10 native start + bounded session pump, stage-9 consumption so
+   the graph root != 0 and handles bind), or a bounded diagnostic that
+   satisfies FUN_00530330 to see how far the FSM advances.
 2. THE MENU GATE (unblocks with 1): pad-poll stays n=1 because the guest
    never reaches the interactive title. Once the movie completes, the
    pad path is already verified end to end (PostMessageW -> WndProc ->
