@@ -124,6 +124,23 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         if (isSample) {
             ++p.sampleHits;
+            // G12-457: the abort that kills the splash movie request
+            // (FUN_002f5570, run14 hit at ~24s) - name the CALLER via the
+            // guest return address at [rsp].
+            if (std::strncmp(p.name, "s-abort", 7) == 0) {
+                uint64_t retPc = 0;
+                ReadU64(c->Rsp, &retPc);
+                std::fprintf(stderr,
+                             "fl: [abort-caller] hit=%d tid=%lu req=0x%llx "
+                             "retGuest=0x%llx state=%d err=%d\n",
+                             p.sampleHits,
+                             static_cast<unsigned long>(GetCurrentThreadId()),
+                             static_cast<unsigned long long>(c->Rdi),
+                             static_cast<unsigned long long>(
+                                 retPc - g_probeBias),
+                             [&] { int s = -1; ReadU32(c->Rdi + 0x38, reinterpret_cast<uint32_t*>(&s)); return s; }(),
+                             [&] { int e = -1; ReadU32(c->Rdi + 0x26d8, reinterpret_cast<uint32_t*>(&e)); return e; }());
+            }
             if (std::strncmp(p.name, "s-clear", 7) == 0 && p.sampleHits <= 256) {
                 const uint64_t workload = p.name[7] == 'A' ? c->R14 : c->Rax;
                 uint64_t bound = 0;
@@ -1488,6 +1505,19 @@ void PlantSceneProbes(uint64_t loadBias) {
         // every guest thread plus the native-start loop) and INT3'd at
         // guest 0x1ffa21 (rax=the stub address). The pump's contract is
         // already decoded; sampling it costs more than it says.
+        // G12-455: the two UNPROBED 0x80820012 error-done write sites that
+        // killed the splash movie request in run12 (reqState=5,
+        // reqErr=0x80820012, loader frozen at 4). FUN_002f5570 (s-abort)
+        // fired once at movie start on req 0xab9c9400; the LATE abort came
+        // from one of these:
+        //   0x2f8bf0 = FUN_002f88d0's listener-abort loop (aborts every
+        //     listener with refcount +8 < 2 -> error-done);
+        //   0x2f9bda = REQ_RegistryPump_002f97b0's registry sweep (aborts
+        //     requests with refcount +8 < 2 -> error-done).
+        // (L76's 0x2f8bf2/0x2f9bdd were off-by-one, mid-instruction -
+        // the run13 probes at those never fired.)
+        {"s-listabort 002f8bf0", 0x2f8bf0ull},
+        {"s-pumpabort 002f9bda", 0x2f9bdaull},
     };
     g_probeBias = loadBias;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter

@@ -7460,3 +7460,47 @@ L88 file-size stitch works (the request got past the 0x80820017
 never-submitted state); the error now comes from one of the three later
 error exits - next step is a Ghidra decode of those three sites against a
 live run to name the failing branch.
+
+## G12-456..458 (2026-12-25) - THE 0x80820012 ERROR-DONE NAMED: the splash movie
+## request is aborted by its own pacing timeout because the audio device is never
+## ready (INVESTIGATION 13's sound-graph hole, now the direct cause)
+
+Run13/14 probes at 0x2f8bf2/0x2f9bdd never fired: L76's addresses were
+off-by-one (mid-instruction). Byte-exact rescan of the runtime VA space
+(build-clang/ghidra_eboot.elf; dump/extracted/update/eboot.bin is the ENCRYPTED
+SELF - static bytes must come from the decrypted ELF) pins the three
+0x80820012 write sites: FUN_002f5570's own write (probed as s-abort at entry,
+0x2f5570), 0x2f8bf0 (mov [rbx+0x26d8]) in FUN_002f88d0, and 0x2f9bda (mov
+[r14+0x26d8]) in REQ_RegistryPump_002f97b0.
+
+Run15 added an [abort-caller] log to the s-abort probe (guest return address
+from [rsp], req state/err). THE HIT, run15 t~24s:
+  [abort-caller] hit=1 tid=31172 req=0xab9c9400 retGuest=0x2fdfef state=4 err=0
+retGuest 0x2fdfef is inside FUN_002fde50 - the splash movie's pacing/advance
+loop. Its abort branch: when the request's audio-device object
+(req+0x2810 -> +0x28) exists but FUN_00530330(it) returns false, it calls
+FUN_002f5570(req) - the generic error-done (0x80820012 + state -> 5).
+FUN_00530330 decoded: ready = (+0x70 in {1,2} AND handles +0x50 != 0) OR
++0x70 == 3. The movie's audio object therefore never reached ready (handles
+unbound) within the pacing budget (FUN_002f4830/FUN_002fe360 pacing factor
+x DAT_00a8b0b4), and the request was aborted.
+
+THE COMPLETE CAUSAL CHAIN (all measured, run15):
+  sound graph has zero nodes all boot (G12-223; INVESTIGATION 13 H9/H10:
+  the init_sound stream op / graph insertion never runs) -> the movie's
+  audio-device object never binds handles (obj+0x50 = 0, the H7 hole) ->
+  FUN_00530330 stays false -> FUN_002fde50's pacing timeout aborts the
+  request (FUN_002f5570, ~24s) -> error-done 0x80820012, reqState=5 ->
+  the bridge poller sees ready-with-failure; loader freezes at 4, splash=3
+  -> the guest never reaches the interactive title ([pad-poll] n=1) ->
+  no menu transition.
+The GPU/render pipeline is no longer the blocker: G12-454's cache fix took
+pipeline builds from 12,269 to 33 per boot and the frame loop advances.
+
+NEXT (unchanged arc, now with a named delivery surface): satisfy the audio
+device readiness contract for the movie request - either the honest path
+(populate the sound graph: INVESTIGATION 13 H10's scheduler wake + stage-9
+consumption so the graph root != 0 and the device object binds handles), or,
+as a bounded diagnostic, a fail-closed probe of how far the FSM gets when
+FUN_00530330 is satisfied. The H10 diagnostic (native start + bounded
+session pump) already reached stage-9 entries=2 (G12-233).
