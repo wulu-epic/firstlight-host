@@ -7519,3 +7519,24 @@ releases frames). With the readiness hole bypassed, the movie pipeline now
 sits exactly at that consumer stall - the next gate on the path to the
 interactive title. The forced-ready diagnostic is env-gated and off by
 default; it fabricates nothing guest-visible beyond the readiness answer.
+
+## G12-460 (2026-12-25) - the consumer stall's exact shape decoded (static):
+## producer FUN_002f5f10 and consumer FUN_002f60a0 face each other on the
+## AU ring; the escape is the movie pacing clock
+
+FUN_002f5f10(req, out) = the DECODER's get-free-slot: condvar wait
+(+0x2800 / mutex +0x27f8) while produced(+0x27f4) - consumed(+0x27f0) >=
+capacity(+0x27e8) - 2. Ring base req+0x26f8, slot 0x18 bytes.
+FUN_002f60a0(req, out, seq) = the CONSUMER (called by the pacing loop in
+FUN_002fde50): sets consumed(+0x27f0) = seq, then condvar-waits for the
+slot's seqlock (the 8-byte marker at slot+0x08... high dword > low dword)
+- i.e. waits for the decoder to finish AU #seq. FUN_002f61c0 is the reset
+(zeroes both cursors; not a consumer).
+The measured state (G12-303: consumed 3, produced 11, cap 10) is a
+producer-waiting-on-consumer park; the consumer's seq advances from the
+movie pacing clock (FUN_002f4830 over the req+0x26b8 timestamp pair,
+pacing factor DAT_00a8b0b4, per-frame seq from FUN_002fe360) - so the
+next question is exactly: what advances req+0x26b8/+0x26c8 (the movie
+reference clock), and does our port deliver the presentation callback it
+paces to (pumpCt frozen at 1, G12-219's gate float 0x0666 nonzero)?
+CTest: 724/724 pass (run16 binary).
