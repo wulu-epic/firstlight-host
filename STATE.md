@@ -3,8 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-464. Clang and MSVC CTest 5/5 after removing the unsafe
-  first-poll pad stack diagnostic.
+- **Last synced:** G12-478. Clang and MSVC CTest both pass 5/5.
   Code baseline `99f5336`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -29,7 +28,13 @@ device's `+0x5c` clock or `+0x58` fallback via `FUN_00530360`. The request
 clock at `+0x26b8` is used on the branch without an audio track. G12-462
 and G12-463 both capture the handle briefly binding as `2` and clearing
 before either device clock moves. The ring parks at consumed 1, produced
-9, capacity 10. The earlier G12-303 run saturated at 3/11/10.
+9, capacity 10. G12-468 catches guest `0x5351aa` in `FUN_005350c0` writing
+`2 -> 0` as it drains the engine audio callback queue.
+G12-470..476 trace the premature completion to the audio mixer, which
+reaches no more data in 125 ms. G12-477 confirms calls to the previously
+unimplemented `sceAudioOutOutputs`. G12-478 adds buffer pacing with a
+silent sink. Handle 2 survives 78 audio steps and the run presents title
+artwork with no readiness override. Luna sees no readable menu controls.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -120,12 +125,10 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Identify the writer that clears movie audio handle `2` between the
-   first two `FUN_0052d2b0` steps. `FUN_00530750` refreshes the fallback
-   clock from a bound handle through `FUN_008dea60`. Verify a sustained
-   handle advances the clock, drains the ring and completes the splash.
-2. When the interactive title opens, send Cross through the verified
-   window-to-guest pad path and capture the resulting screen.
+1. Trace the title transition with `FL_DIAG_MOVIE_AUDIO=1`. Verify the
+   movie clock and completion, then identify where the title main thread
+   stops polling input. G12-478 receives Enter at WndProc without a
+   corresponding guest Cross transition in the captured interval.
 3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
    (33 builds/boot). Profile the per-frame cost: each chain pass runs
    synchronously through PostJob (CV wait) with a queue wait idle +
@@ -142,8 +145,6 @@ in the scalar count source that precedes the indirect argument store.
 
 - G12-349g..z UI routing and device-loss evidence are in the latest
   PROGRESS.md entries. The pre-audit snapshot is archived there.
-- Video chain: grep CHAIN VIDEO LIVE; movie pipeline: grep G4 DONE.
-- Architectural decisions: docs/decisions.md.
 - Raw logs: G12-299/303/307/308 originals are notices pointing to
   adjacent .log.gz files; six older logs use NTFS compression.
 - Debugging playbook: project-skills/smart-debugging/SKILL.md.

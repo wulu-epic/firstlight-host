@@ -7577,3 +7577,78 @@ local variable without checking stack bounds. Removed that read and
 kept the poll heartbeat and input transition logs. Clang and MSVC CTest
 both pass 5/5 after the removal (`logs/g12_464_clang.log` and
 `logs/g12_464_native.log`).
+
+## G12-465..468 - caught the audio callback queue clearing handle 2
+
+G12-465 debug-register watch saw a startup zero write and the boot stalled
+before movie submission. G12-466 made it to the splash and saw construction,
+but the watch missed the bind and clear. G12-467 switched to a temporary
+write-protected page on WEM open. Its neighboring write at device `+0x48`
+is a stream transfer in `FUN_00537af0`; that eight-byte store does not touch
+the handle at `+0x50`.
+
+G12-468 (`logs/g12_468_debugger.log`) watches the exact field and samples
+before and after each relevant store. Guest `0x53065a` writes `0 -> 2`
+in `FUN_005304b0`; the same thread writes `2 -> 0` at guest `0x5351aa`
+in `FUN_005350c0`. `FUN_00535000` calls this queue consumer once per frame.
+The consumer clears the matching half of the handle pair from a queued
+device-and-handle record. `LAB_0052ffe0` enters the enqueue routine on
+callback type bit 0. The writer and queue mechanism are established. The
+callback producer and the cause of the premature event remain open.
+
+G12-469 (`logs/g12_469_audio_event.log`) adds an opt-in callback producer
+stack sample at `LAB_0052ffe0`. This boot uses a request without an audio
+track and never exercises the handle-clear callback. The request reaches
+sequence 331, consumed 332, produced 340. Luna confirms the opening logos
+play in `logs/g12_469_capture`. `world_title.xpps` exists and the title
+passes start to appear. The screenshots in `logs/g12_469_title` are black.
+The guest receives Cross (`buttons=4000`, line 23398). This run did not
+enable the opt-in indexed title drawing path.
+
+G12-470 (`logs/g12_470_audio_event.log`) reaches the audio track branch.
+The callback reports type 1, movie device `805a8e10`, handle 2, and stack
+return PCs `9227cf` and `91dfa6` (guest `0x9127cf` and `0x90dfa6`). These
+are the callback call in `FUN_00912690` and its upstream voice teardown
+in `FUN_0090dec0` through `FUN_009133f0`. `FUN_00912690` removes the
+playing record when its two counts are zero and invokes the queued
+completion. The queue drain is behaving as written. The next probe
+samples the caller of the voice teardown for the movie handle.
+
+G12-471 traces voice teardown to the mixer queue drain at guest `0x9298a4`.
+G12-472 records `FUN_00934b20 -> FUN_0090fe00` with reason argument 0
+for voice 2. G12-473 (`logs/g12_473_audio_frames.log`) captures the
+caller chain `0x931c71 -> 0x8ff500 -> 0x92df07 -> 0x92dcf4 -> 0x939229`.
+`FUN_0092dd20` removes a mixer channel after its state reaches 2 and
+calls its destructor, which releases the track. The mix status passed
+to `FUN_0092cd70` determines the earlier transition and is the next
+diagnostic input. Clang CTest passes 5/5 (`logs/g12_472_ctest.log`).
+
+G12-475 observes mix status `0x2d -> 0x11` immediately before voice 2 is
+queued for release. Audiokinetic's `AkTypes.h` names these `AK_DataReady`
+and `AK_NoMoreData`; the guest mix branch explicitly treats `0x11` as a
+terminal result. G12-476 reproduces the transition in 125 ms. Both buffers
+report 1,024 valid frames of 1,024. The movie's device clock still reads
+0/-1 while the ring stays at sequence 1. Luna verifies the WEM pread
+succeeds in G12-475 and the logged follow-up callback lands after the
+voice release is queued. These samples do not measure all buffered frames
+between the status changes, so they do not establish how much audio was
+decoded in 125 ms.
+
+G12-477 confirms live calls to the batch `sceAudioOutOutputs` thunk at
+guest `0xa6ac20`. This slot previously resolved to a fallback with no
+buffer pacing. G12-478 implements a one-grain paced sink for the output
+imports. The sink discards PCM. Port-open parameters determine cadence;
+batch submissions reserve a common start time and preserve independent
+port deadlines. Clang and MSVC CTest both pass 5/5, including the new
+batch pacing, duplicate port, drain and closed-port regression check.
+
+G12-478 (`logs/g12_478_audio_paced.log`) runs with the readiness override
+off. The movie audio handle remains 2 through audio step 78, then clears
+at step 79. Earlier unpaced runs lost it before the second or third step.
+The run reaches `world_title.xpps`, the #11 compositor and repeated
+indexed title submissions. The first indexed draw changes 1,855,895 RGB
+pixels. Luna verifies recognizable title artwork in
+`logs/g12_478_capture/flcap_00003.png` and subsequent frames, with no
+readable controls. The window receives Enter down/up; this run does not
+log a corresponding guest Cross transition. `FL_DIAG_MOVIE_AUDIO=1`
+enables the new probes without changing the readiness result.

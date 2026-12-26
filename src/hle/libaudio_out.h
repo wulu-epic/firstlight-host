@@ -39,13 +39,21 @@ int64_t FL_SYSV_ABI AudioOutInit();
 int64_t FL_SYSV_ABI AudioOutOpen(int64_t userId, int64_t type, int64_t index,
                                  int64_t numBuf, int64_t freq, int64_t flags);
 
+struct AudioOutOutputParam {
+    int32_t handle;
+    const void* samples;
+};
+static_assert(sizeof(AudioOutOutputParam) == 16);
+int64_t FL_SYSV_ABI AudioOutOutput(int32_t handle, const void* samples);
+int64_t FL_SYSV_ABI AudioOutOutputs(const AudioOutOutputParam* params, uint32_t count);
+
 // int sceAudioOutSetVolume(handle, mask, volumes[8]): the engine does
 // not check the return (0x93987d..0x939882); returns 0 and records the
 // volumes (honest state for a later audio backend).
 int64_t FL_SYSV_ABI AudioOutSetVolume(int64_t handle, int64_t mask,
                                       int64_t volumesPtr);
 
-// int sceAudioOutClose(handle): returns 0 for issued handles, a
+// int sceAudioOutClose(handle): returns 0 for open handles, a
 // kErrorEinval reject (logged) for unknown ones.
 int64_t FL_SYSV_ABI AudioOutClose(int64_t handle);
 

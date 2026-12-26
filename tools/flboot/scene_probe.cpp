@@ -43,7 +43,7 @@ struct ProbeSite {
     bool logOnChange = false;
     uint64_t lastRdi = 0, lastRdx = 0;
 };
-ProbeSite g_probes[56];
+ProbeSite g_probes[62];
 uint64_t g_probeBias = 0x10000;
 uint64_t g_audioReadyObject = 0;
 thread_local bool g_stepPending = false;  // TF single-step belongs to the faulting thread
@@ -80,6 +80,7 @@ uint64_t g_gtickRoot = 0xdeadbeef;
 int g_gtickLines = 0;
 // G12-459: bounded diagnostic flag (FL_DIAG_AUDIO_READY=1) + hit counter.
 bool g_forceAudioReady = false;
+bool g_traceMovieAudio = false;
 uint64_t g_audioReadyForced = 0;
 
 void TraceMovieClock(uint64_t req) {
@@ -306,6 +307,97 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                              (unsigned long long)handles, state,
                              (unsigned long long)returnPc);
             }
+            if (g_traceMovieAudio && std::strncmp(p.name, "s-audioevent", 12) == 0 && (c->Rdi & 1)) {
+                uint64_t device = 0;
+                uint32_t handle = 0;
+                static unsigned samples = 0;
+                if (samples < 4 && ReadU64(c->Rsi, &device) && device && device == g_audioReadyObject &&
+                    ReadU32(c->Rsi + 0x10, &handle)) {
+                    ++samples;
+                    uint64_t stack[32]{};
+                    for (size_t n = 0; n < std::size(stack); ++n)
+                        ReadU64(c->Rsp + n * sizeof(uint64_t), &stack[n]);
+                    std::fprintf(stderr, "fl: [audio-event] type=%llx dev=%llx handle=%u stack=",
+                                 static_cast<unsigned long long>(c->Rdi),
+                                 static_cast<unsigned long long>(device), handle);
+                    for (const uint64_t word : stack)
+                        std::fprintf(stderr, "%llx,", static_cast<unsigned long long>(word));
+                    std::fputc('\n', stderr);
+                }
+            }
+            if (g_traceMovieAudio && g_audioReadyObject && std::strncmp(p.name, "s-voicemix", 10) == 0) {
+                uint64_t track = 0, voice = 0, source = 0;
+                uint32_t handle = 0, primary = 0, status = 0, flags = 0, state = 0;
+                static unsigned samples = 0;
+                static uint64_t lastVoice = 0;
+                static uint64_t firstTick = 0;
+                static uint32_t lastStatus = ~0u, lastFlags = ~0u, lastState = ~0u;
+                if (samples < 16 && ReadU64(c->Rdi + 0x10, &track) && track &&
+                    ReadU64(track + 0x18, &voice) && voice && ReadU32(voice + 0x70, &handle) &&
+                    ReadU32(g_audioReadyObject + 0x50, &primary) && handle && handle == primary &&
+                    ReadU32(c->Rsi + 0x30, &status) && ReadU32(c->Rsi + 0x34, &flags) &&
+                    ReadU32(c->Rdi + 0x40, &state)) {
+                    uint32_t frames = 0;
+                    ReadU32(c->Rsi + 0x10, &frames);
+                    const uint64_t tick = GetTickCount64();
+                    if (voice != lastVoice) firstTick = tick;
+                    if (voice != lastVoice || status != lastStatus || flags != lastFlags || state != lastState) {
+                        ++samples;
+                        lastVoice = voice;
+                        lastStatus = status;
+                        lastFlags = flags;
+                        lastState = state;
+                        ReadU64(voice + 0x1f0, &source);
+                        uint64_t trackVtable = 0, getBuffer = 0;
+                        if (ReadU64(track, &trackVtable) && trackVtable)
+                            ReadU64(trackVtable + 0x60, &getBuffer);
+                        std::fprintf(stderr, "fl: [audio-voice-mix] handle=%u state=%u status=%x flags=%08x "
+                                             "source=%llx track=%llx get-buffer=%llx frames=%u/%u elapsed-ms=%llu\n",
+                                     handle, state, status, flags, static_cast<unsigned long long>(source),
+                                     static_cast<unsigned long long>(track), static_cast<unsigned long long>(getBuffer),
+                                     frames >> 16, frames & 0xffff,
+                                     static_cast<unsigned long long>(tick - firstTick));
+                    }
+                }
+            }
+            const bool voiceStopQueued = std::strncmp(p.name, "s-voicequeue", 12) == 0;
+            if (g_traceMovieAudio && g_audioReadyObject &&
+                (voiceStopQueued || std::strncmp(p.name, "s-voicerelease", 14) == 0)) {
+                static unsigned queuedSamples = 0, releaseSamples = 0;
+                unsigned& samples = voiceStopQueued ? queuedSamples : releaseSamples;
+                uint32_t handle = 0, primary = 0, flags = 0, marker = 0;
+                uint64_t retPc = 0, vtable = 0, source = 0;
+                ReadU32(c->Rdi + 0x70, &handle);
+                ReadU32(g_audioReadyObject + 0x50, &primary);
+                if (samples < 4 && handle && handle == primary) {
+                    ++samples;
+                    ReadU64(c->Rsp, &retPc);
+                    ReadU64(c->Rdi, &vtable);
+                    ReadU64(c->Rdi + 0x1f0, &source);
+                    ReadU32(c->Rdi + 0x174, &flags);
+                    ReadU32(c->Rdi + 0x274, &marker);
+                    std::fprintf(stderr,
+                                 "fl: [audio-voice-%s] handle=%u ret=%llx voice=%llx "
+                                 "vtable=%llx source=%llx flags=%08x field274=%08x arg1=%08x\n",
+                                 voiceStopQueued ? "queue" : "release", handle,
+                                 static_cast<unsigned long long>(retPc - g_probeBias),
+                                 static_cast<unsigned long long>(c->Rdi),
+                                 static_cast<unsigned long long>(vtable),
+                                 static_cast<unsigned long long>(source), flags, marker,
+                                 static_cast<uint32_t>(c->Rsi));
+                    if (voiceStopQueued) {
+                        uint64_t frame = c->Rbp;
+                        for (unsigned depth = 0; depth < 6; ++depth) {
+                            uint64_t next = 0, caller = 0;
+                            if (!ReadU64(frame, &next) || !ReadU64(frame + 8, &caller)) break;
+                            std::fprintf(stderr, "fl: [audio-voice-frame] depth=%u ret=%llx\n", depth,
+                                         static_cast<unsigned long long>(caller - g_probeBias));
+                            if (next <= frame || next - frame > 1024 * 1024) break;
+                            frame = next;
+                        }
+                    }
+                }
+            }
             // G12-227: identify transitions and kind-5 dispatch for this
             // specific stream op without flooding on unrelated I/O.
             if (std::strncmp(p.name, "s-sndphase", 10) == 0 ||
@@ -514,7 +606,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             }
             if (req > 0x10000ull) {
                 ReadU32(req + 0x38, &v32); reqState = v32;
-                if (isTick && g_forceAudioReady && reqState == 4) TraceMovieClock(req);
+                if (isTick && g_traceMovieAudio && reqState == 4) TraceMovieClock(req);
                 ReadU32(req + 0x26d8, &v32); reqErr = v32;
                 // G12-219: the state-4 advance predicate flags (FUN_002f58c0):
                 // +0x2840 track-ready, +0x2841 video-ready, +0x5a counterpart
@@ -1556,6 +1648,12 @@ void PlantSceneProbes(uint64_t loadBias) {
         {"s-audioready FUN_00530330", 0x530330ull},
         {"s-audiostep FUN_0052d2b0", 0x52d2b0ull},
         {"s-audioclear LAB_00530130", 0x530130ull},
+        {"s-audioevent LAB_0052ffe0", 0x52ffe0ull},
+        {"s-voicerelease FUN_0090dec0", 0x90dec0ull},
+        {"s-voicequeue FUN_0090fe00", 0x90fe00ull},
+        {"s-voicemix FUN_0092cd70", 0x92cd70ull},
+        {"s-output-audio single", 0xa6ac10ull},
+        {"s-output-audio batch", 0xa6ac20ull},
         {"s-resolve FUN_005f9ec0", 0x5f9ec0ull},
         // G12-238: WHERE does the init_sound request go? The pump's five
         // kind handlers (kind byte at req+0x4e), the queue manipulator
@@ -1588,6 +1686,7 @@ void PlantSceneProbes(uint64_t loadBias) {
     g_probeBias = loadBias;
     g_forceAudioReady =
         std::getenv("FL_DIAG_AUDIO_READY") != nullptr;
+    g_traceMovieAudio = g_forceAudioReady || std::getenv("FL_DIAG_MOVIE_AUDIO") != nullptr;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter
     // Sizing law (skill section 7.4): derive the loop bound from the def
     // lists, never a hand count - a def list longer than the array overflowed
@@ -1613,6 +1712,8 @@ void PlantSceneProbes(uint64_t loadBias) {
                         std::strncmp(p.name, "s-sgset", 7) == 0 ||
                         std::strncmp(p.name, "s-spump", 7) == 0 ||
                         std::strncmp(p.name, "s-unq", 5) == 0;
+        if (!g_traceMovieAudio && (std::strncmp(p.name, "s-audioevent", 12) == 0 ||
+            std::strncmp(p.name, "s-voice", 7) == 0 || std::strncmp(p.name, "s-output-audio", 14) == 0)) continue;
         uint8_t* b = reinterpret_cast<uint8_t*>(p.hostAddr);
         p.original = *b;
         *b = 0xCC;
