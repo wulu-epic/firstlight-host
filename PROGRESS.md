@@ -7540,3 +7540,40 @@ next question is exactly: what advances req+0x26b8/+0x26c8 (the movie
 reference clock), and does our port deliver the presentation callback it
 paces to (pumpCt frozen at 1, G12-219's gate float 0x0666 nonzero)?
 CTest: 724/724 pass (run16 binary).
+
+## G12-461..463 - the splash audio handle binds briefly and loses its clock
+
+G12-461 (static): `FUN_002fde50` chooses the timestamp at request
+`+0x26b8` only when `+0x2810` has no audio track. With a track, it passes
+the result of `FUN_00530360` through `FUN_002fe360`. The getter uses device
+`+0x5c` when nonnegative and falls back to `+0x58` otherwise. The device
+constructor initializes these to -1 and 0 respectively. `FUN_00530750`
+refreshes `+0x58` from `FUN_008dea60` while a handle is bound and flag
+`+0x75` is set. The first G12-461 run used `--no-splash` and ended before
+movie submission. G12-462 and G12-463 use the splash mode from G12-459.
+
+| Candidate | Supporting evidence | Evidence against or missing | Distinguishing test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| The audio handle is never assigned | G12-459 samples often had zero handles | G12-462/463 observe handle 2 in state 1 | Sample at movie pacing and audio step | Handle transition is visible | One boot |
+| Handle loss stalls the audio clock and video consumer | G12-463 sees handle 2 clear before the second audio step, and both clock fields remain at their defaults | Owner of the clearing write remains unidentified | Trace the first write clearing device `+0x50` and its caller | Engine action that precedes state -1 | One boot |
+| The no-audio timer is the active clock | Static branch exists | G12-462/463 both have a live audio-track object | Read request `+0x2810` and both device clock fields | Identify the live clock branch | One boot |
+
+| Run | Evidence | Status |
+| --- | --- | --- |
+| G12-462 | `logs/g12_462_movie_clock.log`: device `805a8e10` binds handle 2 in state 1, later reads state -1 and zero handles. Clock words remain `00000000,bf800000`. Sequence freezes at 1, consumed 1 and produced 9 of capacity 10. | Confirmed live |
+| G12-463 | `logs/g12_463_audio_lifetime.log`: first audio step sees state 0, no handles and `+0x75=1`. Second audio step sees state 1 with the primary handle already clear, followed by state -1. The same clock values and ring cursors persist. This run tracks the movie device at its pacing call even when readiness is forced and samples the forced answers without logging each call. | Confirmed live |
+
+Luna checked both traces. The known handle-clear probe at `0x530130`
+was armed in G12-463 and reported no hit for this object. The observed
+transition brackets the write but does not identify the writer. The
+same file logs the WEM opening successfully and a Fios callback return
+with status 0 between the handle and no-handle samples. That establishes
+I/O completion in the interval, without establishing its role in the
+handle loss.
+
+G12-464: two Clang CTest runs and an MSVC retry hit an access violation
+on the first pad poll. The G12-448 diagnostic read up to 2 KiB past a
+local variable without checking stack bounds. Removed that read and
+kept the poll heartbeat and input transition logs. Clang and MSVC CTest
+both pass 5/5 after the removal (`logs/g12_464_clang.log` and
+`logs/g12_464_native.log`).

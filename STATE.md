@@ -3,28 +3,33 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-447 verified. Clang and MSVC CTest 5/5 passed.
-  Graphics checkpoint 9d3c5ec. Ordered compute replay is opt-in
-  with `FL_G12_RUN_COMPUTE=1` for a single batch or `=2` for the measured
-  repeating queue batches.
+- **Last synced:** G12-464. Clang and MSVC CTest 5/5 after removing the unsafe
+  first-poll pad stack diagnostic.
+  Code baseline `99f5336`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
+  `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
   the FL_G11_PEEL one-iteration workaround.
 - **Milestone:** G12-445/446 present recognizable title artwork. Luna
   identifies the skull and magenta bandana in the actual window. The
   direct indexed draw changes 1,855,895 RGB pixels on `ebd700`. No menu
-  labels or controls are recognizable. G12-387 presented solid gray.
-  G12-390 advanced to 1799f00 and presented near-black. Luna verified both
-   captures. G12-401 reached the final compositor and presented black.
-   G12-404 rendered animated grayscale noise (Luna verified the capture).
-   No recognizable menu has been captured.
-  G12-408 and G12-415 complete the full #11 shader loop and subsequent
-  flips with validation enabled. The measured #11 output has zero finite
-  RGB values. Luna verified G12-415's four captures are dark static.
+  labels or controls are recognizable. G12-455 measured 33 pipeline builds
+  per boot after the cache fix, down from 12,269 in G12-452.
 - **Boot variance:** Some boots loop before UI. G385 waits in loader state 10;
   +0x74 starts at 0xffffffff (pending sentinel). See the G385 evidence.
 
 ## Current investigation
+
+G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
+device fails its readiness check. G12-459's opt-in `FL_DIAG_AUDIO_READY=1`
+suppresses the abort while loader and request remain in state 4. G12-460
+identifies the ring consumer `FUN_002f60a0`. G12-461 resolves the clock
+choice. With an audio track at request `+0x2810`, the pacing loop uses the
+device's `+0x5c` clock or `+0x58` fallback via `FUN_00530360`. The request
+clock at `+0x26b8` is used on the branch without an audio track. G12-462
+and G12-463 both capture the handle briefly binding as `2` and clearing
+before either device clock moves. The ring parks at consumed 1, produced
+9, capacity 10. The earlier G12-303 run saturated at 3/11/10.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -54,8 +59,8 @@ DAT_01f41bf0/DAT_01f42510); a posted Cross press reached the guest
 ([pad] buttons=4000 then 0000) in the parked variant. The healthy
 variant's main thread parks at a GPU queue wait after the boot poll,
 matching H5: boot quiescence is at a GPU queue, not a pad wait. The
-parked variant polls forever but never starts the UI. The menu gate is
-the GPU-queue stall, not pad input.
+parked variant polls forever but never starts the UI. G12-455 gets past
+the render overhead and exposes the movie stall described above.
 
 G12-350d/k show ebd700 readback with 4,147,200 nonzero halfwords and
 the same hash. This does not establish recognizable menu pixels. The logs
@@ -107,32 +112,20 @@ resources. CS 16dadc800 reads 17a1f00 via s20 at d520. Its identified image
 stores target 17d9c00 and 17c9d00. G12-412 inspects the queue-kick packets
 before the counter executor touches them. G12-413 finds a separate
 11x1x1 queue dispatch, CS 16da86900. Its d17 typed store targets the
-indirect argument buffer. Its preceding CS 1799e5900 writes a shared
-buffer that CS 16da86900 loads before updating it. The host does not
-execute these compute programs. G12-414 records zero guest data in the
-shared and vertex buffers and `{0,1,0,0}` in the draw arguments.
+indirect argument buffer. G12-414 records zero guest data in the shared
+and vertex buffers before G12-422 adds queue replay.
 G12-415 adds the quad VS's logical shift and confirms MUBUF store
 mnemonics with synthetic fixtures. Its live snapshot also finds zero
 in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. THE BOOT GATE (two named stalls, both measured): (a) FIXED-BY-DIAGNOSTIC
-   - the pacing-timeout abort (FUN_002fde50 -> FUN_002f5570 error-done
-   0x80820012) fires because the movie audio-device object never binds
-   handles; FL_DIAG_AUDIO_READY=1 (G12-459) forces FUN_00530330 true and
-   the request plays on without erroring. (b) NOW THE ACTIVE BLOCKER -
-   the movie FRAME-CONSUMER stall (G12-303: capacity 10, consumed 3,
-   produced 11; FUN_002f5f10 waits at produced-consumed >= capacity-2;
-   decode emits stop). Name the consumer/release side (INVESTIGATION 13
-   H1/H2): who should drain the decoded-AU ring (req+0x2620 feed triplet,
-   the ~10-slot ring) and which completion the port must deliver.
-2. THE MENU GATE (unblocks with 1): pad-poll stays n=1 because the guest
-   never reaches the interactive title. Once the movie completes, the
-   pad path is already verified end to end (PostMessageW -> WndProc ->
-   [pad] buttons=4000); send Cross and capture with
-   tools/dev/capture_window.py (positional args, nohup+disown for
-   background) to confirm the menu transition.
+1. Identify the writer that clears movie audio handle `2` between the
+   first two `FUN_0052d2b0` steps. `FUN_00530750` refreshes the fallback
+   clock from a bound handle through `FUN_008dea60`. Verify a sustained
+   handle advances the clock, drains the ring and completes the splash.
+2. When the interactive title opens, send Cross through the verified
+   window-to-guest pad path and capture the resulting screen.
 3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
    (33 builds/boot). Profile the per-frame cost: each chain pass runs
    synchronously through PostJob (CV wait) with a queue wait idle +
@@ -149,7 +142,6 @@ in the scalar count source that precedes the indirect argument store.
 
 - G12-349g..z UI routing and device-loss evidence are in the latest
   PROGRESS.md entries. The pre-audit snapshot is archived there.
-- Earlier investigation: grep G12-152, G12-153 and INVESTIGATION 12.
 - Video chain: grep CHAIN VIDEO LIVE; movie pipeline: grep G4 DONE.
 - Architectural decisions: docs/decisions.md.
 - Raw logs: G12-299/303/307/308 originals are notices pointing to

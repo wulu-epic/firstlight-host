@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <bit>
 #include <iterator>
 
 #include "op_delivery.h"
@@ -79,7 +80,36 @@ uint64_t g_gtickRoot = 0xdeadbeef;
 int g_gtickLines = 0;
 // G12-459: bounded diagnostic flag (FL_DIAG_AUDIO_READY=1) + hit counter.
 bool g_forceAudioReady = false;
-int g_audioReadyForced = 0;
+uint64_t g_audioReadyForced = 0;
+
+void TraceMovieClock(uint64_t req) {
+    static uint64_t trackedRequest = 0;
+    static uint64_t samples = 0;
+    if (trackedRequest != req) {
+        trackedRequest = req;
+        samples = 0;
+    }
+    ++samples;
+    if (samples > 12 && !std::has_single_bit(samples)) return;
+
+    uint64_t track = 0, device = 0, handles = 0;
+    uint32_t fallbackClock = 0, playbackClock = 0, deviceState = 0;
+    uint32_t sequence = 0, capacity = 0, consumed = 0, produced = 0;
+    const bool haveRing = ReadU32(req + 0x26c8, &sequence) &&
+        ReadU32(req + 0x27e8, &capacity) && ReadU32(req + 0x27f0, &consumed) &&
+        ReadU32(req + 0x27f4, &produced);
+    if (!haveRing || !ReadU64(req + 0x2810, &track)) return;
+    const bool haveClock = track && ReadU64(track + 0x28, &device) && device &&
+        ReadU64(device + 0x50, &handles) && ReadU32(device + 0x58, &fallbackClock) &&
+        ReadU32(device + 0x5c, &playbackClock) && ReadU32(device + 0x70, &deviceState);
+    std::fprintf(stderr,
+                 "fl: [movie-clock] tick=%llu req=0x%llx seq=%u consumed=%u produced=%u cap=%u "
+                 "audio=%d device=0x%llx state=%08x handles=0x%llx clocks=%08x,%08x\n",
+                 static_cast<unsigned long long>(samples), static_cast<unsigned long long>(req),
+                 sequence, consumed, produced, capacity, haveClock,
+                 static_cast<unsigned long long>(device), deviceState,
+                 static_cast<unsigned long long>(handles), fallbackClock, playbackClock);
+}
 static void c_eflags_clear_tf(CONTEXT* c) { c->EFlags &= ~0x100u; }
 
 LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
@@ -120,24 +150,32 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         // G12-459: bounded diagnostic (FL_DIAG_AUDIO_READY=1) - force the
         // audio-object readiness check FUN_00530330 to return true (Rax=1,
         // jump straight to its ret at guest 0x530350; leaf, no prologue)
-        // and log every forced answer. This bypasses INVESTIGATION 13's
+        // and sample the forced answers. This bypasses INVESTIGATION 13's
         // unbound-handles hole so the FSM's downstream behavior can be
         // observed. The honest path (populating the sound graph) remains
         // the real fix; nothing here fabricates guest-visible state beyond
         // the readiness answer.
-        if (isSample && g_forceAudioReady &&
-            std::strncmp(p.name, "s-audioready", 12) == 0) {
-            const uint64_t dev = c->Rdi;
-            uint64_t handles = 0;
-            uint32_t state = 0;
-            ReadU64(dev + 0x50, &handles);
-            ReadU32(dev + 0x70, &state);
-            std::fprintf(stderr,
-                         "fl: [audio-ready-force] hit=%d dev=0x%llx "
-                         "state=%u handles=0x%llx -> forced TRUE\n",
-                         ++g_audioReadyForced,
-                         static_cast<unsigned long long>(dev), state,
-                         static_cast<unsigned long long>(handles));
+        bool movieReadyCheck = false;
+        if (isSample && std::strncmp(p.name, "s-audioready", 12) == 0) {
+            uint64_t returnPc = 0;
+            movieReadyCheck = ReadU64(c->Rsp, &returnPc) && returnPc == 0x2fdfdfull + g_probeBias;
+            if (movieReadyCheck) g_audioReadyObject = c->Rdi;
+        }
+        if (g_forceAudioReady && movieReadyCheck) {
+            ++g_audioReadyForced;
+            if (g_audioReadyForced <= 12 || std::has_single_bit(g_audioReadyForced)) {
+                const uint64_t dev = c->Rdi;
+                uint64_t handles = 0;
+                uint32_t state = 0;
+                ReadU64(dev + 0x50, &handles);
+                ReadU32(dev + 0x70, &state);
+                std::fprintf(stderr,
+                             "fl: [audio-ready-force] hit=%llu dev=0x%llx "
+                             "state=%u handles=0x%llx -> forced TRUE\n",
+                             static_cast<unsigned long long>(g_audioReadyForced),
+                             static_cast<unsigned long long>(dev), state,
+                             static_cast<unsigned long long>(handles));
+            }
             c->Rax = 1;
             c->Rip = 0x530350ull + g_probeBias;
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -225,10 +263,6 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             if (std::strncmp(p.name, "s-audioready", 12) == 0 && p.sampleHits <= 80) {
                 uint32_t state = 0;
                 uint64_t active = 0;
-                uint64_t returnPc = 0;
-                ReadU64(c->Rsp, &returnPc);
-                if (returnPc == 0x2fdfdfull + g_probeBias)
-                    g_audioReadyObject = c->Rdi;
                 ReadU32(c->Rdi + 0x70, &state);
                 ReadU64(c->Rdi + 0x50, &active);
                 std::fprintf(stderr, "fl: [audio-ready] hit=%d object=0x%llx state=%u active=0x%llx\n",
@@ -237,13 +271,15 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             }
             if (std::strncmp(p.name, "s-audiostep", 11) == 0 &&
                 c->Rdi == g_audioReadyObject && c->Rdi > 0x10000ull) {
-                uint32_t state = 0, start = 0, tick = 0, duration = 0, flags = 0;
+                uint32_t state = 0, start = 0, tick = 0, duration = 0;
+                uint32_t flags68 = 0, flags74 = 0;
                 uint64_t handles = 0;
                 ReadU32(c->Rdi + 0x70, &state);
                 ReadU32(c->Rdi + 0x14, &start);
                 ReadU32(c->Rdi + 0x28, &tick);
                 ReadU32(c->Rdi + 0x38, &duration);
-                ReadU32(c->Rdi + 0x74, &flags);
+                ReadU32(c->Rdi + 0x68, &flags68);
+                ReadU32(c->Rdi + 0x74, &flags74);
                 ReadU64(c->Rdi + 0x50, &handles);
                 static uint64_t lastHandles = ~0ull;
                 static uint32_t lastState = ~0u;
@@ -251,9 +287,10 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                     lastState = state;
                     lastHandles = handles;
                     std::fprintf(stderr,
-                                 "fl: [audio-step] hit=%d object=0x%llx state=%u handles=0x%llx start=%u tick=%u duration=0x%x flags=0x%x\n",
+                                 "fl: [audio-step] hit=%d object=0x%llx state=%u handles=0x%llx start=%u tick=%u duration=0x%x flags68=%02x flags74=%02x flags75=%02x\n",
                                  p.sampleHits, (unsigned long long)c->Rdi, state,
-                                 (unsigned long long)handles, start, tick, duration, flags);
+                                 (unsigned long long)handles, start, tick, duration,
+                                 flags68 & 0xff, flags74 & 0xff, (flags74 >> 8) & 0xff);
                 }
             }
             if (std::strncmp(p.name, "s-audioclear", 12) == 0 &&
@@ -477,6 +514,7 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
             }
             if (req > 0x10000ull) {
                 ReadU32(req + 0x38, &v32); reqState = v32;
+                if (isTick && g_forceAudioReady && reqState == 4) TraceMovieClock(req);
                 ReadU32(req + 0x26d8, &v32); reqErr = v32;
                 // G12-219: the state-4 advance predicate flags (FUN_002f58c0):
                 // +0x2840 track-ready, +0x2841 video-ready, +0x5a counterpart
