@@ -7652,3 +7652,13 @@ pixels. Luna verifies recognizable title artwork in
 readable controls. The window receives Enter down/up; this run does not
 log a corresponding guest Cross transition. `FL_DIAG_MOVIE_AUDIO=1`
 enables the new probes without changing the readiness result.
+
+G12-479 (`logs/g12_479_title_watch.log`) repeats the paced run without a
+readiness override. Voice 2 reports its final buffer at 12.219 s, up from
+125 ms in G12-476. The request progresses to sequence 250 with a nonzero
+device clock and ring cursors 250/258 while handle 2 remains live. The
+title presents again and the guest logs Cross down/up at lines 25239 and
+28668. Luna compares `logs/g12_479_capture/flcap_00000.png` and
+`flcap_00004.png`, and finds no visible menu transition or controls. The
+#11 entry at `17a1f00` still reads all zero and the pass reports zero
+finite nonzero RGB. Clang CTest passes 5/5 on the G12-479 build.

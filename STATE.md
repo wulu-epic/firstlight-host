@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-478. Clang and MSVC CTest both pass 5/5.
+- **Last synced:** G12-479. Clang and MSVC CTest both pass 5/5.
   Code baseline `99f5336`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -14,9 +14,6 @@ Read its latest G12 entries selectively. Update both files on material changes.
   direct indexed draw changes 1,855,895 RGB pixels on `ebd700`. No menu
   labels or controls are recognizable. G12-455 measured 33 pipeline builds
   per boot after the cache fix, down from 12,269 in G12-452.
-- **Boot variance:** Some boots loop before UI. G385 waits in loader state 10;
-  +0x74 starts at 0xffffffff (pending sentinel). See the G385 evidence.
-
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
@@ -33,8 +30,10 @@ before either device clock moves. The ring parks at consumed 1, produced
 G12-470..476 trace the premature completion to the audio mixer, which
 reaches no more data in 125 ms. G12-477 confirms calls to the previously
 unimplemented `sceAudioOutOutputs`. G12-478 adds buffer pacing with a
-silent sink. Handle 2 survives 78 audio steps and the run presents title
-artwork with no readiness override. Luna sees no readable menu controls.
+silent sink. G12-479 measures 12.219 s from first ready buffer to end of
+data and reaches sequence 250 with handle 2 still live. The title artwork
+presents with no readiness override. The window and guest both log Enter
+as Cross. Luna sees no readable controls or transition after the press.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -125,10 +124,9 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Trace the title transition with `FL_DIAG_MOVIE_AUDIO=1`. Verify the
-   movie clock and completion, then identify where the title main thread
-   stops polling input. G12-478 receives Enter at WndProc without a
-   corresponding guest Cross transition in the captured interval.
+1. Trace the sources of the control layer. In G12-479, #11 reads an
+   all-zero entry at `17a1f00`, produces zero RGB, and still presents the
+   indexed background. Cross is received but no visible transition follows.
 3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
    (33 builds/boot). Profile the per-frame cost: each chain pass runs
    synchronously through PostJob (CV wait) with a queue wait idle +
