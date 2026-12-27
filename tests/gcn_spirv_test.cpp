@@ -1409,6 +1409,16 @@ TEST(gcn_spirv_ps_reciprocal_divides_one_by_source) {
     inst.opcode = 426;
     inst.hex = 1ull << 8;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    inst.hex = 1ull << 61;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t negated = 0;
+    bool dividesByNegated = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const uint32_t op = module[i] & 0xffffu;
+        if (op == 127) negated = module[i + 2];
+        if (op == 136) dividesByNegated = negated && module[i + 4] == negated;
+    }
+    CHECK(dividesByNegated);
 }
 
 TEST(gcn_spirv_ps_add_i32_writes_carry) {

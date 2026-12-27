@@ -672,8 +672,13 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             return true;
         }
         case 42: {  // v_rcp_f32: reciprocal
-            const uint32_t value = SrcF32(inst, 0, &ok);
+            uint32_t value = SrcF32(inst, 0, &ok);
             if (!ok) return false;
+            if (inst.encoding == InstEncoding::VOP3) {
+                constexpr uint64_t neg = 1ull << 61;
+                if ((inst.hex & kVop3ModifierMask & ~neg) != 0) return false;
+                if (inst.hex & neg) value = w.EmitOp(tF32, kOpFNegate, &value, 1);
+            }
             const uint32_t args[] = {w.ConstF32(tF32, 1.0f), value};
             VStore(inst.dst[0].code, w.EmitOp(tF32, kOpFDiv, args, 2));
             return true;
