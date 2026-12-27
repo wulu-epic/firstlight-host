@@ -62,12 +62,19 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   }
   if (!topology) return false;
   const bool prepared = kind == InputKind::Chain && !job_.quad.texels.empty();
+  const bool hdrBlend = kind == InputKind::Chain &&
+      (IsTitleHdrBlend(job_.plan) || IsTitleHdrBloom(job_.plan));
   const uint32_t blendControl = kind == InputKind::Chain &&
-      (job_.route.cls == ChainPassClass::kUiDraw || prepared) && passFormat_ == VK_FORMAT_B8G8R8A8_UNORM
+      (hdrBlend || job_.route.accumulateDepth || ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
+                    passFormat_ == VK_FORMAT_B8G8R8A8_UNORM))
           ? job_.plan.blendControl : 0;
   const auto blend = DecodeGnmUiBlend(blendControl);
   if (!blend) return false;
-  const uint64_t variant = prepared ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size()) : 0;
+  const auto* titleDepth = psAddr == 0x16da85100ull ? FindChainTarget(0xeb2000) : nullptr;
+  const bool managedCompare = titleDepth && titleDepth->valid && titleDepth->format == VK_FORMAT_R32_SFLOAT;
+  const uint64_t variant = prepared
+      ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size())
+      : static_cast<uint64_t>(managedCompare);
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
       job_.plan.colorExportTarget, blendControl, variant,
@@ -205,10 +212,24 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {32, 9}, {28, 14}, {4, 14}, {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kLdrCopyScalars[] = {
       {12, 8}, {36, 11}, {0, 11}, {24, 11}, {16, 10}};
+  static constexpr fl::shaders::PsResourceBinding kTitlePostImages[] = {
+      {16, 4, 0}, {16, 6, 1}, {0, 0}, {24, 7}, {16, 12, 2}, {8, 6}};
+  static constexpr fl::shaders::PsResourceBinding kTitlePostSamplers[] = {
+      {8, 1}, {24, 9}, {44, 9}, {48, 14}};
+  static constexpr fl::shaders::PsResourceBinding kTitlePostScalars[] = {
+      {12, 8}, {36, 10}, {32, 11}};
   static constexpr fl::shaders::PsResourceBinding kUiEffectImages[] = {
       {0, 0}, {16, 4}};
   static constexpr fl::shaders::PsResourceBinding kUiEffectScalars[] = {
       {12, 8}, {52, 11}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResImages[] = {{0, 0}, {20, 4}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResSamplers[] = {{8, 1}, {16, 9}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResScalars[] = {
+      {12, 3}, {12, 8, 0, false, 5}, {12, 8, 0, false, 11}, {12, 8, 0, false, 16}};
+  static constexpr fl::shaders::PsResourceBinding kHdrBlendImages[] = {{0, 0}, {16, 4}};
+  static constexpr fl::shaders::PsResourceBinding kHdrBlendSamplers[] = {{8, 1}, {24, 9}};
+  static constexpr fl::shaders::PsResourceBinding kHdrBlendScalars[] = {
+      {12, 3}, {12, 8, 0, false, 3}, {12, 8, 0, false, 4}, {12, 8, 0, false, 5}};
   static constexpr fl::shaders::PsResourceBinding kUiThirdImages[] = {
       {0, 0}, {12, 4}};
   static constexpr fl::shaders::PsResourceBinding kUiThirdScalars[] = {
@@ -221,6 +242,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {12, 8}, {24, 11}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareImages[] = {{0, 0}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareSamplers[] = {{24, 9}};
+  static constexpr fl::shaders::PsResourceBinding kUiDepthCompareImages[] = {{0, 0}, {16, 4}};
+  static constexpr fl::shaders::PsResourceBinding kUiDepthCompareSamplers[] = {{24, 9}, {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareScalars[] = {{12, 8}};
   static constexpr fl::shaders::PsResourceBinding kUiMipImages[] = {{0, 0}, {16, 4}, {36, 6}, {28, 7}};
   static constexpr fl::shaders::PsResourceBinding kUiMipScalars[] = {{12, 8}, {44, 11}};
@@ -253,6 +276,12 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.samplers = kUiCompareSamplers;
       psIface.scalarBuffers = kUiCompareScalars;
       psIface.zeroDepthEqual = true;
+      if (managedCompare) {
+        psIface.images = kUiDepthCompareImages;
+        psIface.samplers = kUiDepthCompareSamplers;
+        psIface.depthCompareWidth = titleDepth->w;
+        psIface.depthCompareHeight = titleDepth->h;
+      }
       psIface.typedBufferSgpr = 12;
       psIface.typedBufferBinding = 10;
       psIface.typedBufferRecords = 11;
@@ -289,11 +318,23 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.images = kLdrRootImages;
       psIface.samplers = kLdrRootSamplers;
       psIface.scalarBuffers = kLdrRootScalars;
+    } else if (hdrBlend) {
+      psIface.images = kHdrBlendImages;
+      psIface.samplers = kHdrBlendSamplers;
+      psIface.scalarBuffers = kHdrBlendScalars;
+    } else if (IsTitleHalfResWriter(job_.plan)) {
+      psIface.images = kHalfResImages;
+      psIface.samplers = kHalfResSamplers;
+      psIface.scalarBuffers = kHalfResScalars;
     } else if (psAddr == kDisplayWriterPsA ||
                psAddr == kDisplayWriterPsB) {
       psIface.images = kLdrWriterImages;
       psIface.samplers = kLdrWriterSamplers;
       psIface.scalarBuffers = kLdrWriterScalars;
+    } else if (psAddr == kTitleHdrPostPs && job_.route.cls == ChainPassClass::kLdrCopy) {
+      psIface.images = kTitlePostImages;
+      psIface.samplers = kTitlePostSamplers;
+      psIface.scalarBuffers = kTitlePostScalars;
     } else if (psAddr == kLdrCopyPs) {
       psIface.images = kLdrCopyImages;
       psIface.samplers = kLdrCopySamplers;
@@ -582,7 +623,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
   // Shared scratch: frame upload image + stage/read buffers - keyed by
   // size only, grow on demand (never shrinks).
   const size_t bgraBytes = static_cast<size_t>(width) * height * 4;
-  const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
+  const size_t colorBytes = (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R16G16B16A16_UNORM)
                                 ? bgraBytes * 2 : bgraBytes;
   if (frameImage_ == VK_NULL_HANDLE || frameW_ != width ||
       frameH_ != height) {

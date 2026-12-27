@@ -5,7 +5,7 @@
 // translation:
 // - the forward conditional branches (SOPP 5-8): a skip-selection
 //   whose then-arm is the merge target;
-// - at most one loop: an s_branch back-edge to an earlier dword; the
+// - at most one loop: an s_branch or SCC back-edge to an earlier dword; the
 //   loop's exits are the conditionals inside the body targeting the
 //   dword right after the back-edge;
 // - no entries into a loop body from outside, no nested loops.
@@ -28,7 +28,7 @@ struct FlowBranch {
 
 struct FlowLoop {
     uint32_t head;       // the back-edge target (the loop top dword)
-    uint32_t backEdge;   // the s_branch dword closing the body
+    uint32_t backEdge;   // the branch dword closing the body
     uint32_t exitTarget; // the post-loop dword (backEdge + 1)
 };
 

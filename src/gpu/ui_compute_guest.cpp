@@ -71,20 +71,22 @@ std::span<const uint32_t> GuestShader(uint64_t address) {
 }
 
 std::vector<uint32_t> InlineUiVertexFetch(std::span<const uint32_t> program,
-                                          uint64_t fetchAddress, GuestComputeMemory& memory) {
+                                          uint64_t fetchAddress, GuestComputeMemory& memory,
+                                          bool extendedFetch) {
     if (program.size() < 4 || program[2] != 0xbe802100u) return {};
-    uint32_t fetch[16]{};
+    std::array<uint32_t, 32> words{};
+    const auto fetch = std::span(words).first(extendedFetch ? 32 : 16);
     if (!memory.Read(fetchAddress, fetch)) return {};
-    for (size_t i = 0; i < std::size(fetch);) {
+    for (size_t i = 0; i < fetch.size();) {
         if (fetch[i] == 0xbe802000u) {
             // S_SWAPPC uses s0:s1 to return from the fetch routine.
             std::vector<uint32_t> inlined(program.begin(), program.begin() + 2);
-            inlined.insert(inlined.end(), fetch, fetch + i);
+            inlined.insert(inlined.end(), fetch.begin(), fetch.begin() + i);
             inlined.insert(inlined.end(), program.begin() + 3, program.end());
             return inlined;
         }
-        const auto inst = shaders::DecodeInstruction(fetch + i, static_cast<uint32_t>(std::size(fetch) - i));
-        if (!inst.lengthDwords || i + inst.lengthDwords > std::size(fetch) ||
+        const auto inst = shaders::DecodeInstruction(fetch.data() + i, static_cast<uint32_t>(fetch.size() - i));
+        if (!inst.lengthDwords || i + inst.lengthDwords > fetch.size() ||
             (inst.encoding != shaders::InstEncoding::SMRD && inst.encoding != shaders::InstEncoding::MUBUF &&
              (inst.encoding != shaders::InstEncoding::SOPP || inst.opcode != 12))) return {};
         i += inst.lengthDwords;

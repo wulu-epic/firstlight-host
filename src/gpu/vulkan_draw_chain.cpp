@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -37,6 +38,31 @@ constexpr uint32_t kUvWidth = 960;
 constexpr uint32_t kUvHeight = 540;
 constexpr size_t kYBytes = size_t{1920} * 1080;
 constexpr size_t kUvBytes = size_t{960} * 540 * 2;
+bool BloomUsesBaseMip(const DrawPlan& plan, const GnmImageDescriptor& texture) {
+  const auto buffer = DecodeGnmBufferDescriptor(std::span(plan.userDataVs).first<4>());
+  std::array<std::array<float, 4>, 7> vertices{};
+  if (!buffer || buffer->stride != 16 || buffer->records < vertices.size() ||
+      !fl::hle::ReadableRange(buffer->baseAddress, sizeof(vertices))) return false;
+  std::memcpy(vertices.data(), reinterpret_cast<const void*>(buffer->baseAddress), sizeof(vertices));
+
+  // This VS fetches position at i and UV at 4+i. With equal w the UV
+  // gradients across the full-screen triangle are constant.
+  const float clipW = vertices[0][3];
+  if (!(clipW > 0) || vertices[1][3] != clipW || vertices[2][3] != clipW) return false;
+  const float x1 = (vertices[1][0] - vertices[0][0]) * plan.color0.width / (2 * clipW);
+  const float y1 = (vertices[1][1] - vertices[0][1]) * plan.color0.height / (2 * clipW);
+  const float x2 = (vertices[2][0] - vertices[0][0]) * plan.color0.width / (2 * clipW);
+  const float y2 = (vertices[2][1] - vertices[0][1]) * plan.color0.height / (2 * clipW);
+  const float det = x1 * y2 - x2 * y1;
+  if (!std::isfinite(det) || det == 0) return false;
+  const float u1 = (vertices[5][0] - vertices[4][0]) * texture.width;
+  const float u2 = (vertices[6][0] - vertices[4][0]) * texture.width;
+  const float v1 = (vertices[5][1] - vertices[4][1]) * texture.height;
+  const float v2 = (vertices[6][1] - vertices[4][1]) * texture.height;
+  return std::hypot((u1 * y2 - u2 * y1) / det, (v1 * y2 - v2 * y1) / det) < 0.99f &&
+         std::hypot((u2 * x1 - u1 * x2) / det, (v2 * x1 - v1 * x2) / det) < 0.99f;
+}
+
 // The SMRD loads reach dword 0x3a: bind 256 bytes of descriptor and
 // constant memory.
 void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
@@ -111,10 +137,11 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
     job_.kind = InputKind::Chain;
     job_.width = plan.color0.width;
     job_.height = plan.color0.height;
-    job_.chainTargetPage = plan.mrtBasePage;
+    job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage : plan.mrtBasePage;
     job_.route = route;
   }
   if (PostJob()) return ChainPassResult::kRendered;
+  if (job_.deferredInputs) return ChainPassResult::kDeferredInputs;
   return job_.unsupportedShader ? ChainPassResult::kUnsupportedShader : ChainPassResult::kFailed;
 }
 
@@ -138,7 +165,8 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
     job_.kind = InputKind::ChainRead;
-    job_.chainTargetPage = targetPage;
+    job_.chainTargetPage = targetPage == kTitleHalfResGuestPage && w == 960 && h == 540
+        ? kTitleHalfResHostPage : targetPage;
     job_.width = w;
     job_.height = h;
     job_.outBgra = outBgra;
@@ -218,6 +246,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   const auto fail = [&](const char* stage,
                         VkResult rc = kNoVkResult) {
     if (job_.failureStage == nullptr) job_.failureStage = stage;
+    if (IsTitleHdrBloom(job_.plan)) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[title-bloom] failure stage=%s vkrc=%d", job_.failureStage, static_cast<int>(rc));
+      }
+    }
     if (route.cls == ChainPassClass::kMenuProducer) {
       static bool logged = false;
       if (!logged) {
@@ -331,14 +366,18 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
                                              : "chain target creation");
   }
-  const bool preserveColor = target->valid && (route.cls == ChainPassClass::kUiDraw || prepared) &&
-      targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30));
+  const bool hdrBlend = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBlend(job_.plan);
+  const bool hdrBloom = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBloom(job_.plan);
+  const bool preserveColor = target->valid && (route.loadPreviousColor || hdrBlend || hdrBloom ||
+      ((route.cls == ChainPassClass::kUiDraw || prepared) &&
+       targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30))));
   if (preserveColor && !EnsureLoadRenderPass()) return fail("ui blend render pass");
   // The PS image input (binding 0): the pass-to-pass input target's
   // view, the atlas BC texture's view, or the Y plane (default).
   VkImageView inputView = VK_NULL_HANDLE;
   bool sampleBarrier = false;
   bool uiTextureUpload = false;
+  bool additionalTextureUpload = false;
   bool uiZeroR32 = false;
   bool uiEffectClear = false;
   VkImage sampleImage = VK_NULL_HANDLE;
@@ -453,7 +492,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
       if (uiMip) return fail("ui mip entry target missing");
-      if (uiFinal) return fail("ui final entry target missing");
+      if (uiFinal || hdrBloom || job_.psAddr == 0x16dab6300ull) {
+        job_.deferredInputs = true;
+        return fail("ui composite input target missing");
+      }
       // Guest texture fallback when no live chain target exists.
       bool upload = false;
       uint64_t texAddr = 0;
@@ -507,13 +549,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
          in->h != static_cast<int>(route.texHeight)))
       return fail("composite input extent mismatch");
     inputView = in->view;
-    if ((hdrInput && route.texSwapRedBlue) || uiMip) {
-      if (uiMip) {
+    const bool uiGather = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16dab6300ull;
+    if ((hdrInput && route.texSwapRedBlue) || uiMip || uiGather) {
+      if (uiMip || uiGather) {
         const auto desc = DecodeGnmImageDescriptor(std::span(job_.plan.userDataPs).first<8>());
         if (!desc || in->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
             in->w != static_cast<int>(desc->width) || in->h != static_cast<int>(desc->height) ||
             desc->destinationSelect != std::array<uint32_t, 4>{6, 5, 4, 7})
-          return fail("ui mip entry descriptor");
+          return fail("ui HDR entry descriptor");
       }
       if (in->swapView == VK_NULL_HANDLE) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -553,8 +596,152 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     sampleBarrier = upload;
     sampleImage = chainTexImage_;
   }
-  if (!EnsureChainInputs(route, inputView)) {
+  ChainRoute inputRoute = route;
+  const bool halfResWriter = route.cls == ChainPassClass::kUiDraw && IsTitleHalfResWriter(job_.plan);
+  const bool hdrMaterial = halfResWriter || hdrBlend || hdrBloom;
+  std::array<uint32_t, 16> materialTable{};
+  VkImageView materialTexture = VK_NULL_HANDLE;
+  if (hdrMaterial) {
+    const auto& ud = job_.plan.userDataPs;
+    const uint64_t tableAddr = ud[12] | (uint64_t{ud[13]} << 32);
+    if (!fl::hle::ReadableRange(tableAddr, sizeof(materialTable))) return fail("HDR table range");
+    std::memcpy(materialTable.data(), reinterpret_cast<const void*>(tableAddr), sizeof(materialTable));
+    const auto texture = DecodeGnmImageDescriptor(std::span(materialTable).first<8>());
+    const auto scalar = DecodeGnmBufferDescriptor(std::span(materialTable).subspan<12, 4>());
+    const size_t scalarBytes = (hdrBloom ? 8 : hdrBlend ? 3 : 25) * sizeof(uint32_t);
+    const uint32_t samplerMode = hdrBlend ? 0x05000000 : 0x06500000;
+    if (!texture && std::ranges::all_of(std::span(materialTable).first<8>(), [](uint32_t word) {
+        return word == 0;
+    })) {
+      job_.deferredInputs = true;
+      return fail("HDR material texture pending");
+    }
+    if (!texture || !scalar || scalar->ByteSize() < scalarBytes ||
+        materialTable[8] != 0x892 || materialTable[9] != 0xfff000 ||
+        materialTable[10] != samplerMode || materialTable[11] != 0 ||
+        texture->type != 9 || texture->depth != 1 || texture->baseLevel ||
+        (!hdrBloom && texture->lastLevel) ||
+        (texture->baseAddress >> 8) == job_.chainTargetPage)
+      return fail("HDR material descriptors");
+    inputRoute.scalarAddr = scalar->baseAddress;
+    inputRoute.scalarBytes = scalarBytes;
+    combineSecond = hdrBloom ? nullptr : FindChainTarget(texture->baseAddress >> 8);
+    const auto materialFormat = hdrBlend ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32_SFLOAT;
+    if (combineSecond && combineSecond->valid && combineSecond->format == materialFormat &&
+        combineSecond->w == static_cast<int>(texture->width) &&
+        combineSecond->h == static_cast<int>(texture->height)) {
+      materialTexture = combineSecond->view;
+      if (hdrBlend && texture->destinationSelect == std::array<uint32_t, 4>{6, 5, 4, 7}) {
+        if (combineSecond->swapView == VK_NULL_HANDLE) {
+          VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+          view.image = combineSecond->img;
+          view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+          view.format = materialFormat;
+          view.components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+                             VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+          view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+          if (rt_.vkCreateImageView(device_, &view, nullptr, &combineSecond->swapView) != VK_SUCCESS)
+            return fail("HDR blend material view");
+        }
+        materialTexture = combineSecond->swapView;
+      }
+    } else if (hdrBloom) {
+      if (texture->dataFormat != 40 || texture->numberFormat != 0 || texture->tileMode != 13 ||
+          texture->width != 1024 || texture->height != 1024 || texture->pitch != texture->width ||
+          texture->destinationSelect != std::array<uint32_t, 4>{4, 5, 6, 1} ||
+          ud[8] != 0x8b6 || ud[9] != 0xfff000 || ud[10] != 0x06500000 || ud[11] != 0 ||
+          !BloomUsesBaseMip(job_.plan, *texture)) {
+        job_.deferredInputs = true;
+        return fail("HDR bloom material descriptor");
+      }
+      ChainRoute secondary = route;
+      secondary.texAddr = texture->baseAddress;
+      secondary.texWidth = texture->width;
+      secondary.texHeight = texture->height;
+      secondary.texDataFormat = texture->dataFormat;
+      uint64_t address = 0;
+      uint32_t width = 0, height = 0;
+      size_t bytes = 0;
+      constexpr size_t bc6Bytes = 1024 * 1024;
+      if (!fl::hle::ReadableRange(texture->baseAddress, bc6Bytes) ||
+          !EnsureChainTex(secondary, &additionalTextureUpload, &address, &width, &height, &bytes) ||
+          bytes != bc6Bytes) {
+        job_.deferredInputs = true;
+        return fail("HDR bloom texture unavailable");
+      }
+      if (additionalTextureUpload) {
+        const auto* tiled = reinterpret_cast<const uint8_t*>(address);
+        const auto linear = DetileBcAtlas({tiled, bytes}, width, height, 16);
+        if (linear.size() != bytes) return fail("HDR bloom texture layout");
+        std::memcpy(stageMap_, linear.data(), bytes);
+      }
+      materialTexture = chainTexView_;
+    } else {
+      if (hdrBlend) {
+        job_.deferredInputs = !combineSecond || !combineSecond->valid;
+        return fail("HDR blend material target unavailable");
+      }
+      combineSecond = nullptr;
+      const size_t paddedBytes = UiTiledR32PaddedBytes(texture->dataFormat, texture->numberFormat,
+          texture->tileMode, texture->width, texture->height, texture->pitch);
+      size_t first = 0;
+      if (!paddedBytes || !fl::hle::ReadableRange(texture->baseAddress, paddedBytes) ||
+          FirstNonZero(reinterpret_cast<const void*>(texture->baseAddress), paddedBytes, &first))
+        return fail("half-res secondary image missing or nonzero");
+      ChainRoute secondary = route;
+      secondary.texAddr = texture->baseAddress;
+      secondary.texWidth = texture->width;
+      secondary.texHeight = texture->height;
+      secondary.texDataFormat = texture->dataFormat;
+      secondary.texNumberFormat = texture->numberFormat;
+      secondary.texTileMode = texture->tileMode;
+      uint64_t address = 0;
+      uint32_t width = 0, height = 0;
+      size_t bytes = 0;
+      if (!EnsureChainTex(secondary, &additionalTextureUpload, &address, &width, &height, &bytes))
+        return fail("half-res secondary image allocation");
+      uiZeroR32 = true;
+      materialTexture = chainTexView_;
+    }
+  }
+  if (!EnsureChainInputs(inputRoute, inputView)) {
     return fail("chain input binding");
+  }
+  if (hdrMaterial) {
+    if (!BindChainDescriptorTable(materialTable)) return fail("HDR table binding");
+    if (menu11Linear_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+      sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      sampler.maxLod = 15.99609375f;
+      if (rt_.vkCreateSampler(device_, &sampler, nullptr, &menu11Linear_) != VK_SUCCESS)
+        return fail("half-res sampler allocation");
+    }
+    if (hdrBlend && menu11Point_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      sampler.magFilter = sampler.minFilter = VK_FILTER_NEAREST;
+      sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      sampler.maxLod = 15.99609375f;
+      if (rt_.vkCreateSampler(device_, &sampler, nullptr, &menu11Point_) != VK_SUCCESS)
+        return fail("HDR blend point sampler");
+    }
+    VkDescriptorImageInfo image{};
+    image.imageView = materialTexture;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo sampler{};
+    sampler.sampler = hdrBlend ? menu11Point_ : menu11Linear_;
+    VkDescriptorImageInfo inlineSampler{};
+    if (hdrBloom && !EnsureTransparentBorderSampler()) return fail("HDR bloom border sampler");
+    inlineSampler.sampler = hdrBloom ? glyphBorderSampler_ : menu11Linear_;
+    const VkWriteDescriptorSet writes[] = {
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset_, 4, 0, 1,
+       VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset_, 9, 0, 1,
+       VK_DESCRIPTOR_TYPE_SAMPLER, &sampler},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset_, 1, 0, 1,
+       VK_DESCRIPTOR_TYPE_SAMPLER, &inlineSampler},
+    };
+    rt_.vkUpdateDescriptorSets(device_, (hdrBlend || hdrBloom) ? 3 : 2, writes, 0, nullptr);
   }
   if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da90200ull &&
       !EnsureUiTileScalars()) return fail(job_.failureStage);
@@ -646,11 +833,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       return fail("ui zero compare descriptors");
     const size_t bytes = UiTiledR32PaddedBytes(desc->dataFormat, desc->numberFormat,
         desc->tileMode, desc->width, desc->height, desc->pitch);
-    if (bytes == 0 || FindChainTarget(desc->baseAddress >> 8) != nullptr ||
-        !fl::hle::ReadableRange(desc->baseAddress, bytes))
-      return fail("ui zero compare image range or live target");
+    auto* depth = FindChainTarget(desc->baseAddress >> 8);
+    const bool managedDepth = depth && depth->valid;
+    if (managedDepth && ((desc->baseAddress >> 8) != 0xeb2000 ||
+        depth->format != VK_FORMAT_R32_SFLOAT || depth->w != static_cast<int>(desc->width) ||
+        depth->h != static_cast<int>(desc->height) || depth == target))
+      return fail("ui compare managed depth mismatch");
+    if (bytes == 0 ||
+        (!managedDepth && !fl::hle::ReadableRange(desc->baseAddress, bytes)))
+      return fail("ui zero compare image range");
     size_t first = 0;
-    if (FirstNonZero(reinterpret_cast<const void*>(desc->baseAddress), bytes, &first)) {
+    if (!managedDepth && FirstNonZero(reinterpret_cast<const void*>(desc->baseAddress), bytes, &first)) {
       static bool logged = false;
       if (!logged) {
         logged = true;
@@ -696,7 +889,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     VkDescriptorImageInfo sampler{};
     sampler.sampler = menu11Linear_;
-    VkWriteDescriptorSet writes[3]{};
+    VkDescriptorImageInfo depthImage{};
+    VkWriteDescriptorSet writes[5]{};
     for (auto& write : writes) {
       write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       write.dstSet = dset_;
@@ -711,12 +905,23 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     writes[2].dstBinding = 10;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     writes[2].pTexelBufferView = &uiCompareTyped_.view;
-    rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+    if (managedDepth) {
+      combineSecond = depth;
+      depthImage.imageView = depth->view;
+      depthImage.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      writes[3].dstBinding = 4;
+      writes[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+      writes[3].pImageInfo = &depthImage;
+      writes[4].dstBinding = 1;
+      writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+      writes[4].pImageInfo = &sampler;
+    }
+    rt_.vkUpdateDescriptorSets(device_, managedDepth ? 5 : 3, writes, 0, nullptr);
     static bool logged = false;
     if (!logged) {
       logged = true;
-      FL_LOG("[g12-ui-compare] zero source addr=%llx padded-bytes=%zu equal sampler",
-             static_cast<unsigned long long>(desc->baseAddress), bytes);
+      FL_LOG("[g12-ui-compare] source addr=%llx padded-bytes=%zu managed=%d equal sampler",
+             static_cast<unsigned long long>(desc->baseAddress), bytes, managedDepth);
     }
   }
   if (route.cls == ChainPassClass::kUiDraw &&
@@ -761,6 +966,15 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         }
       }
       return fail("ui effect second image missing or incompatible");
+    }
+    if (combineSecond && (desc.baseAddress >> 8) == 0x17a1f00) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[title-mrt1] consumer ps=%llx source=17a1f00 target=%llx",
+               static_cast<unsigned long long>(job_.psAddr),
+               static_cast<unsigned long long>(job_.chainTargetPage));
+      }
     }
     if (!combineSecond) {
       const size_t bytes = UiEffectTiledFootprint(desc.dataFormat, desc.numberFormat,
@@ -1141,7 +1355,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
   }
-  if ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier) {
+  if (((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier) ||
+      additionalTextureUpload) {
     // The BC texture upload: stage (copied above) -> image.
     Barrier(rt_, cmd_, chainTexImage_, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -1326,6 +1541,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The render pass's finalLayout (the transfer source the readback
   // copies from).
   target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  // Census: did this pass record staging uploads? A batched submission
+  // cannot overlap two passes whose uploads share stageMap_, so the
+  // batch must flush before and after upload-carrying passes.
+  if (anyUpload || uiEffectClear || additionalTextureUpload ||
+      (route.cls == ChainPassClass::kMenuProducer) ||
+      (route.cls == ChainPassClass::kProduce) ||
+      (route.cls == ChainPassClass::kDisplayWriter) ||
+      (route.cls == ChainPassClass::kLdrCopy) ||
+      ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier)) {
+    fl::diag::Count(fl::diag::kCountJobUploadHeavy);
+  }
   // The batch flushes only when the occlusion-query result is read
   // below. Passes that recorded staging copies rely on the NEXT
   // upload's entry flush, the readback's entry flush, or the frame's

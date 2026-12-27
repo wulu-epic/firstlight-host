@@ -67,6 +67,21 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     ChainRoute route{};
     route.targetPage = plan.mrtBasePage;
     const auto ud = std::span(plan.userDataPs).first<16>();
+    if (plan.psProgramAddress == kTitleHdrPostPs && plan.vsProgramAddress == 0x16da9d300ull &&
+        plan.kind == DrawKind::Auto && plan.primitiveType == 4 && plan.vertexCount == 3 &&
+        plan.color0.width == 960 && plan.color0.height == 540 && plan.color0.info == 0x40f30 &&
+        (plan.mrtBasePage == 0x184b100 || plan.mrtBasePage == 0x1877a00)) {
+        const auto source = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!source || (source->baseAddress >> 8) != kTitleHalfResGuestPage ||
+            source->width != 960 || source->height != 540 || source->type != 9 ||
+            source->dataFormat != 12 || source->numberFormat != 7 || table < 0x1000000)
+            return route;
+        route.cls = ChainPassClass::kLdrCopy;
+        route.inputPage = kTitleHalfResHostPage;
+        route.descPtrAddr = table;
+        return route;
+    }
     if (plan.psProgramAddress == kVideoPresentPs) {
         // The inline T# ud0..7 names the Y plane (256B-page form).
         const auto yT = DecodeGnmImageDescriptor(ud.first<8>());
@@ -150,9 +165,9 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.descPtrAddr = descPtr;
         return route;
     }
-    if (plan.psProgramAddress == kLdrCombinePs ||
-        plan.psProgramAddress == kDisplayWriterPsA ||
-        plan.psProgramAddress == kDisplayWriterPsB) {
+    if ((plan.psProgramAddress == kLdrCombinePs ||
+         plan.psProgramAddress == kDisplayWriterPsA ||
+         plan.psProgramAddress == kDisplayWriterPsB) && !IsTitleHalfResWriter(plan)) {
         // The LDR display writers (G12-331): a producer-shape pass
         // whose descriptor table rides s12:s13. The measured inline
         // sampler signature (892/fff000/<lod>/0) gates the class -
@@ -363,16 +378,21 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         if (src && src->type == 9 && src->depth == 1 &&
             src->baseLevel == 0 && src->lastLevel == 0 &&
             page >= 0x100000ull && page != plan.mrtBasePage) {
-            if (plan.psProgramAddress == 0x16da96100ull) {
-                // This RG16F pass reads scalar dwords 0 through 11 from s12.
+            if (plan.psProgramAddress == 0x16da96100ull ||
+                plan.psProgramAddress == 0x16dab6300ull) {
+                // The gather pass reads dwords 16 through 19 of its inline V#.
+                const uint32_t scalarWords = plan.psProgramAddress == 0x16dab6300ull ? 20 : 12;
                 const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<12, 4>());
                 if (!scalar || scalar->baseAddress < 0x1000000ull ||
-                    scalar->ByteSize() < 12 * sizeof(uint32_t)) return route;
+                    scalar->ByteSize() < scalarWords * sizeof(uint32_t)) return route;
                 route.scalarAddr = scalar->baseAddress;
-                route.scalarBytes = 12 * sizeof(uint32_t);
+                route.scalarBytes = scalarWords * sizeof(uint32_t);
             }
             route.cls = ChainPassClass::kUiDraw;
-            route.inputPage = page;
+            const bool halfResInput = page == kTitleHalfResGuestPage &&
+                src->width == 960 && src->height == 540 &&
+                src->dataFormat == 12 && src->numberFormat == 7;
+            route.inputPage = halfResInput ? kTitleHalfResHostPage : page;
             // The texture path: when the sampled page is not a live
             // chain target the executor uploads the guest texture
             // (the atlas law) - eb2000, the UI's static texture

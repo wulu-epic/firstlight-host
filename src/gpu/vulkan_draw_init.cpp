@@ -305,6 +305,8 @@ void VulkanDrawRenderer::Shutdown() {
     rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
   if (psMod_ != VK_NULL_HANDLE)
     rt_.vkDestroyShaderModule(device_, psMod_, nullptr);
+  if (glyphBorderSampler_ != VK_NULL_HANDLE)
+    rt_.vkDestroySampler(device_, glyphBorderSampler_, nullptr);
   if (sampler_ != VK_NULL_HANDLE)
     rt_.vkDestroySampler(device_, sampler_, nullptr);
   if (frameView_ != VK_NULL_HANDLE)

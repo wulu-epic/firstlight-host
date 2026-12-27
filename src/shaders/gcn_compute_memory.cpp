@@ -78,11 +78,14 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
         format = i.encoding == InstEncoding::MTBUF ? i.mtbufDfmt :
             (descriptor[3] >> 15) & 15;
         const unsigned number = i.encoding == InstEncoding::MTBUF ? i.mtbufNfmt : (descriptor[3] >> 12) & 7;
-        constexpr unsigned components[] = {0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 4, 2, 0, 3, 4, 0};
+        constexpr unsigned components[] = {0, 0, 1, 0, 1, 2, 0, 0, 0, 4, 4, 2, 4, 3, 4, 0};
         if (components[format] < words) return false;
-        if ((format == 5 && (store || number != 7)) ||
-            (format == 10 && (store || number != 0))) return false;
-        memoryWords = (format == 5 || format == 10) ? 1 : words;
+        if (((format == 2 || format == 5) && (store || number != 7)) ||
+            (format == 9 && (store || number != 1)) ||
+            (format == 10 && (store || number != 0)) ||
+            (format == 12 && (store || number != 6))) return false;
+        memoryWords = (format == 2 || format == 5 || format == 9 || format == 10)
+            ? 1 : format == 12 ? 2 : words;
     } else if (atomic) {
         words = 1;
         store = true;
@@ -105,14 +108,19 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
             offset += v[addressReg][lane];
         }
         if (!good) return false;
-        if (offset > buffer->ByteSize() || memoryWords * 4 > buffer->ByteSize() - offset) {
+        const auto bytes = buffer->ByteSize();
+        const uint32_t accessBytes = format == 2 ? 2 : memoryWords * 4;
+        if (offset > bytes || accessBytes > bytes - offset) {
             if (!store || (atomic && (control & 0x4000)))
                 for (unsigned k = 0; k < words; ++k) v[data + k][lane] = 0;
             continue;
         }
         const uint64_t address = buffer->baseAddress + offset;
         uint32_t values[4]{};
-        if (!store || atomic) {
+        if (format == 2) {
+            if ((address & 1) != 0 || !transaction.Read(address & ~uint64_t{3}, std::span(values, 1)))
+                return false;
+        } else if (!store || atomic) {
             if (!transaction.Read(address, std::span(values, memoryWords))) return false;
         }
         if (atomic) {
@@ -126,15 +134,40 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
             for (unsigned k = 0; k < words; ++k)
                 if (!transaction.Store(address + k * 4, v[data + k][lane])) return false;
         } else {
-            if (format == 5) {
+            if (format == 2) {
+                values[0] = ExpandFloat16(values[0] >> ((address & 2) * 8));
+            } else if (format == 5) {
                 values[1] = ExpandFloat16(values[0] >> 16);
                 values[0] = ExpandFloat16(values[0]);
+            } else if (format == 9) {
+                const uint32_t packed = values[0];
+                for (uint32_t k = 0; k < 4; ++k) {
+                    const unsigned width = k == 3 ? 2 : 10;
+                    const unsigned sign = 1u << (width - 1);
+                    const unsigned raw = (packed >> (k * 10)) & (2 * sign - 1);
+                    const int sample = static_cast<int>(raw ^ sign) - static_cast<int>(sign);
+                    values[k] = Bits((std::max)(-1.0f, static_cast<float>(sample) / (sign - 1)));
+                }
             } else if (format == 10) {
                 const uint32_t packed = values[0];
                 for (uint32_t k = 0; k < 4; ++k)
                     values[k] = Bits(static_cast<float>((packed >> (k * 8)) & 255) / 255.f);
+            } else if (format == 12) {
+                const uint32_t packed[] = {values[0], values[1]};
+                for (uint32_t k = 0; k < 4; ++k) {
+                    const auto half = static_cast<int16_t>(packed[k / 2] >> ((k % 2) * 16));
+                    values[k] = Bits((2.0f * half + 1.0f) / 65535.0f);
+                }
             }
-            for (unsigned k = 0; k < words; ++k) v[data + k][lane] = values[k];
+            for (unsigned k = 0; k < words; ++k) {
+                if (i.encoding == InstEncoding::MUBUF && (format == 2 || format == 9 || format == 12)) {
+                    const unsigned select = (descriptor[3] >> (k * 3)) & 7;
+                    if (select == 2 || select == 3) return false;
+                    v[data + k][lane] = select >= 4 ? values[select - 4] : Bits(static_cast<float>(select));
+                } else {
+                    v[data + k][lane] = values[k];
+                }
+            }
         }
     }
     return true;

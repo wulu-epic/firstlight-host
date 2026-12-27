@@ -28,7 +28,8 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
     if (insts == nullptr || dwords == nullptr || plan == nullptr) return false;
     plan->branches.clear();
     plan->loops.clear();
-    plan->blockStarts.clear();    for (uint32_t i = 0; i < count; ++i) {
+    plan->blockStarts.clear();
+    for (uint32_t i = 0; i < count; ++i) {
         const GcnInst& inst = insts[i];
         if (inst.encoding != InstEncoding::SOPP) continue;
         switch (inst.opcode) {
@@ -81,16 +82,15 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
         b.target = static_cast<uint32_t>(target);
         plan->branches.push_back(b);
     }
-    // The loop shape: every s_branch is a back-edge; at most one loop.
+    // At most one loop. The closing branch may test SCC directly.
     for (const FlowBranch& b : plan->branches) {
         if (b.opcode != kSoppBranch) {
-            // The conditional branches jump forward only.
-            if (b.target <= b.at + 1) {
+            if (b.target > b.at + 1) continue;
+            if (b.target >= b.at || (b.opcode != 4 && b.opcode != 5)) {
                 TraceBranchFail(b.at, b.opcode, "conditional not forward",
                                 b.target);
                 return false;
             }
-            continue;
         }
         if (b.target >= b.at) {
             TraceBranchFail(b.at, b.opcode, "s_branch not a back-edge",
@@ -107,7 +107,7 @@ bool PlanFlow(const GcnInst* insts, const uint32_t* dwords, uint32_t count,
     if (!plan->loops.empty()) {
         const FlowLoop& l = plan->loops[0];
         for (const FlowBranch& b : plan->branches) {
-            if (b.opcode == kSoppBranch) continue;
+            if (b.at == l.backEdge) continue;
             const bool inside = b.at >= l.head && b.at < l.backEdge;
             if (inside) {
                 // The loop's interior conditionals are exits to the

@@ -184,6 +184,31 @@ TEST(gcn_indexed_exports_preserve_guest_index_order_and_reject_missing_exports) 
     CHECK_EQ(packed[0][0], 2u);
     CHECK_EQ(packed[6][0], 0u);
     CHECK_EQ(packed[12][0], 0u);
+    vertices[2].parameters[5][0] = 0x80;
+    const auto sixParameters = fl::shaders::PackIndexedExports(vertices, indices, 7, 6);
+    CHECK_EQ(sixParameters.size(), 21u);
+    CHECK_EQ(sixParameters[6][0], 0x80u);
+    CHECK_EQ(sixParameters[7][0], 0u);
     vertices[2].written = 3;
     CHECK(fl::shaders::PackIndexedExports(vertices, indices, 7).empty());
+}
+
+TEST(gcn_vertex_fetch_decodes_title_packed_attributes_and_selectors) {
+    const uint32_t program[] = {
+        0xe0002000, 0x80000100, // buffer_load_format_x v1, v0, s[0:3]
+        0xe0082000, 0x80010200, // buffer_load_format_xyz v[2:4], v0, s[4:7]
+        0xf80008cf, 0x04030201,
+        0xbf810000,
+    };
+    auto plan = Plan();
+    plan.userData = {0x1002, 0x00040000, 1, 0x00017204,
+                     0x1004, 0x00040000, 1, 0x000493ac};
+    Memory memory;
+    memory.data = {0xc0000000, 0x2007fdff};
+    std::array<fl::shaders::VertexExports, 1> vertices{};
+    CHECK(fl::shaders::ExecuteGcnVertex(program, plan.userData, 0, vertices, memory).failure == nullptr);
+    CHECK_EQ(vertices[0].position[0], 0xc0000000u);
+    CHECK_EQ(vertices[0].position[1], 0x3f800000u);
+    CHECK_EQ(vertices[0].position[2], 0x3f800000u);
+    CHECK_EQ(vertices[0].position[3], 0xbf800000u);
 }

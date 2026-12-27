@@ -24,9 +24,11 @@ constexpr uint32_t kResourceGroupCount = 32;
 
 bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
+                        const std::vector<uint32_t>& instDwords,
                         const std::vector<uint32_t>& imageEpochs,
                         std::vector<uint32_t>* images, std::vector<uint8_t>* unsignedImages, uint32_t* samplers) {
     std::vector<uint32_t> declaredImages(iface.images.size());
+    std::vector<uint32_t> declaredSamplers(iface.samplers.size());
     for (size_t i = 0; i < iface.images.size(); ++i) {
         for (size_t j = 0; j < i; ++j) {
             if (iface.images[i].sgpr == iface.images[j].sgpr &&
@@ -40,14 +42,17 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
     for (uint32_t i = 0; i < count; ++i) {
         const auto& inst = insts[i];
         if (inst.encoding != InstEncoding::MIMG) continue;
-        if (inst.opcode == 47 && iface.zeroDepthEqual) {
-            if (inst.src[2].code != 4 || inst.src[3].code != 2 || imageEpochs[i] != 0)
+        const bool compare = inst.opcode == 47 && (iface.zeroDepthEqual || iface.depthCompareWidth);
+        if (compare) {
+            if (inst.src[2].code * 4 != iface.depthCompareImageSgpr ||
+                inst.src[3].code * 4 != iface.depthCompareSamplerSgpr ||
+                (iface.depthCompareWidth == 0 && imageEpochs[i] != 0))
                 return false;
-            continue;
+            if (iface.depthCompareWidth == 0) continue;
         }
         const uint32_t image = inst.src[2].code;
         const uint32_t sampler = inst.src[3].code;
-        if ((inst.opcode != 1 && inst.opcode != 32 && inst.opcode != 39 && inst.opcode != 71) ||
+        if ((inst.opcode != 1 && inst.opcode != 32 && inst.opcode != 39 && inst.opcode != 71 && !compare) ||
             image >= kResourceGroupCount || sampler >= kResourceGroupCount) {
             if (std::getenv("FL_FLOW_TRACE") != nullptr)
                 std::fprintf(stderr, "flow: image reject i=%u op=%u image=%u sampler=%u epoch=%u\n",
@@ -59,8 +64,13 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
             iface.images, [&](const PsResourceBinding& binding) {
                 return binding.sgpr == image * 4 && binding.epoch == imageEpochs[i];
             });
-        const auto samplerBinding = std::ranges::find(
-            iface.samplers, sampler * 4, &PsResourceBinding::sgpr);
+        auto samplerBinding = std::ranges::find_if(iface.samplers, [&](const auto& binding) {
+            return binding.sgpr == sampler * 4 && binding.instructionDword == instDwords[i];
+        });
+        if (samplerBinding == iface.samplers.end())
+            samplerBinding = std::ranges::find_if(iface.samplers, [&](const auto& binding) {
+                return binding.sgpr == sampler * 4 && binding.instructionDword == UINT32_MAX;
+            });
         if (imageBinding == iface.images.end() ||
             (inst.opcode != 1 && samplerBinding == iface.samplers.end())) {
             if (std::getenv("FL_FLOW_TRACE") != nullptr)
@@ -85,9 +95,18 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
                     : c.RegImage(iface.samplerSet, imageBinding->binding);
         }
         (*images)[i] = declaredImages[bindingIndex];
-        if (inst.opcode != 1 && samplers[sampler] == 0) {
-            samplers[sampler] = c.RegSampler(iface.samplerSet,
-                                             samplerBinding->binding);
+        if (inst.opcode != 1) {
+            const auto slot = static_cast<size_t>(samplerBinding - iface.samplers.begin());
+            if (declaredSamplers[slot] == 0) {
+                for (size_t j = 0; j < declaredSamplers.size(); ++j) {
+                    if (iface.samplers[j].binding != samplerBinding->binding || declaredSamplers[j] == 0) continue;
+                    declaredSamplers[slot] = declaredSamplers[j];
+                    break;
+                }
+                if (declaredSamplers[slot] == 0)
+                    declaredSamplers[slot] = c.RegSampler(iface.samplerSet, samplerBinding->binding);
+            }
+            samplers[i] = declaredSamplers[slot];
         }
     }
     return true;
@@ -143,6 +162,44 @@ bool DeclareScalarBuffers(GcnSpirvCtx& c, const GcnInst* insts,
         (*buffers)[i] = declared[selected];
     }
     return true;
+}
+
+uint32_t CompareDepth(GcnSpirvCtx& c, uint32_t reference, uint32_t address,
+                           uint32_t image, uint32_t sampler) {
+    const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
+    const uint32_t one = c.w.ConstF32(c.tF32, 1.0f);
+    const auto compare = [&](uint32_t value) {
+        const uint32_t args[] = {reference, value};
+        const auto comparison = c.psDepthCompareGreaterEqual ? kOpFOrdGreaterThanEqual : kOpFOrdEqual;
+        const uint32_t equal = c.w.EmitOp(c.tBool, comparison, args, 2);
+        const uint32_t select[] = {equal, one, zero};
+        return c.w.EmitOp(c.tF32, kOpSelect, select, 3);
+    };
+    if (c.psDepthCompareWidth == 0) return compare(zero);
+
+    const uint32_t coordinates[] = {c.VLoad(address + 1), c.VLoad(address + 2)};
+    const uint32_t uv = c.w.EmitOp(c.tV2, kOpCompositeConstruct, coordinates, 2);
+    const uint32_t resources[] = {c.Load(image, c.tImage2D), c.Load(sampler, c.tSamplerT)};
+    const uint32_t sampled = c.w.EmitOp(c.tSampImg, kOpSampledImage, resources, 2);
+    const uint32_t args[] = {sampled, uv, c.w.ConstU32(c.tU32, 0)};
+    const uint32_t gathered = c.w.EmitOp(c.tV4, kOpImageGather, args, 3);
+    uint32_t taps[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t extract[] = {gathered, i};
+        taps[i] = compare(c.w.EmitOp(c.tF32, kOpCompositeExtract, extract, 2));
+    }
+    const auto weight = [&](uint32_t uvComponent, uint32_t dimension) {
+        const uint32_t scale[] = {uvComponent, c.w.ConstF32(c.tF32, static_cast<float>(dimension))};
+        const uint32_t shift[] = {c.w.EmitOp(c.tF32, kOpFMul, scale, 2), c.w.ConstF32(c.tF32, 0.5f)};
+        return c.ExtInst1(c.tF32, kGlslFract, c.w.EmitOp(c.tF32, kOpFSub, shift, 2));
+    };
+    constexpr uint32_t fMix = 46;
+    const uint32_t x = weight(coordinates[0], c.psDepthCompareWidth);
+    const uint32_t y = weight(coordinates[1], c.psDepthCompareHeight);
+    // Vulkan gather returns (i0,j1), (i1,j1), (i1,j0), (i0,j0).
+    const uint32_t upper = c.ExtInst3(c.tF32, fMix, taps[3], taps[2], x);
+    const uint32_t lower = c.ExtInst3(c.tF32, fMix, taps[0], taps[1], x);
+    return c.ExtInst3(c.tF32, fMix, upper, lower, y);
 }
 
 bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
@@ -310,7 +367,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             return c.EmitValueOp(inst, enc, op);
         }
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) &&
-            (op == 260 || op == 416 || op == 420 || op == 426) &&
+            (op == 260 || op == 416 || op == 420) &&
             Vop3HasModifiers(inst)) return false;
         if (op >= 256 && op < 320) {
             enc = static_cast<uint32_t>(InstEncoding::VOP2);
@@ -340,7 +397,7 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         return true;
     }
     case static_cast<uint32_t>(InstEncoding::MIMG): {
-        if (op == 47 && c.zeroDepthEqual) {
+        if (op == 47 && (c.zeroDepthEqual || c.psDepthCompareWidth)) {
             const uint32_t dmask = (inst.hex >> 8) & 0xfu;
             constexpr uint64_t kUnsupportedFlags =
                 (1ull << 14) | (1ull << 16) | (1ull << 17);
@@ -351,11 +408,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             for (uint32_t i = 0; i < 4; ++i) count += (dmask >> i) & 1u;
             if (inst.dst[0].code >= c.vRegCount || count > c.vRegCount - inst.dst[0].code)
                 return false;
-            const uint32_t compare[] = {c.VLoad(addr), c.w.ConstF32(c.tF32, 0.0f)};
-            const uint32_t equal = c.w.EmitOp(c.tBool, kOpFOrdEqual, compare, 2);
-            const uint32_t select[] = {equal, c.w.ConstF32(c.tF32, 1.0f),
-                                       c.w.ConstF32(c.tF32, 0.0f)};
-            const uint32_t result = c.w.EmitOp(c.tF32, kOpSelect, select, 3);
+            if (c.psDepthCompareWidth != 0 && (imgVar == 0 || sampVar == 0)) return false;
+            const uint32_t result = CompareDepth(c, c.VLoad(addr), addr, imgVar, sampVar);
             for (uint32_t i = 0; i < count; ++i) c.VStore(inst.dst[0].code + i, result);
             return true;
         }
@@ -480,7 +534,11 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         if (inst.expTarget != c.psColorExportTarget) return true;
         const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
         uint32_t built[4] = {zero, zero, zero, zero};
-        if (inst.expCompressed) {
+        if (c.psPositionDepth != 0) {
+            const uint32_t coordinates = c.Load(c.psPositionDepth, c.tV4);
+            const uint32_t component[] = {coordinates, 2};
+            built[0] = c.w.EmitOp(c.tF32, kOpCompositeExtract, component, 2);
+        } else if (inst.expCompressed) {
             // GCN3 Table 11.1: EN bits 0 and 2 enable the packed
             // VSRC0 RG and VSRC1 BA pairs respectively.
             for (uint32_t pair = 0; pair < 2; ++pair) {
@@ -489,7 +547,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                 const uint32_t packed = c.SrcU32(inst, pair, &ok);
                 if (!ok) return false;
                 const uint32_t unpacked =
-                    c.ExtInst1(c.tV2, kGlslUnpackHalf2x16, packed);
+                    c.ExtInst1(c.tV2, c.psUnorm16Export ? kGlslUnpackUnorm2x16 :
+                                                       kGlslUnpackHalf2x16, packed);
                 for (uint32_t lane = 0; lane < 2; ++lane) {
                     const uint32_t extract[2] = {unpacked, lane};
                     built[first + lane] =
@@ -659,11 +718,10 @@ struct FlowEmitter {
         // DeclarePsResources); d is a code-dword offset — convert.
         const uint32_t ordinal = static_cast<uint32_t>(at - insts);
         const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
-        const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
         if (hasSlots && images[ordinal] == 0 &&
             !(c.zeroDepthEqual && inst.opcode == 47)) return false;
         return EmitPsOne(c, inst, inputVars, inputAttrCount, images[ordinal],
-                         samplers[sampler], outVar, unsignedImages[ordinal] != 0);
+                         samplers[ordinal], outVar, unsignedImages[ordinal] != 0);
     }
     bool EmitLoop(uint32_t head, uint32_t* next) {
         const FlowLoop& l = plan->loops[0];
@@ -750,6 +808,15 @@ struct FlowEmitter {
                 }
                 default: cond = c.CondBool(126); break;  // 9 = execnz
                 }
+                if (!plan->loops.empty() && d == plan->loops[0].backEdge) {
+                    if (!peelLoop_) {
+                        const uint32_t branches[] = {cond, loopContinue, LabelFor(d + 1)};
+                        c.w.EmitVoidOp(kOpBranchConditional, branches, 3);
+                        terminated = true;
+                    }
+                    ++d;
+                    continue;
+                }
                 // A loop break joins the loop's declared merge block
                 // (shared by every break: legal). A plain conditional
                 // gets a private merge block, queued as a trampoline
@@ -815,10 +882,11 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
                         std::vector<uint32_t>* out) {
     if (insts == nullptr || out == nullptr) return false;
-    if (iface.colorExportTarget > 7 ||
+    if (iface.colorExportTarget > 8 ||
         (iface.colorExportTarget != 0 &&
          std::none_of(insts, insts + count, [&](const GcnInst& inst) {
              return inst.encoding == InstEncoding::EXP && inst.expEn != 0 &&
+                    (inst.expTarget != 8 || (!inst.expCompressed && inst.expEn == 1)) &&
                     inst.expTarget == iface.colorExportTarget;
          }))) return false;
     // Track image descriptor versions after their first use. Writes to
@@ -891,7 +959,13 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.model = kModelFragment;
     c.hasFlow = flow;
     c.zeroDepthEqual = iface.zeroDepthEqual;
+    c.psDepthCompareWidth = iface.depthCompareWidth;
+    c.psDepthCompareHeight = iface.depthCompareHeight;
+    c.psDepthCompareGreaterEqual = iface.depthCompareGreaterEqual;
+    if ((c.psDepthCompareWidth == 0) != (c.psDepthCompareHeight == 0) ||
+        (c.psDepthCompareWidth == 0 && c.psDepthCompareGreaterEqual)) return false;
     c.psColorExportTarget = iface.colorExportTarget;
+    c.psUnorm16Export = iface.unorm16Export;
     c.psTypedSgpr = iface.typedBufferSgpr;
     c.psTypedRecords = iface.typedBufferRecords;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;
@@ -900,9 +974,10 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         std::ranges::any_of(iface.inspectRegisters, [&](uint32_t reg) { return reg >= c.vRegCount; })) return false;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
     uint32_t fragCoord = 0;
+    if (iface.positionDepthAsColor) c.psPositionDepth = c.RegFragCoord();
     if (iface.fragCoordXRegister != UINT32_MAX) {
         if (iface.fragCoordXRegister >= c.vRegCount - 1) return false;
-        fragCoord = c.RegFragCoord();
+        fragCoord = c.psPositionDepth ? c.psPositionDepth : c.RegFragCoord();
     }
     if (iface.typedBufferSgpr != UINT32_MAX && iface.typedBufferRecords != 0)
         c.psTypedBuffer = c.RegTexBuf(iface.samplerSet, iface.typedBufferBinding);
@@ -920,11 +995,12 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     }
     std::vector<uint32_t> images(count);
     std::vector<uint8_t> unsignedImages(count);
-    uint32_t samplers[kResourceGroupCount] = {};
+    std::vector<uint32_t> samplers(count);
     const bool useSlots = !iface.images.empty() || !iface.samplers.empty() ||
                           !iface.scalarBuffers.empty();
     if (useSlots) {
-        if (!DeclarePsResources(c, insts, count, iface, imageEpochs, &images, &unsignedImages, samplers)) {
+        if (!DeclarePsResources(c, insts, count, iface, instDwords, imageEpochs,
+                                &images, &unsignedImages, samplers.data())) {
             if (std::getenv("FL_FLOW_TRACE") != nullptr)
                 FL_LOG("flow: DeclarePsResources failed");
             return false;
@@ -934,7 +1010,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             return false;
         const uint32_t image = c.RegImage(iface.samplerSet, iface.samplerBinding);
         std::ranges::fill(images, image);
-        samplers[0] = c.RegSampler(iface.samplerSet, iface.samplerBinding + 1);
+        std::ranges::fill(samplers, c.RegSampler(iface.samplerSet, iface.samplerBinding + 1));
     }
     std::vector<uint32_t> scalarBuffers(count);
     if (!DeclareScalarBuffers(c, insts, count, iface, instDwords, &scalarBuffers)) {
@@ -958,7 +1034,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     if (flow) {
         FlowEmitter em{c, insts, instDwords.data(), count, &flowPlan,
                        inputVars, usedAttrs, images.data(),
-                       unsignedImages.data(), samplers, scalarBuffers.data(),
+                       unsignedImages.data(), samplers.data(), scalarBuffers.data(),
                        outVar, useSlots, {}, 0, false};
         em.inspectDword = iface.inspectDword;
         em.inspectRegisters = iface.inspectRegisters;
@@ -989,10 +1065,8 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                 c.EmitScalarBufferLoad(inst, scalarBuffers[i],
                                        inst.smrdOffset);
             } else {
-                const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
-                const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
                 if (!EmitPsOne(c, inst, inputVars, usedAttrs,
-                           images[i], samplers[sampler], outVar, unsignedImages[i] != 0)) {
+                           images[i], samplers[i], outVar, unsignedImages[i] != 0)) {
                     if (std::getenv("FL_FLOW_TRACE") != nullptr)
                         std::fprintf(stderr, "flow: nonflow reject i=%u d=%u enc=%u op=%u hex=%llx\n",
                                      i, instDwords[i], static_cast<unsigned>(inst.encoding),

@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-496. Clang and MSVC CTest pass 5/5.
+- **Last synced:** G12-524 live. Clang CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -12,6 +12,7 @@ Read its latest G12 entries selectively. Update both files on material changes.
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.
+  G12-499 restores the four menu labels (`99bfd34`). G12-524 shows them over a dark backdrop after Cross. The full scene is still missing.
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
@@ -137,10 +138,10 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Resolve the damaged glyph strokes by testing tile and sampler handling
-   against the G12-496 title prompt and difficulty menu captures.
-2. Render the verified MRT1 producers into `17a1f00` for the remaining title
-   scene layers. Verify the compositor and compare the background.
+1. Expand scene coverage in `17a1f00`. G12-524 replays `PS 160001c00` and
+   `160064c00` in order and reads back 2,724 nonzero RGB pixels.
+2. Bind the fullscreen `PS 16dab0500` resources and render through a separate output image.
+   Scene depth reaches `eb2000` and `184f900`, with sparse shadow depth at `1841f00`.
 
 ## Retrieval map
 

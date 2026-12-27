@@ -32,7 +32,7 @@ struct ComputeResult {
 
 struct VertexExports {
     std::array<uint32_t, 4> position{};
-    std::array<std::array<uint32_t, 4>, 5> parameters{};
+    std::array<std::array<uint32_t, 4>, 6> parameters{};
     uint8_t written = 0;
 };
 
@@ -47,6 +47,7 @@ ComputeResult ExecuteGcnVertex(std::span<const uint32_t> code,
 using VertexTexel = std::array<uint32_t, 4>;
 std::vector<VertexTexel> ExpandQuadExports(std::span<const VertexExports> vertices);
 std::vector<VertexTexel> PackIndexedExports(std::span<const VertexExports> vertices,
-                                          std::span<const uint32_t> indices, uint8_t requiredOutputs);
+                                          std::span<const uint32_t> indices, uint8_t requiredOutputs,
+                                          unsigned parameterCount = 5);
 
 }  // namespace fl::shaders

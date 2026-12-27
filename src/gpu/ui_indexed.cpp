@@ -14,13 +14,13 @@
 #include "shaders/shader_cache.h"
 
 namespace fl::gpu {
-namespace {
 
-std::vector<uint8_t> DetileBc3(std::span<const uint8_t> tiled, uint32_t width, uint32_t height) {
-    constexpr unsigned blockSize = 16;
+std::vector<uint8_t> DetileBcAtlas(std::span<const uint8_t> tiled, uint32_t width,
+                                   uint32_t height, uint32_t blockSize) {
     const uint32_t blocksX = width / 4;
     const uint32_t blocksY = height / 4;
-    if (!blocksX || !blocksY || width % 32 || height % 32 || tiled.size() != size_t{blocksX} * blocksY * blockSize)
+    if (!blocksX || !blocksY || width % 32 || height % 32 ||
+        (blockSize != 8 && blockSize != 16) || tiled.size() != size_t{blocksX} * blocksY * blockSize)
         return {};
     std::vector<uint8_t> linear(tiled.size());
     for (uint32_t y = 0; y < blocksY; ++y) {
@@ -34,8 +34,6 @@ std::vector<uint8_t> DetileBc3(std::span<const uint8_t> tiled, uint32_t width, u
     }
     return linear;
 }
-
-}  // namespace
 
 void TraceIndexedUi(const fl::gpu::DrawPlan& plan) {
     if (plan.kind != fl::gpu::DrawKind::Indexed ||
@@ -119,8 +117,8 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     // BC3 is 16 bytes per 4-by-4 block. Both measured images are aligned.
     std::vector<uint32_t> tiled(size_t{image->width} * image->height / 4);
     if (!memory.Read(image->baseAddress, tiled)) return false;
-    draw.linearTexture = DetileBc3(std::span(reinterpret_cast<const uint8_t*>(tiled.data()), tiled.size() * 4),
-                                  image->width, image->height);
+    draw.linearTexture = DetileBcAtlas(std::span(reinterpret_cast<const uint8_t*>(tiled.data()), tiled.size() * 4),
+                                      image->width, image->height, 16);
     if (draw.linearTexture.empty()) return false;
     constexpr shaders::PsResourceBinding psImages[] = {{0, 0}};
     constexpr shaders::PsResourceBinding psSamplers[] = {{8, 1}};

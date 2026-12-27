@@ -55,7 +55,7 @@ struct DrawPlan {
     uint32_t indirectStartInstanceSgpr = 0;
     uint32_t userDataPs[16] = {};  // SH rel 0x0C..0x1B at draw time
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
-    uint32_t psInputControl[5] = {};  // CTX rel 0x191..0x195
+    uint32_t psInputControl[6] = {};  // CTX rel 0x191..0x196
     uint32_t psInputControlMask = 0;
     uint32_t psInputAddress = 0;    // SPI_PS_INPUT_ADDR
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
@@ -71,6 +71,12 @@ struct DrawPlan {
     uint32_t primitiveType = 0;     // UCONFIG rel 0x242
     uint32_t blendControl = 0;      // CTX rel 0x1e0
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
+    uint32_t depthWritePage = 0;
+    uint32_t depthReadPage = 0;
+    uint32_t depthInfo = 0;
+    uint32_t depthControl = 0;
+    uint32_t depthRenderControl = 0;
+    uint32_t depthClear = 0;
 };
 
 // A title-chain pass: a fullscreen fan/triangle writing a display-

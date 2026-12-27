@@ -95,7 +95,7 @@ class VulkanDrawRenderer {
   // page. The route (chain_route.h) names the pass's own resource
   // surface; |route.uvAddr| is resolved by the caller (it reads the
   // guest's ud12 block).
-  enum class ChainPassResult { kRendered, kUnsupportedShader, kFailed };
+  enum class ChainPassResult { kRendered, kUnsupportedShader, kDeferredInputs, kFailed };
   ChainPassResult TryRenderChainPass(const DrawPlan& plan, const ChainRoute& route,
                                     UiQuadDraw quad = {});
   bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route, UiQuadDraw quad = {});
@@ -215,6 +215,7 @@ class VulkanDrawRenderer {
   void* scalarMap_ = nullptr;
 
   VkSampler sampler_ = VK_NULL_HANDLE;
+  VkSampler glyphBorderSampler_ = VK_NULL_HANDLE;
   VkRenderPass pass_ = VK_NULL_HANDLE;
   VkRenderPass loadPass_ = VK_NULL_HANDLE;
   VkFormat passFormat_ = VK_FORMAT_UNDEFINED;
@@ -298,6 +299,7 @@ class VulkanDrawRenderer {
     size_t outBytes = 0;
     bool rawR32 = false;
     bool unsupportedShader = false;
+    bool deferredInputs = false;
     const char* failureStage = nullptr;  // diagnostic-only chain failure tag
     bool ok = false;
   };
@@ -338,6 +340,8 @@ class VulkanDrawRenderer {
   // inputView != null binds it as the PS image (binding 0) instead of
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
+  bool BindChainDescriptorTable(std::span<const uint32_t> descriptors);
+  bool EnsureTransparentBorderSampler();
   // The UI frame consumes more than 32 distinct pages once the display
   // writer's second attachment and its downstream targets are admitted.
   static constexpr int kChainTargets = 48;

@@ -231,7 +231,10 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   writes[0].descriptorCount = 1;
   writes[0].pImageInfo = &yInfo;
   VkDescriptorImageInfo smpInfo{};
-  smpInfo.sampler = sampler_;
+  smpInfo.sampler = route.cls == ChainPassClass::kUiQuad && job_.psAddr == kUiGlyphPs
+      ? glyphBorderSampler_ : sampler_;
+  if (route.cls == ChainPassClass::kLdrCopy && job_.psAddr == kTitleHdrPostPs)
+    smpInfo.sampler = job_.plan.userDataPs[10] == 0x05000000 ? menu11Point_ : menu11Linear_;
   writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   writes[1].dstSet = dset_;
   writes[1].dstBinding = 1;
@@ -276,8 +279,68 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
           ? 4
           : 5;
   rt_.vkUpdateDescriptorSets(device_, writeCount, writes, 0, nullptr);
+  if (route.cls == ChainPassClass::kAtlas && job_.psAddr == kTitleMrt1Ps) {
+    constexpr size_t tableBytes = 8 * sizeof(uint32_t);
+    constexpr size_t rawBytes = 28 * sizeof(uint32_t);
+    if (!fl::hle::ReadableRange(route.descPtrAddr, tableBytes)) return false;
+    uint32_t descriptors[8];
+    std::memcpy(descriptors, reinterpret_cast<const void*>(route.descPtrAddr), tableBytes);
+    const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(descriptors, 4));
+    if (!raw || raw->stride != rawBytes || raw->records != 1 ||
+        !fl::hle::ReadableRange(raw->baseAddress, rawBytes)) return false;
+    if (!BindChainDescriptorTable(descriptors)) return false;
+    if (copyS10_.buffer == VK_NULL_HANDLE &&
+        !AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                     &copyS10_.buffer, &copyS10_.memory, &copyS10_.mapped)) return false;
+    if (copyS10_.view == VK_NULL_HANDLE) {
+      VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+      view.buffer = copyS10_.buffer;
+      view.format = VK_FORMAT_R32_UINT;
+      view.range = 256;
+      if (rt_.vkCreateBufferView(device_, &view, nullptr, &copyS10_.view) != VK_SUCCESS) return false;
+    }
+    std::memcpy(copyS10_.mapped, reinterpret_cast<const void*>(raw->baseAddress), rawBytes);
+    VkWriteDescriptorSet material{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    material.dstSet = dset_;
+    material.dstBinding = 10;
+    material.descriptorCount = 1;
+    material.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    material.pTexelBufferView = &copyS10_.view;
+    rt_.vkUpdateDescriptorSets(device_, 1, &material, 0, nullptr);
+  }
   return true;
 }
 
+bool VulkanDrawRenderer::BindChainDescriptorTable(std::span<const uint32_t> descriptors) {
+  constexpr size_t tableCapacity = 256;
+  if (descriptors.size_bytes() > tableCapacity) return false;
+  if (produceS2Buf_ == VK_NULL_HANDLE &&
+      !AllocBuffer(tableCapacity, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                   &produceS2Buf_, &produceS2Mem_, &produceS2Map_)) return false;
+  if (produceS2View_ == VK_NULL_HANDLE) {
+    VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    view.buffer = produceS2Buf_;
+    view.format = VK_FORMAT_R32_UINT;
+    view.range = tableCapacity;
+    if (rt_.vkCreateBufferView(device_, &view, nullptr, &produceS2View_) != VK_SUCCESS) return false;
+  }
+  std::memcpy(produceS2Map_, descriptors.data(), descriptors.size_bytes());
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet = dset_;
+  write.dstBinding = 8;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  write.pTexelBufferView = &produceS2View_;
+  rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+  return true;
+}
 
+bool VulkanDrawRenderer::EnsureTransparentBorderSampler() {
+  if (glyphBorderSampler_ != VK_NULL_HANDLE) return true;
+  VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+  sampler.addressModeU = sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+  sampler.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+  return rt_.vkCreateSampler(device_, &sampler, nullptr, &glyphBorderSampler_) == VK_SUCCESS;
+}
 }  // namespace fl::gpu
