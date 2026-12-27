@@ -3,8 +3,8 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-479. Clang and MSVC CTest both pass 5/5.
-  Code baseline `99f5336`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
+- **Last synced:** G12-483. Clang and MSVC CTest pass 5/5.
+  Wake-up baseline `c6fb3db`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
@@ -34,6 +34,17 @@ silent sink. G12-479 measures 12.219 s from first ready buffer to end of
 data and reaches sequence 250 with handle 2 still live. The title artwork
 presents with no readiness override. The window and guest both log Enter
 as Cross. Luna sees no readable controls or transition after the press.
+
+G12-481 checks nested graphics IBs. The tracked `17a1f00` uses are a
+color-1 bind with color writes disabled, a cache operation, and reads.
+G12-482 reaches title scene state 8 but never opens `world_title.xpps`.
+The `core_common` reader is queued behind one running archive unmount
+with Fios op 0 and no pending callback. The host stub returned zero.
+G12-483 delivers unmount op 96 with status 0, reads `world_title` on fh 14,
+and drains the title task and workload queues. New indexed geometry binds
+`17a1f00` as an enabled color-1 attachment. One three-vertex pass also
+enables it (`PS 16dab0500`). Captures are black after Cross. A host write
+to the page and visible controls are still pending.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -78,12 +89,6 @@ output. G12-388 confirms the next VS now translates. G12-388/389 identified
 three additional live images and a constant buffer for its PS; G12-390
 tests those bindings with the measured sampler and Vulkan validation.
 
-G12-350k records 125 large-read trace entries and 216 delivery entries.
-Successful reads establish I/O progress during the soak. The game executes
-native x86-64 and the stall has no CPU profile or decode timing. The texture
-watch samples two small ranges of eb2000 and cannot establish its full
-contents. Both sampled ranges must pass independent readability checks.
-
 G12-397 built the final UI PS 16dabfe00. The next guard found no host
 image for its table slot +16 (188b600, R16 float). The RG16 input 1855900
 contains nonzero rendered data. G12-398 shows 188b600 in CB_COLOR1_BASE
@@ -124,20 +129,15 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Trace the sources of the control layer. In G12-479, #11 reads an
-   all-zero entry at `17a1f00`, produces zero RGB, and still presents the
-   indexed background. Cross is received but no visible transition follows.
+1. Check the new fullscreen pass and indexed scene draws for MRT1 exports,
+   then render the verified producers into the host `17a1f00` target.
+2. Trace that target through composite and present. Use the owned window
+   capture and guest Cross log to verify actual controls.
 3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
    (33 builds/boot). Profile the per-frame cost: each chain pass runs
    synchronously through PostJob (CV wait) with a queue wait idle +
    readback; consider batching passes per submit or moving the readback
    off the critical path.
-4. The cerr->FL_LOG shader-path edits landed but the Memalign-BIG flood
-   (~53 KB/s) returned later in the run; gate it behind
-   FL_DIAG_GPU_TARGET (it is already diagnostic-only) or rate-limit.
-5. Optional leftovers: dim-quad mystery (peak RGB 0.00151157); upstream
-   writer of 17a1f00; scanline artifacts reappeared in run12 captures
-   (g12_455_after_cross) - check the alternating-format passes.
 
 ## Retrieval map
 

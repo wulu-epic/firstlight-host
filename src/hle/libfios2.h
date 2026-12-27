@@ -18,7 +18,7 @@ int32_t FL_SYSV_ABI SceFiosArchiveGetMountBufferSize(const void* attr, const cha
 int32_t FL_SYSV_ABI SceFiosArchiveMount(const void* attr, int32_t* outArchive,
                                         const char* archivePath, const char* mountPath,
                                         void* buffer, int64_t bufferSize, const void* params);
-int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b);
+int32_t FL_SYSV_ABI SceFiosArchiveUnmount(const void* attr, int32_t archiveHandle);
 
 void InstallLibFios2(fl::nids::Registry* reg);
 

@@ -56,6 +56,12 @@ the engine's per-tick state-machine interleaving - the synchronous variant
 collapsed the workload chain and skipped a required engine phase (PROGRESS.md
 session 26).
 
+Archive mount and unmount use the same deferred completion contract. Each
+guest mount handle retains its archive registration. Unmount releases that
+handle and removes the registration once its last guest handle is gone,
+unless the host also registered the archive for the lifetime of the mount
+table. An invalid handle completes with an error through the same queue.
+
 **Pump doctrine (sessions 41-42, ADR-025 + the G12-143..147 amendment):**
 guest code may run only on guest threads, so completions pump from the
 frame-gated tick probe (primary) plus a non-blocking HLE-entry backup, and

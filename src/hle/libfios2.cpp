@@ -220,13 +220,13 @@ int32_t FL_SYSV_ABI SceFiosArchiveMount(const void* attr, int32_t* outArchive,
     if (mountPath != nullptr && archivePath != nullptr) {
         std::string host, err;
         if (Fios2GetMount().Resolve(archivePath, &host, &err)) {
-            if (!Fios2GetMount().AddArchiveMount(mountPath, host, &err)) {
+            if (!Fios2GetMount().AddArchiveMount(mountPath, host, &err, outArchive)) {
                 FL_LOG("fios2: archiveMount '%s' <- '%s' PARSE-FAIL %s", mountPath,
                        archivePath, err.c_str());
                 rc = static_cast<int32_t>(0x80820005u);  // enoent class
             } else {
-                FL_LOG("fios2: archiveMount '%s' <- '%s' -> 0 (contents exposed)",
-                       mountPath, archivePath);
+                FL_LOG("fios2: archiveMount '%s' <- '%s' -> 0 handle=%d",
+                       mountPath, archivePath, outArchive != nullptr ? *outArchive : 0);
             }
         } else {
             FL_LOG("fios2: archiveMount '%s' <- '%s' RESOLVE-FAIL %s", mountPath,
@@ -237,19 +237,16 @@ int32_t FL_SYSV_ABI SceFiosArchiveMount(const void* attr, int32_t* outArchive,
         FL_LOG("fios2: archiveMount (null path) -> 0x80820006");
         rc = static_cast<int32_t>(0x80820006u);
     }
-    if (rc == 0 && outArchive != nullptr) {
-        static std::atomic<int32_t> nextArchive{1};
-        *outArchive = nextArchive.fetch_add(1, std::memory_order_relaxed);
-    }
     return Fios2SubmitCompleted(attr, rc, 0);
 }
 
-int32_t FL_SYSV_ABI SceFiosArchiveUnmount(void* a, void* b) {
+int32_t FL_SYSV_ABI SceFiosArchiveUnmount(const void* attr, int32_t archiveHandle) {
     fl::host::HostFsScope flHostFsScope;
-    (void)a;
-    (void)b;
-    FL_LOG("fios2: archiveUnmount -> 0");
-    return 0;
+    const int32_t status = Fios2GetMount().RemoveArchiveMount(archiveHandle)
+        ? 0 : static_cast<int32_t>(0x80820006u);
+    FL_LOG("fios2: archiveUnmount handle=%d -> 0x%08x", archiveHandle,
+           static_cast<uint32_t>(status));
+    return Fios2SubmitCompleted(attr, status, 0);
 }
 
 namespace {

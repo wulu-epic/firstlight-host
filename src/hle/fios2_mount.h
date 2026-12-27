@@ -26,8 +26,11 @@ public:
     // Mounts a PSARC archive's contents at a guest path (e.g. '/in_archive').
     // Reads + parses the host file eagerly: a mount either stands on real
     // parsed bytes or fails (never a silent stub - ADR-006).
+    // Without a handle, the mount remains available for the registry's lifetime.
     bool AddArchiveMount(const std::string& guestMount,
-                         const std::string& hostPsarcPath, std::string* err) const;
+                         const std::string& hostPsarcPath, std::string* err,
+                         int32_t* handle = nullptr) const;
+    bool RemoveArchiveMount(int32_t handle) const;
     size_t ArchiveMountCount() const;
 
     // Resolves a '/'-relative guest path (bare, '/app0/'-prefixed, or an
@@ -46,7 +49,8 @@ private:
     // (Fios2SetMount's contract): copies share the registry.
     struct ArchiveState {
         std::mutex mutex;
-        std::vector<std::shared_ptr<const ArchiveMount>> archives;
+        std::vector<std::shared_ptr<ArchiveMount>> archives;
+        uint32_t nextHandle = 1;
         std::mutex extractMutex;
         std::vector<std::pair<std::string, std::string>> extracted;
     };

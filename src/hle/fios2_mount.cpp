@@ -1,5 +1,6 @@
 #include "hle/fios2_mount.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,8 @@ struct Fios2Mount::ArchiveMount {
     std::shared_ptr<const std::vector<uint8_t>> bytes;
     PsarcReader reader;
     std::string origin;  // host psarc path (diagnostics)
+    bool persistent = false;
+    std::vector<int32_t> handles;
 };
 
 namespace {
@@ -56,7 +59,8 @@ bool Fios2Mount::AddLayer(const std::string& dir) {
 }
 
 bool Fios2Mount::AddArchiveMount(const std::string& guestMount,
-                                 const std::string& hostPsarcPath, std::string* err) const {
+                                 const std::string& hostPsarcPath, std::string* err,
+                                 int32_t* handle) const {
     if (guestMount.empty() || guestMount[0] != '/') {
         if (err != nullptr) *err = "fios2: archive mount must be an absolute "
                                    "guest path: '" +
@@ -106,12 +110,37 @@ bool Fios2Mount::AddArchiveMount(const std::string& guestMount,
     // coexist at one mount point (the multi-archive entry search
     // below; G12-332: music_a + music_b + the english pair all at
     // /in_archive).
-    for (const auto& a : st->archives) {
-        if (a->mount == guestMount && a->origin == hostPsarcPath)
-            return true;
+    const auto existing = std::find_if(st->archives.begin(), st->archives.end(),
+        [&](const auto& archive) {
+            return archive->mount == guestMount && archive->origin == hostPsarcPath;
+        });
+    if (existing != st->archives.end()) mount = *existing;
+    if (handle != nullptr) {
+        if (st->nextHandle > INT32_MAX) {
+            if (err != nullptr) *err = "fios2: archive handle table exhausted";
+            return false;
+        }
+        mount->handles.push_back(static_cast<int32_t>(st->nextHandle++));
+        *handle = mount->handles.back();
+    } else {
+        mount->persistent = true;
     }
-    st->archives.push_back(std::move(mount));
+    if (existing == st->archives.end()) st->archives.push_back(std::move(mount));
     return true;
+}
+
+bool Fios2Mount::RemoveArchiveMount(int32_t handle) const {
+    auto* st = archiveState_.get();
+    std::lock_guard lock(st->mutex);
+    for (auto archive = st->archives.begin(); archive != st->archives.end(); ++archive) {
+        auto& handles = (*archive)->handles;
+        const auto match = std::find(handles.begin(), handles.end(), handle);
+        if (match == handles.end()) continue;
+        handles.erase(match);
+        if (handles.empty() && !(*archive)->persistent) st->archives.erase(archive);
+        return true;
+    }
+    return false;
 }
 
 size_t Fios2Mount::ArchiveMountCount() const {

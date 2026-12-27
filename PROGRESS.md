@@ -9,7 +9,9 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-25. Phase 3 remains open. G12-422 verifies
+- **Last updated:** 2026-12-27. Phase 3 remains open. G12-483 completes the
+  unmount callback, loads `world_title.xpps`, and identifies active MRT1
+  draws targeting `17a1f00`. G12-422 verifies
   all three ordered quad compute producers, 666 quads and 2,664 indirect
   vertices. G12-433 verifies repeated quad submissions. G12-445 presents
   recognizable artwork from the recovered indexed UI draw and G12-446
@@ -3165,6 +3167,11 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-27 - G12-483 opens the title world.** The archive unmount now
+completes on the Fios worker. The guest reads the world package and emits
+draws with writes enabled on the previously dormant second color target.
+See the G12-480..483 evidence ledger.
 
 **2026-12-25 - G12-443..446 indexed artwork reaches the window.** A
 previously skipped indexed draw uploads its actual BC3 texture and runs
@@ -7662,3 +7669,21 @@ title presents again and the guest logs Cross down/up at lines 25239 and
 `flcap_00004.png`, and finds no visible menu transition or controls. The
 #11 entry at `17a1f00` still reads all zero and the pass reports zero
 finite nonzero RGB. Clang CTest passes 5/5 on the G12-479 build.
+
+## Open investigation - title world and MRT1 producer (G12-480..483)
+
+| Cause | Supporting evidence | Contradicting evidence | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| Title streaming held by one uncompleted archive op | G12-482 lane budget zero; running unmount has op 0 and host worker has no pending callbacks | G12-483 advances with real callback | Complete unmount and boot the same inputs | Title-world open and reads | One boot |
+| Host omits active MRT1 producer draws | G12-483 armed indexed draws and full-screen `PS 16dab0500` | No translated MRT1 pixel readback yet | Inspect exports and resource bindings; render the first proven producer | Nonzero typed `17a1f00` target before consumer | Shader census and boot |
+| The missing controls are drawn through another target | Existing flip includes independent indexed artwork; Cross reaches guest | New geometry appears after title-world I/O | Tag the display chain and correlate with captured frames | Recognizable labels and visible input response | Live comparison |
+
+| Run | Observation | Evidence | Conclusion |
+| --- | --- | --- | --- |
+| G12-480/481 | Reads, cache operation and disabled color-1 bind in traced buffers | `g12_481_entry_buffers.log`, `g12_481_live_surface_passes.txt` | No producer established in the stalled run |
+| G12-482 | Title state 8 and `world_title` exists. Lane 1 is budget 0 with request `80807dc0` in flight, mount kind 1, Fios handle 0. Last read completion op 300 ends at `core_common` offset 92,275,064 plus 1 MiB | `g12_482_title_state.log` and live scheduler reads at `fbe158` | The unmount stub strands the guest slot |
+| G12-483 | Handle 1 unmount completes as op 96 at line 5780. `world_title.xpps` opens at 11094 and fh 14 reads through offset 23,976,568. Live title task list and workload queue drain | `g12_483_unmount.log` | Loader advances with no readiness override |
+| G12-483 | GNM emits active `color1=17a1f00`, masks `ffff7`/`7ffff7`, plus fullscreen `PS 16dab0500` with mask `c37`. Cross `4000` then `0000` is logged. Window-owned captures before and after Cross remain black | `g12_483_unmount.log`, `g12_483_capture`, `g12_483_after_cross` | Guest draw submissions identified; host output and controls remain unverified |
+
+Clang and MSVC CTest both pass 5/5 with archive lifetime, stale handle,
+and deferred error callback regression coverage.

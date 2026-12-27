@@ -154,6 +154,22 @@ TEST(fios2_archive_mount_defers_failure_to_operation_callback) {
     CHECK(attr.callback == &Recorder);
 }
 
+TEST(fios2_archive_unmount_completes_an_invalid_handle) {
+    Fixture fx;
+    const auto attr = fx.Attr();
+    const auto op = fl::hle::SceFiosArchiveUnmount(&attr, 0);
+    CHECK(op > 0);
+    CHECK_EQ(g_rec.calls, 0);
+    const auto status = fl::hle::Fios2OpWait(op);
+    CHECK(status < 0);
+    fl::hle::Fios2PumpCompletions();
+    CHECK_EQ(g_rec.calls, 1);
+    CHECK(g_rec.userPtr == attr.userPtr);
+    CHECK_EQ(g_rec.opHandle, op);
+    CHECK_EQ(g_rec.event, 1);
+    CHECK_EQ(g_rec.code, status);
+}
+
 TEST(fios2_stat_import_returns_metadata_and_defers_completion) {
     Fixture fx;
     fl::nids::Registry reg;

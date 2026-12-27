@@ -310,7 +310,23 @@ TEST(archive_mount_returns_success) {
     CHECK(fl::hle::Fios2OpWait(op2) < 0);
     CHECK_EQ(out2, 0);
     CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
-    CHECK_EQ(fl::hle::SceFiosArchiveUnmount(nullptr, nullptr), 0);
+    const auto duplicate = fl::hle::SceFiosArchiveMount(
+        nullptr, &out2, "/app0/data.psarc", "/in_archive", nullptr, 0, nullptr);
+    CHECK(duplicate > 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(duplicate), 0);
+    CHECK(out2 > 0 && out2 != out);
+    const auto unmount = fl::hle::SceFiosArchiveUnmount(nullptr, out);
+    CHECK(unmount > 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(unmount), 0);
+    CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)1);
+    const auto stale = fl::hle::SceFiosArchiveUnmount(nullptr, out);
+    CHECK(stale > 0);
+    CHECK(fl::hle::Fios2OpWait(stale) < 0);
+    const auto last = fl::hle::SceFiosArchiveUnmount(nullptr, out2);
+    CHECK(last > 0);
+    CHECK_EQ(fl::hle::Fios2OpWait(last), 0);
+    CHECK(!fl::hle::Fios2GetMount().Exists("/in_archive/dialogue/splash_america.wem"));
+    CHECK_EQ(fl::hle::Fios2GetMount().ArchiveMountCount(), (size_t)0);
     std::error_code ec;
     fs::remove_all(dir, ec);
     fl::hle::Fios2ResetForTest();
