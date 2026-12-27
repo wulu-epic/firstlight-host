@@ -7727,20 +7727,24 @@ Baseline (G12-497 config, all live-diag env vars on): the interactive
 menu loop presented at ~210-270 ms/frame (2.8-5.5 fps), CPU-bound.
 Phase profiler (FL_FRAME_TIMER=1, 10 s windows, 30-60 flips each):
 
-| Phase | Before | After tier 1 |
-| --- | --- | --- |
-| post-job (GPU job round-trips, ~50/flip) | 5.3-6.6 s | 7.4 s (2.3 ms x 52/flip) |
-| exec-packet (FrameExecutor::Packet) | 1.4-1.6 s | 0.06 s |
-| plan-packet (draw-plan log bodies) | 1.4-1.5 s | 0.004 s |
-| exec-counters (packet walk) | 0.9-1.3 s | (see tier 2) |
-| feed-cbs (PM4 decode + packet) | 1.3-1.8 s | 0.2-0.3 s |
-| present (GDI) | 0.045-0.084 s | unchanged |
-| audio pacing | separate guest thread, overlaps | unchanged |
+| Phase | Before | After tier 1 | After tier 2 (G12-527) |
+| --- | --- | --- | --- |
+| post-job (GPU job round-trips, ~50/flip) | 5.3-6.6 s | 7.4 s (2.3 ms x 52/flip) | 5.3-5.4 s (2.4 ms x ~62/flip; job-upload-heavy ~350/window) |
+| exec-packet (FrameExecutor::Packet) | 1.4-1.6 s | 0.06 s | 0.04 s |
+| plan-packet (draw-plan log bodies) | 1.4-1.5 s | 0.004 s | 0.002 s |
+| exec-counters (packet walk) | 0.9-1.3 s | (see tier 2) | 0.23-0.25 s |
+| feed-cbs (PM4 decode + packet) | 1.3-1.8 s | 0.2-0.3 s | 0.16-0.17 s |
+| present (GDI) | 0.045-0.084 s | unchanged | 0.05-0.06 s |
+| chain-record (RenderChainOnGpu record work) | (part of post-job) | (part of post-job) | 4.2-4.3 s (~2.0 ms x ~2050/window, ~58/flip) |
+| chain-flush (batch submit+waitIdle) | (44 exit waits/flip) | (44 exit waits/flip) | 2.2-2.4 s (~1.8 ms x ~1320/window, ~38 flushes/flip) |
+| vbuf-upload | (part of record) | (part of record) | 0.013 s (0.006 ms x ~2050) - negligible |
+| audio pacing | separate guest thread, overlaps | unchanged | unchanged |
 
 | Run | Observation | Evidence | Conclusion |
 | --- | --- | --- | --- |
 | G12-498 baseline | Menu loop CPU-bound at ~210-270 ms/frame; frame time grows from ~55 ms (splash) as the title state loads. Per-thread CPU: main + one worker + the watchdog's own ReadProcessMemory sampling | `boot_clean.log`, `boot_hot.log` | The gate is host-side per-frame CPU, not GPU or vsync. |
 | G12-498 tier 1 | Unbuffered stderr (setvbuf _IONBF) + 3 fprintf per FL_LOG line = ~250 us/line; ~200 hot-loop lines/flip (counter SKIP 86, g5-exec 59, fences 35, translates 10) cost ~50 ms/flip. Single-write FL_LOG + LogSample rate limits cut the menu loop to ~158 ms/frame | `perf_t1.log` vs `perf_timer.log` | Evidence logging remains (first 32 + periodic samples); the per-frame spam is gone. |
+| G12-527 (tier 2 measured) | Menu loop presents at 277-330 ms/frame (present #90-#240; 34-35 flips per 10 s window). draw-plans/chain-passes dominates at ~266 ms/flip; inside it post-job is ~62 jobs/flip at 2.4 ms and chain-record ~58 record jobs/flip at 2.0 ms. Batch flushing reduced waitIdle count to ~38/flip (was 44 exit waits/flip) and vbuf-upload is now negligible (0.006 ms/hit). Tier-1's logging wins held (exec-packet 0.04 s, plan-packet 0.002 s per window) | `logs/g12_527_t2_perf.log` (recipe + FL_FRAME_TIMER=1, six-flag config) | Tier-2 landed but did not win enough: the loop is still ~3.5 fps. The regression vs tier-1's 158 ms is CONFOUNDED - G12-499..524 merged many more replayed scene passes into the frame than existed at the G12-498 baseline, and this run does not separate tier-2's own effect (an A/B at `1592e69` would). Dominant remaining costs are per-job CPU round-trips, not flush count. Perf stays PARKED per the milestone decision; scene work (Path A) proceeds. |
 
 ## Title background and glyph fidelity follow-up (G12-499)
 

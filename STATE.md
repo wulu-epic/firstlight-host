@@ -3,11 +3,15 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-526 live. Clang and MSVC CTest 5/5.
+- **Last synced:** G12-527 live. Clang and MSVC CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
-  The `title-render-verified` arc (G12-499..524) is merged into `main`;
-  the G12-498 tier-2 chain batching is committed unmeasured.
+  The `title-render-verified` arc (G12-499..524) is merged into `main`.
+  G12-498 tier-2 chain batching is measured (G12-527,
+  `logs/g12_527_t2_perf.log`): the menu loop still runs at ~277-330
+  ms/frame, chain-passes dominates (~266 ms/flip) with per-job CPU
+  round-trips (~62/flip at 2.4 ms) the deep cost. Performance is
+  PARKED; the milestone is the title scene (Path A).
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
   the FL_G11_PEEL one-iteration workaround. The host pre-engine splash
