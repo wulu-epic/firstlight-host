@@ -385,6 +385,13 @@ the bridge. The current launcher still invokes the host bridge by default;
 its removal or retention as an optional fallback remains a separate
 sequencing decision, not a rendering prerequisite.
 
+**UPDATE (2026-12-27, G12-525):** the default flipped - the host bridge is
+now OPT-IN (`--host-splash` or `FL_HOST_SPLASH=1`). Verified engine-driven
+splash plus the evidence-hygiene rule (a capture must name its producer;
+the present seam now tags host-splash vs engine, G12-525) made a
+default-on host player a capture-poisoning hazard. This updates the
+default, not the decision: the bridge stays available as a diagnostic.
+
 ## ADR-021: Vulkan presentation backend behind the ADR-017 seam (2026-12-06, G2)
 
 **Status:** Accepted, implemented (goal ladder G2).

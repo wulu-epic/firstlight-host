@@ -3,12 +3,17 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-524 live. Clang CTest 5/5.
+- **Last synced:** G12-525 live. Clang and MSVC CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
+  The `title-render-verified` arc (G12-499..524) is merged into `main`;
+  the G12-498 tier-2 chain batching is committed unmeasured.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
-  the FL_G11_PEEL one-iteration workaround.
+  the FL_G11_PEEL one-iteration workaround. The host pre-engine splash
+  is OPT-IN (G12-525: `--host-splash` or FL_HOST_SPLASH=1); the present
+  seam tags each frame's producer (host-splash vs engine) and backend
+  (vulkan vs gdi) in the log and the window title.
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.

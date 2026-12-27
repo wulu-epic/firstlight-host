@@ -530,9 +530,9 @@ silent version mismatch - see the layering rule under Tooling.
 `art/movies/cutscene/splash_america.bsf` (22.6 MB) has no wrapper; it begins
 `00 00 00 01 06` (Annex-B start code + SEI NAL), and the SEI carries the x264
 encoder string. The engine's libSceVideodec path decodes it, and G5's engine
-movie draws render through the GCN-to-SPIR-V/Vulkan path. A separate host-side
-`fl::media` bridge remains available; `--no-splash` disables it for engine-path
-verification. Do not conflate the host bridge with current engine-driven video.
+movie draws render through the GCN-to-SPIR-V/Vulkan path. `fl::media` bridge remains available; it is OPT-IN since G12-525
+(`--host-splash` or `FL_HOST_SPLASH=1`) so default boots are engine-only.
+Do not conflate the host bridge with current engine-driven video.
 
 **`sce_module/libSceFios2.prx` (375 KB, SELF) ships in the game tree** - the
 vendor's own Fios2 implementation is available as P2.7 evidence (strings/

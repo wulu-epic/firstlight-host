@@ -1,6 +1,7 @@
 #include "present.h"
 
 #include "present_internal.h"
+#include "present_producer.h"
 
 #include "../hle/fios2_completion.h"
 
@@ -33,6 +34,22 @@ std::atomic<bool> g_uiStarted{false};
 std::atomic<bool> g_headless{false};
 std::atomic<bool> g_forceGdi{false};
 HWND g_hwnd = nullptr;
+
+// G12-525: which producer's frames are on screen (host splash vs the
+// engine's own flip path), mirrored into the window title so a capture
+// can name its producer. WM_APP+1 asks the UI thread to re-apply the
+// title (PostMessage from any thread; SetWindowText would send
+// synchronously across threads).
+std::atomic<PresentProducer> g_producer{PresentProducer::kEngine};
+constexpr unsigned kMsgApplyTitle = WM_APP + 1;
+
+void ApplyTitle() {
+    if (g_hwnd == nullptr) return;
+    char title[128];
+    ComposeWindowTitle(title, sizeof title, g_producer.load(),
+                       present_internal::VulkanAlive() ? "vulkan" : "gdi");
+    SetWindowTextA(g_hwnd, title);
+}
 
 // Sizes the window once, to fit the first frame into the work area at its
 // native aspect ratio (1:1 when it fits).
@@ -87,6 +104,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KILLFOCUS:
             ResetKeyboardPad();
             break;
+        case kMsgApplyTitle:
+            ApplyTitle();
+            return 0;
         case WM_PAINT:
             if (present_internal::VulkanAlive()) {
                 // Vulkan owns the window pixels in this mode; a GDI paint
@@ -135,6 +155,7 @@ void UiThreadMain() {
         FL_LOG("fl: present backend = GDI%s",
                g_forceGdi.load() ? " (forced)" : "");
     }
+    ApplyTitle();
 
     if (vulkan) {
         // Push-driven loop: pump messages, present newly-arrived frames.
@@ -200,7 +221,9 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
         const double t = std::chrono::duration<double>(
                              std::chrono::steady_clock::now() - t0)
                              .count();
-        FL_LOG("fl: present frame #%u %dx%d at %.1fs%s", n, width, height, t,
+        FL_LOG("fl: present frame #%u %dx%d at %.1fs producer=%s%s", n,
+               width, height, t,
+               PresentProducerName(g_producer.load()),
                g_headless.load() ? " (headless)" : "");
     }
     if (g_headless.load()) return;
@@ -224,6 +247,14 @@ void SetPresentHeadless(bool headless) { g_headless.store(headless); }
 
 void SetPresentForceGdi(bool force) { g_forceGdi.store(force); }
 
+void SetPresentProducer(PresentProducer producer) {
+    const PresentProducer prev = g_producer.exchange(producer);
+    if (prev == producer) return;
+    FL_LOG("fl: present producer -> %s", PresentProducerName(producer));
+    if (g_hwnd != nullptr)
+        PostMessageA(g_hwnd, kMsgApplyTitle, 0, 0);
+}
+
 }  // namespace fl::host
 
 #else  // headless fallback
@@ -233,6 +264,7 @@ void PresentFrame(const void*, int, int) { fl::hle::NotePresentTick(); }
 unsigned PresentedFrameCount() { return 0; }
 void SetPresentHeadless(bool) {}
 void SetPresentForceGdi(bool) {}
+void SetPresentProducer(PresentProducer) {}
 }  // namespace fl::host
 
 #endif

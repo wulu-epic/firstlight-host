@@ -306,6 +306,11 @@ add_executable(fl_tests
   tests/shader_cache_test.cpp
   tests/vulkan_loader_test.cpp
   tests/present_scale_test.cpp
+  tests/present_producer_test.cpp
+  tests/boot_splash_test.cpp
+  # The splash-gate decision is unit-tested; the player itself drags in
+  # the vendored ffmpeg through fl_host (already linked).
+  tools/flboot/boot_splash.cpp
   tests/video_out_configure_test.cpp
   tests/libgnm_boot_test.cpp
   tests/media_yuv_test.cpp

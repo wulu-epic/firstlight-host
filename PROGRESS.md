@@ -9,7 +9,12 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-27. G12-496 presents the interactive difficulty
+- **Last updated:** 2026-12-27. G12-525 makes the present seam
+  self-identifying (producer tag in the present log and the window title:
+  host-splash vs engine, vulkan vs gdi) and demotes the host pre-engine
+  splash to opt-in (`--host-splash` or `FL_HOST_SPLASH=1`), so a default
+  boot is engine-only and every capture names its producer. Earlier:
+  G12-496 presents the interactive difficulty
   menu and verifies the highlight moves from Normal to Easy. G12-483
   loads the title world and finds active MRT1 draws on `17a1f00`. G12-422 verifies
   all three ordered quad compute producers, 666 quads and 2,664 indirect
@@ -7761,3 +7766,18 @@ Phase profiler (FL_FRAME_TIMER=1, 10 s windows, 30-60 flips each):
 | G12-522 | Two opaque indexed shadow draws now submit to the real `1841f00` shadow page. The first and combined readbacks show three nonzero samples. The main R32 depth and color replays and the clean glyph pass still submit | `g12_522_mrt1.log` lines 13463–13492, 13612, 13661 and 13763 | The shadow replay is sparse. The fullscreen `16dab0500` material/compositor route is still missing. |
 | G12-523 offline | `16dab0500` translates its real MRT1 export with the observed sampler rebind at dword 439 and the shadow sampler's greater-or-equal comparison. The 24,229-word module validates against Vulkan 1.1 | `scene_translate.exe ... screen` and `spirv-val`, G12-510 table dumps | Live replay still needs the 11 images and five samplers, including the resident BC3/BC5 mip chains, and a separate destination while the shader samples the prior `17a1f00` contents. |
 | G12-524 | The 18-index and 504-index packets produce 1,214 and then 2,724 nonzero RGB pixels in `17a1f00`. The managed source is bound by `16daa0000`. The depth copy produces 718 nonzero samples, the managed compare executes, and the title glyphs submit | `g12_524_mrt1.log` lines 13736–13780, 13868, 13905 and 14018, `g12_524_window/prompt.png`, `difficulty.png`, and `difficulty_late.png` | Luna confirms clean labels and the logo after Cross. The prompt still shows grain. Both difficulty captures show a near-black backdrop. The full scene still needs the fullscreen writer. |
+
+## Present-path hygiene (G12-525)
+
+The same ADR-017 window received frames from two producers: the
+host-side pre-engine splash player (flboot `PlayBootSplash`, vendored
+ffmpeg) and the engine's own GNM flip path. A capture could not name
+which one produced its pixels - a live confusion during the session
+review ("GDI first, then Vulkan") that cost diagnosis time.
+
+| Run | Observation | Evidence | Conclusion |
+| --- | --- | --- | --- |
+| G12-525a | The seam now tags its producer: the periodic `fl: present frame` line carries `producer=host-splash|engine`, the window title reads "inFamous First Light (native port) - <producer> - <vulkan|gdi>", and transitions log `fl: present producer -> ...`. Title updates ride WM_APP+1 (PostMessage) so a worker thread never sends WM_SETTEXT across threads | `tests/present_producer_test.cpp` (names, composition, truncation), `src/host/present_producer.h`, `src/host/present.cpp` | Every capture and log line names its producer. |
+| G12-525b | The host pre-engine splash is OPT-IN: `--host-splash` or `FL_HOST_SPLASH=1`; default OFF. `--no-splash` stays accepted as a no-op for script compatibility. The player tags itself `host-splash` for its duration and restores `engine` on exit | `tests/boot_splash_test.cpp` (default/flag/env/value matrix), `tools/flboot/main.cpp`, `tools/flboot/boot_splash.{h,cpp}` | A default boot is engine-only end to end; ADR-020 gets a dated update note instead of a rewrite. README, testing.md, formats.md recipes drop `--no-splash`. |
+
+Clang and MSVC build + CTest 5/5 on both commits.

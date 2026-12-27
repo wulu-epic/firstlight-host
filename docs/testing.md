@@ -159,7 +159,8 @@ They need user-supplied captures but never game code.
 
 ### Engine splash regression
 
-In a clang-cl boot with the v1.04 layered game mount and `--no-splash`,
+In a clang-cl boot with the v1.04 layered game mount (the host splash
+is opt-in since G12-525 and defaults off),
 check that `[g5-draw] RENDERED` is followed by changing, nonblack
 `[gate0-flip]` samples during the movie. This exercises the guest
 decoder and Vulkan draw path with the host splash disabled. The
@@ -169,7 +170,8 @@ its source bytes and that the following EVENT_WRITE_EOP still runs.
 ### G7 offscreen title draw probe
 
 Set `FL_G7_TITLE_PROBE=1` and run the clang-cl boot with the v1.04
-layered mount and `--no-splash`. The probe activates after decoder
+layered mount (the host splash defaults off; `--host-splash` opts in).
+The probe activates after decoder
 teardown and tries a bounded subset of scalar-buffer and sampled
 draws. A successful `[g7-title-probe]` or `[g7-title-chain]` reports
 an offscreen submission. Track display acceptance separately in the

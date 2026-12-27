@@ -1,6 +1,10 @@
 #include "boot_splash.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "host/present_producer.h"
 
 #ifdef FL_HAVE_FFMPEG
 #include "media/ffmpeg_decoder.h"
@@ -9,6 +13,12 @@
 #endif
 
 namespace fl::boot {
+
+bool HostSplashEnabled(bool cliFlag) {
+    if (cliFlag) return true;
+    const char* env = std::getenv("FL_HOST_SPLASH");
+    return env != nullptr && std::strcmp(env, "1") == 0;
+}
 
 void PlayBootSplash(const std::vector<std::string>& rootLayers) {
     std::string path;
@@ -26,6 +36,9 @@ void PlayBootSplash(const std::vector<std::string>& rootLayers) {
         std::fprintf(stderr, "flboot: [splash] no splash_america.bsf in game roots - skip\n");
         return;
     }
+    // G12-525: name the producer while host frames are on screen, so a
+    // capture from this window can never be mistaken for engine output.
+    fl::host::SetPresentProducer(fl::host::PresentProducer::kHostSplash);
     std::fprintf(stderr, "flboot: [splash] playing %s\n", path.c_str());
     fl::media::FFmpegDecoder decoder;
     auto res = fl::media::PlayBsfFile(
@@ -40,6 +53,7 @@ void PlayBootSplash(const std::vector<std::string>& rootLayers) {
     } else {
         std::fprintf(stderr, "flboot: [splash] FAILED: %s\n", res.error.c_str());
     }
+    fl::host::SetPresentProducer(fl::host::PresentProducer::kEngine);
 #else
     std::fprintf(stderr,
                  "flboot: [splash] built without ffmpeg (vendor/ffmpeg missing) - "

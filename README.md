@@ -60,8 +60,12 @@ Tests use synthetic fixtures and run without game data; a fresh checkout does no
 For example, `flboot` accepts a game executable and layered game root:
 
 ```text
-flboot <path-to-eboot.bin> --game-root <updateDir;baseDir> --no-splash
+flboot <path-to-eboot.bin> --game-root <updateDir;baseDir>
 ```
+
+The host-side pre-engine splash player is opt-in (`--host-splash` or
+`FL_HOST_SPLASH=1`); the default boot is engine-only, and the window
+title names the frame producer and present backend.
 
 The tools are for development and testing; they do not make game data redistributable or turn this into a playable release.
 

@@ -9,7 +9,12 @@
 // kernel-style contract. The game runs natively until it calls trapped
 // imports (or exits).
 //
-// Usage: flboot <path-to-eboot.bin> [--game-root LAYERS] [--no-splash]
+// Usage: flboot <path-to-eboot.bin> [--game-root LAYERS] [--host-splash]
+//   [--host-splash] opt in to the HOST-side pre-engine splash player
+//     (also FL_HOST_SPLASH=1). Default OFF since G12-525: the engine's
+//     own splash path is verified, and host frames before guest entry
+//     would poison captures. --no-splash is accepted as a no-op for
+//     script compatibility.
 //   [--present-gdi] force the GDI presenter (ADR-017 fallback contract)
 //   [--present-test] drive synthetic frames through the presenter, no guest
 #include <csetjmp>
@@ -158,7 +163,7 @@ int main(int argc, char** argv) {
     }
     std::string gameRoot;
     unsigned watchdogSeconds = 0;
-    bool noSplash = false;
+    bool hostSplash = false;
     bool presentTest = false;
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--game-root") gameRoot = argv[i + 1];
@@ -166,7 +171,7 @@ int main(int argc, char** argv) {
             watchdogSeconds = static_cast<unsigned>(std::strtoul(argv[i + 1], nullptr, 10));
     }
     for (int i = 2; i < argc; ++i) {
-        if (std::string(argv[i]) == "--no-splash") noSplash = true;
+        if (std::string(argv[i]) == "--host-splash") hostSplash = true;
         if (std::string(argv[i]) == "--present-test") presentTest = true;
         if (std::string(argv[i]) == "--present-gdi") {
             // G2 ops flag: force the GDI presenter even when the Vulkan
@@ -562,7 +567,13 @@ int main(int argc, char** argv) {
                      fl::host::PresentedFrameCount());
         return 0;
     }
-    if (!noSplash) fl::boot::PlayBootSplash(rootLayers);
+    if (fl::boot::HostSplashEnabled(hostSplash)) {
+        fl::boot::PlayBootSplash(rootLayers);
+    } else {
+        std::fprintf(stderr,
+                     "flboot: [splash] host pre-engine splash disabled "
+                     "(opt in with --host-splash or FL_HOST_SPLASH=1)\n");
+    }
     if (setjmp(g_exitJmp) == 0) {
         fl::loader::InvokeEntry(result.entry, &params, &GameExit);
         std::fprintf(stderr, "flboot: guest entry returned\n");
