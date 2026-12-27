@@ -51,6 +51,9 @@ struct GcnSpirvIntr {
     // Nonzero dimensions enable comparison filtering on a bound R32 depth image.
     uint32_t depthCompareWidth = 0;
     uint32_t depthCompareHeight = 0;
+    uint32_t depthCompareImageSgpr = 16;
+    uint32_t depthCompareSamplerSgpr = 8;
+    bool depthCompareGreaterEqual = false;
     uint32_t typedBufferSgpr = UINT32_MAX;
     uint32_t typedBufferBinding = 0;
     uint32_t typedBufferRecords = 0;

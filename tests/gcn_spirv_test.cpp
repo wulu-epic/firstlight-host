@@ -743,6 +743,33 @@ TEST(gcn_spirv_ps_zero_depth_equal_comparison_is_explicitly_guarded) {
     CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
     CHECK(HasOpWord(module, 96)); // OpImageGather
     CHECK_EQ(CountOpWord(module, 180), 4u); // Compare each tap before filtering.
+
+    iface.zeroDepthEqual = false;
+    iface.depthCompareGreaterEqual = true;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    CHECK_EQ(CountOpWord(module, 190), 4u); // OpFOrdGreaterThanEqual
+}
+
+TEST(gcn_spirv_ps_sampler_binding_can_change_at_a_later_instruction) {
+    const uint32_t code[] = {0xf0800100u, 0x00400402u, 0xf0800100u, 0x00400502u, 0xbf810000u};
+    GcnInst instructions[64]{};
+    const uint32_t count = DecodeAll(code, std::size(code), instructions);
+    constexpr fl::shaders::PsResourceBinding images[] = {{0, 0}};
+    constexpr fl::shaders::PsResourceBinding samplers[] = {{8, 1}, {8, 9, 0, false, 2}};
+    GcnSpirvIntr iface{};
+    iface.images = images;
+    iface.samplers = samplers;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(instructions, count, iface, &module));
+    bool first = false;
+    bool second = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) != 71 || (module[i] >> 16) != 4 || module[i + 2] != 33)
+            continue; // OpDecorate Binding
+        first |= module[i + 3] == 1;
+        second |= module[i + 3] == 9;
+    }
+    CHECK(first && second);
 }
 
 TEST(gcn_spirv_ps_typed_xyz_fetch_checks_record_bound) {

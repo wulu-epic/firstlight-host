@@ -142,6 +142,9 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         if (psIface->depthCompareWidth) {
             ifaceHash = Mix(ifaceHash, psIface->depthCompareWidth);
             ifaceHash = Mix(ifaceHash, psIface->depthCompareHeight);
+            ifaceHash = Mix(ifaceHash, psIface->depthCompareImageSgpr);
+            ifaceHash = Mix(ifaceHash, psIface->depthCompareSamplerSgpr);
+            ifaceHash = Mix(ifaceHash, psIface->depthCompareGreaterEqual ? 1u : 0u);
         }
         ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->typedBufferSgpr),
                             psIface->typedBufferBinding), psIface->typedBufferRecords);
@@ -161,6 +164,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->samplers.size()));
         for (const auto& sampler : psIface->samplers) {
             ifaceHash = Mix(Mix(ifaceHash, sampler.sgpr), sampler.binding);
+            ifaceHash = Mix(ifaceHash, sampler.instructionDword);
         }
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->scalarBuffers.size()));
         for (const auto& buffer : psIface->scalarBuffers) {

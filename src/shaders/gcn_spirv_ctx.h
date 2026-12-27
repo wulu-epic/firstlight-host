@@ -161,6 +161,7 @@ struct GcnSpirvCtx {
     uint32_t psPositionDepth = 0;
     uint32_t psDepthCompareWidth = 0;
     uint32_t psDepthCompareHeight = 0;
+    bool psDepthCompareGreaterEqual = false;
     uint32_t psTypedBuffer = 0;
     uint32_t psTypedSgpr = UINT32_MAX;
     uint32_t psTypedRecords = 0;

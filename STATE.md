@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-522 (isolated rendering branch). Clang CTest 5/5.
+- **Last synced:** G12-522 live, G12-523 offline. Clang CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -140,7 +140,7 @@ in the scalar count source that precedes the indirect argument store.
 
 1. Expand scene coverage in `17a1f00`. G12-511 replays `PS 160001c00`
    and `160064c00` in order and reads back 2,700 nonzero RGB pixels.
-2. Replay the remaining indexed draws and fullscreen `PS 16dab0500`.
+2. Bind the fullscreen `PS 16dab0500` resources and render through a separate output image.
    Scene depth reaches `eb2000` and `184f900`, with sparse shadow depth at `1841f00`.
 
 ## Retrieval map
