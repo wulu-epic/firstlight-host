@@ -147,10 +147,13 @@ bool VulkanDrawRenderer::EnsureProduceInputs(const DrawPlan& plan,
             slot->w != d.width || slot->h != d.height ||
             slot->pitch != d.pitch || slot->format != format) {
             if (slot->ok()) {
+                if (slot->view != VK_NULL_HANDLE || slot->img != VK_NULL_HANDLE)
+                    FlushChainBatch();
+                // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
                 if (slot->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, slot->view, nullptr);
-                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-                rt_.vkDestroyImage(device_, slot->img, nullptr);
+                if (slot->img != VK_NULL_HANDLE)
+                    rt_.vkDestroyImage(device_, slot->img, nullptr);
                 rt_.vkFreeMemory(device_, slot->mem, nullptr);
                 *slot = ProduceImage{};
             }
@@ -481,11 +484,15 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             copyLive_[i] = live;
             copyViews_[i] = view;
             if (copyOwned_[i].img != VK_NULL_HANDLE) {
+                if (copyOwned_[i].view != VK_NULL_HANDLE ||
+                    copyOwned_[i].img != VK_NULL_HANDLE)
+                    FlushChainBatch();
+                // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
                 if (copyOwned_[i].view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, copyOwned_[i].view,
                                            nullptr);
-                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-                rt_.vkDestroyImage(device_, copyOwned_[i].img, nullptr);
+                if (copyOwned_[i].img != VK_NULL_HANDLE)
+                    rt_.vkDestroyImage(device_, copyOwned_[i].img, nullptr);
                 rt_.vkFreeMemory(device_, copyOwned_[i].mem, nullptr);
                 copyOwned_[i] = ProduceImage{};
             }
@@ -519,10 +526,13 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             (slot.addr != d.baseAddress || slot.w != d.width ||
              slot.h != d.height || slot.pitch != d.pitch ||
              slot.format != format)) {
+            if (slot.view != VK_NULL_HANDLE || slot.img != VK_NULL_HANDLE)
+                FlushChainBatch();
+            // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
             if (slot.view != VK_NULL_HANDLE)
                 rt_.vkDestroyImageView(device_, slot.view, nullptr);
-            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-            rt_.vkDestroyImage(device_, slot.img, nullptr);
+            if (slot.img != VK_NULL_HANDLE)
+                rt_.vkDestroyImage(device_, slot.img, nullptr);
             rt_.vkFreeMemory(device_, slot.mem, nullptr);
             slot = ProduceImage{};
         }
@@ -846,10 +856,13 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             // image from a previous program variant and move on.
             if (owned[i]->img != VK_NULL_HANDLE) {
                 if (owned[i]->view != VK_NULL_HANDLE)
+                    FlushChainBatch();
+                // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
+                if (owned[i]->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, owned[i]->view,
                                            nullptr);
-                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-                rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
+                if (owned[i]->img != VK_NULL_HANDLE)
+                    rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
                 rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
                 *owned[i] = ProduceImage{};
             }
@@ -911,10 +924,13 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             // Release any owned image this slot no longer uses.
             if (owned[i]->img != VK_NULL_HANDLE) {
                 if (owned[i]->view != VK_NULL_HANDLE)
+                    FlushChainBatch();
+                // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
+                if (owned[i]->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, owned[i]->view,
                                            nullptr);
-                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-                rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
+                if (owned[i]->img != VK_NULL_HANDLE)
+                    rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
                 rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
                 *owned[i] = ProduceImage{};
             }
@@ -926,10 +942,13 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             (slot.addr != d.baseAddress || slot.w != d.width ||
              slot.h != d.height || slot.pitch != d.pitch ||
              slot.format != format)) {
+            if (slot.view != VK_NULL_HANDLE || slot.img != VK_NULL_HANDLE)
+                FlushChainBatch();
+            // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
             if (slot.view != VK_NULL_HANDLE)
                 rt_.vkDestroyImageView(device_, slot.view, nullptr);
-            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
-            rt_.vkDestroyImage(device_, slot.img, nullptr);
+            if (slot.img != VK_NULL_HANDLE)
+                rt_.vkDestroyImage(device_, slot.img, nullptr);
             rt_.vkFreeMemory(device_, slot.mem, nullptr);
             slot = ProduceImage{};
         }
@@ -1321,10 +1340,13 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     uiCompareTyped_ = {};
     if (uiEffectSwapView_ != VK_NULL_HANDLE)
         rt_.vkDestroyImageView(device_, uiEffectSwapView_, nullptr);
+    if (uiEffectImage_.view != VK_NULL_HANDLE ||
+        uiEffectImage_.img != VK_NULL_HANDLE)
+        FlushChainBatch();
+    // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
     if (uiEffectImage_.view != VK_NULL_HANDLE)
         rt_.vkDestroyImageView(device_, uiEffectImage_.view, nullptr);
     if (uiEffectImage_.img != VK_NULL_HANDLE)
-        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
     if (uiEffectImage_.mem != VK_NULL_HANDLE)
         rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
@@ -1342,10 +1364,12 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     for (auto* slot :
          {&produceEntry_, &produceEpoch1_, &produceGroup3_,
           &produceT16_}) {
+        if (slot->view != VK_NULL_HANDLE || slot->img != VK_NULL_HANDLE)
+            FlushChainBatch();
+        // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
         if (slot->view != VK_NULL_HANDLE)
             rt_.vkDestroyImageView(device_, slot->view, nullptr);
         if (slot->img != VK_NULL_HANDLE)
-            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot->img, nullptr);
         if (slot->mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, slot->mem, nullptr);
@@ -1410,10 +1434,12 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
         writerVsScalar_.memory = VK_NULL_HANDLE;
     }
     for (auto& slot : copyOwned_) {
+        if (slot.view != VK_NULL_HANDLE || slot.img != VK_NULL_HANDLE)
+            FlushChainBatch();
+        // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
         if (slot.view != VK_NULL_HANDLE)
             rt_.vkDestroyImageView(device_, slot.view, nullptr);
         if (slot.img != VK_NULL_HANDLE)
-            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot.img, nullptr);
         if (slot.mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, slot.mem, nullptr);

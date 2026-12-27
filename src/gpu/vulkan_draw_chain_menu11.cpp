@@ -106,6 +106,9 @@ bool VulkanDrawRenderer::EnsureMenu11Inputs(const DrawPlan& plan,
         if (slot.img == VK_NULL_HANDLE || slot.addr != d.baseAddress ||
             slot.w != d.width || slot.h != d.height || slot.pitch != d.pitch ||
             slot.format != format || slot.view == VK_NULL_HANDLE) {
+            if (slot.view || slot.img)
+                FlushChainBatch();
+            // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
             if (slot.view) rt_.vkDestroyImageView(device_, slot.view, nullptr);
             if (slot.img) rt_.vkDestroyImage(device_, slot.img, nullptr);
             if (slot.mem) rt_.vkFreeMemory(device_, slot.mem, nullptr);
@@ -283,6 +286,8 @@ bool VulkanDrawRenderer::RecordMenu11Uploads() {
 
 void VulkanDrawRenderer::DestroyMenu11Inputs() {
     for (auto* slot : {&menu11Entry_, &menu11History_}) {
+        if (slot->view || slot->img) FlushChainBatch();
+        // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
         if (slot->view) rt_.vkDestroyImageView(device_, slot->view, nullptr);
         if (slot->img) rt_.vkDestroyImage(device_, slot->img, nullptr);
         if (slot->mem) rt_.vkFreeMemory(device_, slot->mem, nullptr);

@@ -995,8 +995,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         if (!AllocImage(desc.width, desc.height, imageFormat,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         &uiEffectImage_.img, &uiEffectImage_.mem)) {
+          FlushChainBatch();
+          // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
           if (uiEffectImage_.img != VK_NULL_HANDLE)
-            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
           if (uiEffectImage_.mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
@@ -1009,7 +1010,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         vi.format = imageFormat;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         if (rt_.vkCreateImageView(device_, &vi, nullptr, &uiEffectImage_.view) != VK_SUCCESS) {
-          FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
+          FlushChainBatch();
+          // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
           rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
           rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
           uiEffectImage_ = {};

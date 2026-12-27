@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-527 live. Clang and MSVC CTest 5/5.
+- **Last synced:** G12-528 live. Clang and MSVC CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
   The `title-render-verified` arc (G12-499..524) is merged into `main`.
@@ -25,7 +25,12 @@ Read its latest G12 entries selectively. Update both files on material changes.
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.
-  G12-499 restores the four menu labels (`99bfd34`). G12-524 shows them over a dark backdrop after Cross. The full scene is still missing.
+  G12-499 restores the four menu labels (`99bfd34`). G12-528: the FULL
+  title artwork (neon First Light logo + grain) renders behind the PRESS
+  prompt and the difficulty menu - the G12-524 near-black backdrop is
+  resolved (SUPPORTED cause: the tier-2 descriptor ring fixing recorded-
+  pass binding corruption). Captures in `logs/g12_528_run2` / `run4`.
+  Oracle comparison against real PS4 captures still pending.
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
@@ -151,10 +156,16 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Expand scene coverage in `17a1f00`. G12-524 replays `PS 160001c00` and
-   `160064c00` in order and reads back 2,724 nonzero RGB pixels.
-2. Bind the fullscreen `PS 16dab0500` resources and render through a separate output image.
-   Scene depth reaches `eb2000` and `184f900`, with sparse shadow depth at `1841f00`.
+1. Oracle-compare the G12-528 captures (`logs/g12_528_run2`, `run4`)
+   against real PS4 title/difficulty captures (user-supplied) and fix
+   any visible divergence (the grain, the logo glow, label positions).
+2. The New Game selection gate (G12-528 run3): after Cross on a
+   difficulty, three `[loaderwatch]` gate requests park at phase=0
+   result=0 step=0 for the whole session - find what should complete
+   them (the fios2/worklist shape of the G12-482-483 arc).
+3. The compositor `PS 16dab0500` fullscreen R16 output (`185ff80`) and
+   the 48x27 gather (`17a1e80`) still read zero; determine whether they
+   feed the visible title or only later scenes before sinking time.
 
 ## Retrieval map
 

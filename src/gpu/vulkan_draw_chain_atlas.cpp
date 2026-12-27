@@ -63,11 +63,13 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     }
     // (Re)create for the draw's texture (the atlas descriptors rotate).
     if (chainTexImage_ != VK_NULL_HANDLE) {
+        if (chainTexView_ != VK_NULL_HANDLE || chainTexImage_ != VK_NULL_HANDLE)
+            FlushChainBatch();
+        // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
         if (chainTexView_ != VK_NULL_HANDLE) {
             rt_.vkDestroyImageView(device_, chainTexView_, nullptr);
             chainTexView_ = VK_NULL_HANDLE;
         }
-        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
         chainTexImage_ = VK_NULL_HANDLE;
         rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
@@ -162,12 +164,14 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
 
 void VulkanDrawRenderer::DestroyChainTex() {
     if (device_ == VK_NULL_HANDLE) return;
+    if (chainTexView_ != VK_NULL_HANDLE || chainTexImage_ != VK_NULL_HANDLE)
+        FlushChainBatch();
+    // // G12-528: submit the open batch BEFORE the destroy - a recorded pass may still bind the view
     if (chainTexView_ != VK_NULL_HANDLE) {
         rt_.vkDestroyImageView(device_, chainTexView_, nullptr);
         chainTexView_ = VK_NULL_HANDLE;
     }
     if (chainTexImage_ != VK_NULL_HANDLE) {
-        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
         chainTexImage_ = VK_NULL_HANDLE;
     }
