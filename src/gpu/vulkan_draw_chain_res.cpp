@@ -231,7 +231,8 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   writes[0].descriptorCount = 1;
   writes[0].pImageInfo = &yInfo;
   VkDescriptorImageInfo smpInfo{};
-  smpInfo.sampler = sampler_;
+  smpInfo.sampler = route.cls == ChainPassClass::kUiQuad && job_.psAddr == kUiGlyphPs
+      ? glyphBorderSampler_ : sampler_;
   writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   writes[1].dstSet = dset_;
   writes[1].dstBinding = 1;

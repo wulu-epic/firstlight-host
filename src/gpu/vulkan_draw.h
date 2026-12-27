@@ -191,6 +191,7 @@ class VulkanDrawRenderer {
   void* scalarMap_ = nullptr;
 
   VkSampler sampler_ = VK_NULL_HANDLE;
+  VkSampler glyphBorderSampler_ = VK_NULL_HANDLE;
   VkRenderPass pass_ = VK_NULL_HANDLE;
   VkRenderPass loadPass_ = VK_NULL_HANDLE;
   VkFormat passFormat_ = VK_FORMAT_UNDEFINED;

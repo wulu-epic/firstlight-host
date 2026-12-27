@@ -52,6 +52,7 @@ size_t RowBytes(uint32_t pitch, VkFormat format) {
         : format == VK_FORMAT_R8_UINT ? 1
         : format == VK_FORMAT_R8_UNORM ? 1
         : format == VK_FORMAT_B8G8R8A8_UNORM ? 4
+        : format == VK_FORMAT_R8G8B8A8_UNORM ? 4
         : format == VK_FORMAT_R16_SFLOAT ? 2
         : format == VK_FORMAT_R16G16_SFLOAT ? 4 : 0;
     return static_cast<size_t>(pitch) * bpp;
@@ -715,6 +716,16 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     const bool isQuad = route.cls == ChainPassClass::kUiQuad;
     const bool isGlyph = isQuad && plan.psProgramAddress == kUiGlyphPs;
     const bool hasFourth = isRoot || (isQuad && !isGlyph);
+    if (isGlyph && glyphBorderSampler_ == VK_NULL_HANDLE) {
+        VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+        sampler.addressModeU = sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        sampler.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        if (rt_.vkCreateSampler(device_, &sampler, nullptr, &glyphBorderSampler_) != VK_SUCCESS) {
+            job_.failureStage = "glyph atlas sampler";
+            return false;
+        }
+    }
     const auto entry = DecodeGnmImageDescriptor(
         std::span<const uint32_t, 8>(plan.userDataPs, 8));
     if (!entry || entry->type != 9) {
@@ -792,7 +803,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         }
         const auto& d = slots[i].d;
         const VkFormat format =
-            ProduceVkFormat(d.dataFormat, d.numberFormat);
+            isGlyph && d.dataFormat == 10 && d.numberFormat == 0
+                ? VK_FORMAT_R8G8B8A8_UNORM : ProduceVkFormat(d.dataFormat, d.numberFormat);
         if (format == VK_FORMAT_UNDEFINED || d.width == 0 ||
             d.width > kMaxWriterDim || d.height == 0 ||
             d.height > kMaxWriterDim || d.pitch < d.width) {
@@ -917,7 +929,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                    d.tileMode, nonzero, first, head);
         }
         const bool glyphAtlas = isGlyph && d.tileMode == 13 && d.pitch == d.width &&
-            d.width % 8 == 0 && d.height % 8 == 0 && format == VK_FORMAT_B8G8R8A8_UNORM;
+            d.width % 8 == 0 && d.height % 8 == 0 && format == VK_FORMAT_R8G8B8A8_UNORM;
         uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
                       stageNeed,
                       !TileModeLikelyLinear(d.tileMode) && !(isQuad && d.width == 1 && d.height == 1),
