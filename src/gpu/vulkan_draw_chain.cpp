@@ -12,6 +12,7 @@
 #include "gpu/ui_texture_source.h"
 #include "gpu/ui_effect_resources.h"
 #include "gpu/nonzero_scan.h"
+#include "gpu/ui_compute_guest.h"
 
 #include <array>
 #include <atomic>
@@ -337,7 +338,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                           route.cls == ChainPassClass::kAtlasHdr ||
                           route.cls == ChainPassClass::kHdrCombine ||
                           route.cls == ChainPassClass::kHdrFilter;
-    if (route.cls == ChainPassClass::kUiDraw) {
+    const auto uiVs = route.cls == ChainPassClass::kUiDraw
+        ? GuestShader(job_.vsAddr) : std::span<const uint32_t>{};
+    if (route.cls == ChainPassClass::kUiDraw &&
+        (uiVs.empty() || fl::shaders::UsesScalarBufferLoads(uiVs))) {
       // The UI VS scalar texel uses binding 16, shared with the writer.
       // UI can run before any writer, so create and bind it on demand.
       const uint64_t uiVsAddr =

@@ -62,6 +62,13 @@ handle and removes the registration once its last guest handle is gone,
 unless the host also registered the archive for the lifetime of the mount
 table. An invalid handle completes with an error through the same queue.
 
+The title renderer admits a fill or generic UI draw only when its color slot
+has a valid guest format. The generic UI path supports one color attachment.
+Draws with an enabled second attachment require a program-specific route.
+The display-writer route checks for a BGRA8 output because guest shader
+addresses may also hold shaders for HDR outputs. Generic UI vertex shaders
+bind the scalar buffer when their instructions use it.
+
 **Pump doctrine (sessions 41-42, ADR-025 + the G12-143..147 amendment):**
 guest code may run only on guest threads, so completions pump from the
 frame-gated tick probe (primary) plus a non-blocking HLE-entry backup, and

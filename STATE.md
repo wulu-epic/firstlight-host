@@ -3,8 +3,8 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-483. Clang and MSVC CTest pass 5/5.
-  Wake-up baseline `c6fb3db`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
+- **Last synced:** G12-488. Clang and MSVC CTest pass 5/5 on G12-487.
+  Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
@@ -45,6 +45,14 @@ and drains the title task and workload queues. New indexed geometry binds
 `17a1f00` as an enabled color-1 attachment. One three-vertex pass also
 enables it (`PS 16dab0500`). Captures are black after Cross. A host write
 to the page and visible controls are still pending.
+G12-484 reaches fullscreen `PS 16dab0500` after ignoring the stale fill
+with color format 0. The shader exports MRT0, MRT1 and MRT2. Its VS
+`16da96f00` loads an additional scalar buffer at s0. The single-color
+UI fallback now leaves this pass for a dedicated MRT route.
+G12-487 binds the RG16F pass's PS scalars and omits its unused VS scalar
+upload. It reads back 1,435,395 nonzero halfwords from `1855900`.
+G12-488 avoids mistaking the 960×540 HDR pass at `PS 16da91000` for the
+BGRA display writer. The next generic pass also had an invalid color slot.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -77,17 +85,9 @@ matching H5: boot quiescence is at a GPU queue, not a pad wait. The
 parked variant polls forever but never starts the UI. G12-455 gets past
 the render overhead and exposes the movie stall described above.
 
-G12-350d/k show ebd700 readback with 4,147,200 nonzero halfwords and
-the same hash. This does not establish recognizable menu pixels. The logs
-also show PS 16da8de00 failing on unsupported atlas format. G12-386 confirms
-that admitting the HDR triangle creates its source 17ed700. The upstream
-17e9b00 and the new producer output both read zero. The next shader pair
-(VS 16da95700 / PS 16daac500) fails on a PARAM2 export. G12-386 also selected
-a 30x16 intermediate for the full-size flip readback. G12-387 keeps the last
-eligible display-size target, reads ebd700 successfully, and captures gray
-output. G12-388 confirms the next VS now translates. G12-388/389 identified
-three additional live images and a constant buffer for its PS; G12-390
-tests those bindings with the measured sampler and Vulkan validation.
+G12-386..390 establish HDR producer admission, display-sized readback,
+PARAM2 export and the three additional images and constant buffer for
+`PS 16daac500`. See the evidence ledger for earlier zero inputs.
 
 G12-397 built the final UI PS 16dabfe00. The next guard found no host
 image for its table slot +16 (188b600, R16 float). The RG16 input 1855900

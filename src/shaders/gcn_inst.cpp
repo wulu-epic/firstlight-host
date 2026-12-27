@@ -264,6 +264,18 @@ GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords) {
     return inst;
 }
 
+bool UsesScalarBufferLoads(std::span<const uint32_t> code) {
+    while (!code.empty()) {
+        const auto inst = DecodeInstruction(code.data(), static_cast<uint32_t>(code.size()));
+        if (inst.encoding == InstEncoding::SMRD && inst.opcode >= 8 && inst.opcode <= 15)
+            return true;
+        if (inst.encoding == InstEncoding::SOPP && inst.opcode == 1) return false;
+        if (inst.lengthDwords == 0 || inst.lengthDwords > code.size()) return false;
+        code = code.subspan(inst.lengthDwords);
+    }
+    return false;
+}
+
 uint32_t WalkInstructionsToEndpgm(const uint32_t* code, uint32_t maxDwords,
                                   bool keepForwardBranchTails) {
     uint32_t d = 0;

@@ -79,6 +79,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     }
     if (plan.psProgramAddress == kBufferFillPs ||
         plan.psProgramAddress == kLdrFillPs) {
+        // An unused color slot can retain the prior base and dimensions.
+        if (((plan.color0.info >> 2) & 31u) == 0) return route;
         // ud0..3 = a gfx8 V# naming the four color dwords (the LDR
         // fill's V# base is a host-side staging pointer; the executor
         // reads through it in-process).
@@ -157,6 +159,11 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         // the 17d9c00 writer identity shifts per boot, so the address
         // list covers the observed pair and the signature keeps the
         // admission honest.
+        // The same guest address can hold a half-resolution HDR shader.
+        // The display writer requires a BGRA8 output attachment.
+        if (plan.psProgramAddress != kLdrCombinePs &&
+            (((plan.color0.info >> 2) & 31u) != 10 || ((plan.color0.info >> 8) & 7u) != 0))
+            return route;
         const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
         const uint64_t descPtr = ud[12] | (uint64_t{ud[13]} << 32);
         const bool sampler = ud[8] == 0x892 && ud[9] == 0xfff000 &&
@@ -346,12 +353,24 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     // 17d9c00, the 1797c00 glyphs, the cbf9d0/eb2000 tiles). The
     // executor re-checks HasChainTarget (fail closed); rect lists
     // (prim=13) stay unroutable until the draw mode exists.
-    if (plan.primitiveType == 4) {
+    // This fallback has a single color attachment. MRT programs need a
+    // specific route that supplies their exports and resource bindings.
+    const bool writesColor1 = plan.mrt1BasePage != 0 &&
+        ((plan.color1.info >> 2) & 31u) != 0 && (plan.colorTargetMask & 0xf0u) != 0;
+    if (plan.primitiveType == 4 && ((plan.color0.info >> 2) & 31u) != 0 && !writesColor1) {
         const auto src = DecodeGnmImageDescriptor(ud.first<8>());
         const uint64_t page = src ? (src->baseAddress >> 8) : 0;
         if (src && src->type == 9 && src->depth == 1 &&
             src->baseLevel == 0 && src->lastLevel == 0 &&
             page >= 0x100000ull && page != plan.mrtBasePage) {
+            if (plan.psProgramAddress == 0x16da96100ull) {
+                // This RG16F pass reads scalar dwords 0 through 11 from s12.
+                const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<12, 4>());
+                if (!scalar || scalar->baseAddress < 0x1000000ull ||
+                    scalar->ByteSize() < 12 * sizeof(uint32_t)) return route;
+                route.scalarAddr = scalar->baseAddress;
+                route.scalarBytes = 12 * sizeof(uint32_t);
+            }
             route.cls = ChainPassClass::kUiDraw;
             route.inputPage = page;
             // The texture path: when the sampled page is not a live

@@ -59,7 +59,9 @@ TEST(chain_route_buffer_fill_decodes_vnum_descriptor) {
     ud[1] = 0x00100000;
     ud[2] = 0x00000001;
     ud[3] = 0x20077fac;
-    const auto route = RouteChainPass(PlanWithPs(0x16da9f100ull, ud));
+    auto plan = PlanWithPs(0x16da9f100ull, ud);
+    plan.color0.info = 0x8828;
+    const auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kBufferFill);
     CHECK_EQ(route.scalarAddr, 0xc8e8a290ull);
     CHECK_EQ(route.scalarBytes, size_t{16});
@@ -296,7 +298,7 @@ TEST(chain_route_atlas_float_reader_uses_host_target) {
     plan.primitiveType = 4;
     CHECK(CanExecuteHdrAtlasDraw(plan, true));
     CHECK(!CanExecuteHdrAtlasDraw(plan, false));
-    plan.primitiveType = 13;
+    plan.primitiveType = 0x13;
     CHECK(!CanExecuteHdrAtlasDraw(plan, true));
     plan.vertexCount = 4;
     plan.primitiveType = 6;
@@ -452,6 +454,10 @@ TEST(chain_route_display_writer_accepts_both_boot_identities) {
     route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kDisplayWriter);
     CHECK_EQ(route.inputPage, 0x1855900ull);
+    plan.color0.info = 0x40f30;
+    plan.color0.width = 960;
+    plan.color0.height = 540;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
 TEST(chain_route_ldr_fill_routes_through_its_family) {
@@ -466,6 +472,8 @@ TEST(chain_route_ldr_fill_routes_through_its_family) {
     auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kBufferFill);
     CHECK_EQ(route.scalarAddr, 0xc8eb2390ull);
+    plan.color0.info = 0;  // Stale base and dimensions, no color attachment.
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
 TEST(chain_route_ldr_copy_names_entry_and_descriptor_table) {
@@ -546,6 +554,15 @@ TEST(chain_route_ui_draw_covers_unknown_content_passes) {
     plan.psProgramAddress = 0x1799e9100ull;
     plan.userDataPs[0] = 0x01797c00;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUiDraw);
+    plan.mrt1BasePage = 0x17a1f00;
+    plan.color1.info = 0x8830;
+    plan.colorTargetMask = 0xc37;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.colorTargetMask = 0x7;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUiDraw);
+    plan.color0.info = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.color0.info = 0x8828;
     // Self-target sampling stays unroutable.
     plan.mrtBasePage = 0x01797c00;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
@@ -558,6 +575,23 @@ TEST(chain_route_ui_draw_covers_unknown_content_passes) {
     plan.userDataPs[3] = 0;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
+TEST(chain_route_ui_rg16f_fetch_binds_the_pixel_scalar_buffer) {
+    using namespace fl::gpu;
+    const uint32_t ud[16] = {0xeb2000, 0x1c400000, 0x710dc77f, 0x94000924,
+                             0xffe000, 0, 0, 0, 0x892, 0xfff000, 0x05000000, 0,
+                             0x10000000, 0x00100000, 7, 0x20077fac};
+    auto plan = PlanWithPs(0x16da96100ull, ud);
+    plan.primitiveType = 4;
+    plan.color0.info = 0x40714;
+    plan.mrtBasePage = 0x1855900;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kUiDraw);
+    CHECK_EQ(route.scalarAddr, 0x10000000ull);
+    CHECK_EQ(route.scalarBytes, 48u);
+    plan.userDataPs[14] = 2;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
 TEST(chain_route_preserves_only_the_sampled_quad_atlas_level) {
     fl::gpu::DrawPlan plan{};
     plan.psProgramAddress = 0x16da98f00ull;

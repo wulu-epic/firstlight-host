@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <span>
 
 #include "shaders/gcn_decode.h"
 
@@ -80,6 +81,7 @@ struct GcnInst {
 // Decode one full instruction (operands + control) from the stream.
 // Returns lengthDwords = base length + any consumed literal dword.
 GcnInst DecodeInstruction(const uint32_t* code, uint32_t maxDwords);
+bool UsesScalarBufferLoads(std::span<const uint32_t> code);
 
 // Walk an instruction stream until S_ENDPGM (SOPP opcode 1); returns
 // the dword index of the s_endpgm, or maxDwords when none. Literal

@@ -14,6 +14,14 @@ using fl::shaders::GcnInst;
 using fl::shaders::OperandField;
 using fl::shaders::WalkInstructionsToEndpgm;
 
+TEST(gcn_scalar_buffer_use_distinguishes_loads_from_literals_and_fetches) {
+    const uint32_t plain[] = {0xbeeb03ff, 0xc284051c, 0xebf32000,
+                              0x80000100, 0xbf810000};
+    const uint32_t scalar[] = {0xc284051c, 0xbf810000};
+    CHECK(!fl::shaders::UsesScalarBufferLoads(plain));
+    CHECK(fl::shaders::UsesScalarBufferLoads(scalar));
+}
+
 TEST(gcn_inst_g12_vop2_add_reads_sgpr_and_vgpr) {
     // Captured #22 VS d024: V_ADD_F32 v22, s24, v5. In this VOP2
     // form src0 is a 9-bit SGPR-capable selector; src1 is a VGPR selector.
