@@ -156,16 +156,21 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Oracle-compare the G12-528 captures (`logs/g12_528_run2`, `run4`)
-   against real PS4 title/difficulty captures (user-supplied) and fix
-   any visible divergence (the grain, the logo glow, label positions).
-2. The New Game selection gate (G12-528 run3): after Cross on a
+1. Revive the scene-image chain (the visually-named backdrop): the
+   compositor `PS 16dab0500` (needs 11 images + 5 samplers, renders
+   through a separate output), the fullscreen R16 `185ff80` (reads
+   zero), the 48x27 gather `17a1e80` (zero), the HDR blend
+   `16da8fe00`, and the scene coverage in `17a1f00` (~2,700 nonzero
+   RGB). The PS4 oracle shows this chain IS the missing title scene
+   (Delsin + Fetch, the skyline, the Space Needle, the city glow).
+2. Menu furniture: the highlighted NEW GAME underline and the bottom
+   `CONFIRM/BACK` hint bar (both visible in the PS4 captures).
+3. The intro-narration subtitles: white engine-drawn text over the
+   splash video (the PS4 boot shows them; our path is untested).
+4. The New Game selection gate (G12-528 run3): after Cross on a
    difficulty, three `[loaderwatch]` gate requests park at phase=0
    result=0 step=0 for the whole session - find what should complete
    them (the fios2/worklist shape of the G12-482-483 arc).
-3. The compositor `PS 16dab0500` fullscreen R16 output (`185ff80`) and
-   the 48x27 gather (`17a1e80`) still read zero; determine whether they
-   feed the visible title or only later scenes before sinking time.
 
 ## Retrieval map
 
