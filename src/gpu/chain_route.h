@@ -84,11 +84,26 @@ constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
 constexpr uint64_t kTitleHalfResGuestPage = 0x17d9c00;
 // The guest reuses this page for a full-resolution BGRA display pass.
 constexpr uint64_t kTitleHalfResHostPage = uint64_t{1} << 32 | kTitleHalfResGuestPage;
+constexpr uint64_t kTitleHdrPostPs = 0x16dab0e00ull;
 
 inline bool IsTitleHalfResWriter(const DrawPlan& plan) {
     return plan.psProgramAddress == kDisplayWriterPsB && plan.vsProgramAddress == 0x16da9b000ull &&
         plan.mrtBasePage == kTitleHalfResGuestPage && plan.color0.info == 0x40f30 &&
         plan.color0.width == 960 && plan.color0.height == 540 && plan.vertexCount == 3;
+}
+
+inline bool IsTitleHdrBlend(const DrawPlan& plan) {
+    return plan.psProgramAddress == 0x16da8fe00ull && plan.vsProgramAddress == 0x16da99200ull &&
+        plan.mrtBasePage == 0x17c9d00 && plan.color0.info == 0x40f30 &&
+        plan.color0.width == 1920 && plan.color0.height == 1080 && plan.vertexCount == 3 &&
+        plan.blendControl == 0x40000504;
+}
+
+inline bool IsTitleHdrBloom(const DrawPlan& plan) {
+    return plan.psProgramAddress == 0x16da92a00ull && plan.vsProgramAddress == 0x16da9e100ull &&
+        plan.mrtBasePage == 0x17c9d00 && plan.color0.info == 0x40f30 &&
+        plan.color0.width == 1920 && plan.color0.height == 1080 && plan.vertexCount == 3 &&
+        plan.blendControl == 0x40000101;
 }
 
 }  // namespace fl::gpu

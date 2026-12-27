@@ -308,6 +308,7 @@ class VulkanDrawRenderer {
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
   bool BindChainDescriptorTable(std::span<const uint32_t> descriptors);
+  bool EnsureTransparentBorderSampler();
   // The UI frame consumes more than 32 distinct pages once the display
   // writer's second attachment and its downstream targets are admitted.
   static constexpr int kChainTargets = 48;

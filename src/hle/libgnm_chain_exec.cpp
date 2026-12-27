@@ -714,7 +714,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         using ChainPassResult = fl::gpu::VulkanDrawRenderer::ChainPassResult;
         if (outcome == ChainPassResult::kDeferredInputs) continue;
         if (outcome == ChainPassResult::kUnsupportedShader &&
-            route.cls == fl::gpu::ChainPassClass::kUiDraw) {
+            (route.cls == fl::gpu::ChainPassClass::kUiDraw ||
+             plan.psProgramAddress == fl::gpu::kTitleHdrPostPs)) {
             // This fallback class admits unclassified shaders. A rejected
             // translation has not written the attachment or submitted work.
             continue;
@@ -844,7 +845,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             static bool r16PrefilterRead = false;
             const bool r16Prefilter = route.cls == fl::gpu::ChainPassClass::kAtlasHdr &&
                 route.texDataFormat == 2 && !std::exchange(r16PrefilterRead, true);
-            if (draw == 1 || pageFirst || r16Prefilter || (AtlasRouteTraceEnabled() &&
+            static bool hdrPostRead[2]{};
+            const bool hdrPost = plan.psProgramAddress == fl::gpu::kTitleHdrPostPs &&
+                !std::exchange(hdrPostRead[plan.mrtBasePage == 0x184b100], true);
+            static bool bloomRead = false;
+            const bool bloom = fl::gpu::IsTitleHdrBloom(plan) && !std::exchange(bloomRead, true);
+            if (draw == 1 || pageFirst || r16Prefilter || hdrPost || bloom || (AtlasRouteTraceEnabled() &&
                               (draw == 4 || draw == 16 || draw == 64 ||
                                draw == 512 || draw == 2048)) ||
                 (route.cls == fl::gpu::ChainPassClass::kComposite &&

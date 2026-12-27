@@ -37,12 +37,13 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
     const bool uiR32 = route.cls == ChainPassClass::kUiDraw &&
                        route.texDataFormat == 4 && route.texNumberFormat == 7 &&
                        route.texTileMode == 0;
+    const bool bloomBc6 = route.texDataFormat == 40 && IsTitleHdrBloom(job_.plan);
     size_t r8Bytes = 0;
     if (route.cls == ChainPassClass::kUiDraw && route.texDataFormat == 1) {
         const auto desc = DecodeGnmImageDescriptor(std::span(job_.plan.userDataPs).first<8>());
         if (desc) r8Bytes = UiLinearR8Bytes(*desc);
     }
-    if (!uiR32 && !r8Bytes && ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
+    if (!uiR32 && !r8Bytes && !bloomBc6 && ChainVulkanFormat(route.texDataFormat) == VK_FORMAT_UNDEFINED) {
         job_.failureStage = "unsupported atlas data format";
         return false;
     }
@@ -72,7 +73,8 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         chainTexMem_ = VK_NULL_HANDLE;
     }
     const VkFormat format = uiR32 ? VK_FORMAT_R32_SFLOAT :
-                            r8Bytes ? VK_FORMAT_R8_UNORM : ChainVulkanFormat(route.texDataFormat);
+                            r8Bytes ? VK_FORMAT_R8_UNORM :
+                            bloomBc6 ? VK_FORMAT_BC6H_UFLOAT_BLOCK : ChainVulkanFormat(route.texDataFormat);
     if (uiR32) {
         if (!AllocImage(route.texWidth, route.texHeight, format,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -101,8 +103,9 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
         *outBytes = 0;
         return true;
     }
-    const auto blocks = r8Bytes ? std::optional<GnmImageFormatInfo>{{1, 1, 1}} :
-                                  DescribeGnmImageFormat(route.texDataFormat, 0);
+    auto blocks = DescribeGnmImageFormat(route.texDataFormat, 0);
+    if (r8Bytes) blocks = GnmImageFormatInfo{1, 1, 1};
+    if (bloomBc6) blocks = GnmImageFormatInfo{4, 4, 16};
     if (!blocks) {
         job_.failureStage = "atlas format description";
         return false;

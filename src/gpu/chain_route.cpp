@@ -67,6 +67,21 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     ChainRoute route{};
     route.targetPage = plan.mrtBasePage;
     const auto ud = std::span(plan.userDataPs).first<16>();
+    if (plan.psProgramAddress == kTitleHdrPostPs && plan.vsProgramAddress == 0x16da9d300ull &&
+        plan.kind == DrawKind::Auto && plan.primitiveType == 4 && plan.vertexCount == 3 &&
+        plan.color0.width == 960 && plan.color0.height == 540 && plan.color0.info == 0x40f30 &&
+        (plan.mrtBasePage == 0x184b100 || plan.mrtBasePage == 0x1877a00)) {
+        const auto source = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!source || (source->baseAddress >> 8) != kTitleHalfResGuestPage ||
+            source->width != 960 || source->height != 540 || source->type != 9 ||
+            source->dataFormat != 12 || source->numberFormat != 7 || table < 0x1000000)
+            return route;
+        route.cls = ChainPassClass::kLdrCopy;
+        route.inputPage = kTitleHalfResHostPage;
+        route.descPtrAddr = table;
+        return route;
+    }
     if (plan.psProgramAddress == kVideoPresentPs) {
         // The inline T# ud0..7 names the Y plane (256B-page form).
         const auto yT = DecodeGnmImageDescriptor(ud.first<8>());

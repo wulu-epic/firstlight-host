@@ -16,6 +16,7 @@
 #include "../hle/libgnm_queue.h"
 #include "gpu/gnm_image_descriptor.h"
 #include "gpu/nonzero_scan.h"
+#include "gpu/ui_texture_source.h"
 
 namespace fl::gpu {
 namespace {
@@ -357,15 +358,25 @@ bool VulkanDrawRenderer::RecordProduceUploads(const ChainRoute& route) {
 // The live/owned slot law and the swap law are the writer's.
 bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                                                  VkImageView* outEntryView) {
+    const bool titlePost = job_.psAddr == kTitleHdrPostPs;
+    const size_t tableBytes = titlePost ? 48 * sizeof(uint32_t) : kProduceS2Bytes;
+    const int slotCount = titlePost ? 5 : 6;
     if (route.descPtrAddr < 0x1000000ull ||
-        !fl::hle::ReadableRange(route.descPtrAddr, 256)) {
+        !fl::hle::ReadableRange(route.descPtrAddr, tableBytes)) {
         job_.failureStage = "copy table unreadable";
         return false;
     }
     uint32_t blocks[64] = {};
     std::memcpy(blocks,
                 reinterpret_cast<const void*>(route.descPtrAddr),
-                sizeof(blocks));
+                tableBytes);
+    if (titlePost && (blocks[32] != 0x892 || blocks[33] != 0xfff000 ||
+        blocks[34] != 0x05000000 || blocks[35] != 0 ||
+        blocks[36] != 0x892 || blocks[37] != 0xfff000 ||
+        blocks[38] != 0x06500000 || blocks[39] != 0)) {
+        job_.failureStage = "HDR post sampler descriptors";
+        return false;
+    }
     const auto entry = DecodeGnmImageDescriptor(
         std::span<const uint32_t, 8>(job_.plan.userDataPs, 8));
     if (!entry || entry->type != 9) {
@@ -386,10 +397,13 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                                              // slot5, t16->b7 slot3,
                                              // t24->b6 slot4, t32->b12
                                              // slot2
-    for (int i = 0; i < 5; ++i) {
+    constexpr int titlePostWords[] = {24, 0, 16, 8};
+    for (int i = 0; i < slotCount - 1; ++i) {
+        const int wordOffset = titlePost ? titlePostWords[i] : wordOffs[i];
         auto d = DecodeGnmImageDescriptor(
-            std::span<const uint32_t, 8>(blocks + wordOffs[i], 8));
+            std::span<const uint32_t, 8>(blocks + wordOffset, 8));
         if (!d || (d->type != 9 && d->type != 10) ||
+            (titlePost && (d->type != 9 || d->depth != 1 || d->baseLevel || d->lastLevel)) ||
             (d->type == 10 &&
              (d->width > 8 || d->height > 8 || d->depth > 8))) {
             job_.failureStage = "copy table T#";
@@ -404,7 +418,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                    d->width, d->height, d->depth, d->dataFormat,
                    d->numberFormat);
         }
-        descs[slotFor[i]] = *d;
+        descs[titlePost ? i + 1 : slotFor[i]] = *d;
     }
     std::memset(copyLive_, 0, sizeof(copyLive_));
     size_t stageNeed = 0;
@@ -418,7 +432,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         bool tiled;
     };
     Upload uploads[6] = {};
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < slotCount; ++i) {
         const auto& d = descs[i];
         const VkFormat format =
             ProduceVkFormat(d.dataFormat, d.numberFormat);
@@ -428,7 +442,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             job_.failureStage = "copy slot format";
             return false;
         }
-        const uint64_t page = d.baseAddress >> 8;
+        const uint64_t page = titlePost && i == 0 ? route.inputPage : d.baseAddress >> 8;
         auto* live = FindChainTarget(page);
         const bool liveOk = live != nullptr && live->valid &&
                             page != job_.chainTargetPage &&
@@ -475,6 +489,29 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             }
             continue;
         }
+        if (titlePost && i < 3) {
+            job_.deferredInputs = !live || !live->valid;
+            job_.failureStage = "HDR post live texture unavailable";
+            static bool logged[3]{};
+            if (!logged[i]) {
+                logged[i] = true;
+                FL_LOG("[title-hdr-post] missing slot=%d guest=%llx host=%llx valid=%d expected=%d",
+                       i, static_cast<unsigned long long>(d.baseAddress >> 8),
+                       static_cast<unsigned long long>(page), live && live->valid, format);
+            }
+            return false;
+        }
+        if (titlePost && i == 4) {
+            const size_t padded = UiTiledR32PaddedBytes(d.dataFormat, d.numberFormat,
+                d.tileMode, d.width, d.height, d.pitch);
+            size_t first = 0;
+            if (!padded || !fl::hle::ReadableRange(d.baseAddress, padded) ||
+                FirstNonZero(reinterpret_cast<const void*>(d.baseAddress), padded, &first)) {
+                job_.deferredInputs = true;
+                job_.failureStage = "HDR post tiled R32 source not available";
+                return false;
+            }
+        }
         auto& slot = copyOwned_[i];
         if (slot.img != VK_NULL_HANDLE &&
             (slot.addr != d.baseAddress || slot.w != d.width ||
@@ -505,6 +542,9 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                 vi.components = {
                     VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
                     VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
+            } else if (titlePost && s == std::array<uint32_t, 4>{4, 4, 4, 4}) {
+                vi.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
+                                 VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
             }
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
                                    0, 1};
@@ -559,7 +599,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             }
             produceStageBytes_ = stageNeed;
         }
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < slotCount; ++i) {
             const auto& u = uploads[i];
             if (u.addr == 0) continue;
             std::memcpy(
@@ -581,6 +621,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                     static_cast<unsigned long long>(u.addr), u.w,
                     u.h, u.pitch, nonzeroOffset);
                 job_.failureStage = "copy tiled input nonzero";
+                job_.deferredInputs = titlePost;
                 return false;
             }
         }
@@ -593,15 +634,25 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         Menu11Buffer* buf;
         const char* stage;
     };
-    const VSite vsites[2] = {{52, &writerS11_, "copy s11 range"},
-                             {48, &copyS10_, "copy s10 range"}};
+    const VSite vsites[2] = {{titlePost ? 44 : 52, &writerS11_, "copy s11 range"},
+                             {titlePost ? 40 : 48, &copyS10_, "copy s10 range"}};
     for (const auto& v : vsites) {
         const uint64_t addr =
             static_cast<uint64_t>(blocks[v.wordOff]) |
             (static_cast<uint64_t>(blocks[v.wordOff + 1] & 0xFFu)
              << 32);
-        if (addr < 0x1000000ull ||
-            !fl::hle::ReadableRange(addr, kProduceS2Bytes)) {
+        size_t bytes = kProduceS2Bytes;
+        if (titlePost) {
+            const auto desc = DecodeGnmBufferDescriptor(
+                std::span<const uint32_t, 4>(blocks + v.wordOff, 4));
+            const size_t required = (v.wordOff == 44 ? 22 : 48) * sizeof(uint32_t);
+            if (!desc || desc->ByteSize() < required || desc->ByteSize() > bytes) {
+                job_.failureStage = v.stage;
+                return false;
+            }
+            bytes = static_cast<size_t>(desc->ByteSize());
+        }
+        if (addr < 0x1000000ull || !fl::hle::ReadableRange(addr, bytes)) {
             job_.failureStage = v.stage;
             return false;
         }
@@ -624,8 +675,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                 return false;
             }
         }
-        std::memcpy(v.buf->mapped, reinterpret_cast<const void*>(addr),
-                    kProduceS2Bytes);
+        std::memcpy(v.buf->mapped, reinterpret_cast<const void*>(addr), bytes);
     }
     // The table texel (binding 8) shares the writer's produceS2_
     // (also re-memcpy'd per pass).
@@ -648,9 +698,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             return false;
         }
     }
-    std::memcpy(produceS2Map_,
-                reinterpret_cast<const void*>(route.descPtrAddr),
-                kProduceS2Bytes);
+    std::memcpy(produceS2Map_, blocks, tableBytes);
 
     // The descriptor writes. b0 (the entry) rides EnsureChainInputs's
     // inputView slot; the rest land here.
@@ -658,7 +706,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
     VkDescriptorImageInfo infos[6] = {};
     VkWriteDescriptorSet writes[10] = {};
     int n = 0;
-    for (int i = 1; i < 6; ++i) {
+    for (int i = 1; i < slotCount; ++i) {
         infos[i].imageView = copyViews_[i];
         infos[i].imageLayout =
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -670,15 +718,22 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         writes[n].pImageInfo = &infos[i];
         ++n;
     }
-    VkDescriptorImageInfo smpInfo{};
-    smpInfo.sampler = sampler_;
-    for (const int b : {9, 14}) {
+    VkDescriptorImageInfo samplers[2]{};
+    samplers[0].sampler = titlePost ? menu11Point_ : sampler_;
+    samplers[1].sampler = titlePost ? menu11Linear_ : sampler_;
+    if (!samplers[0].sampler || !samplers[1].sampler) {
+        job_.deferredInputs = titlePost;
+        job_.failureStage = "HDR post samplers pending";
+        return false;
+    }
+    constexpr int samplerBindings[] = {9, 14};
+    for (size_t i = 0; i < std::size(samplers); ++i) {
         writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[n].dstSet = dset_;
-        writes[n].dstBinding = b;
+        writes[n].dstBinding = samplerBindings[i];
         writes[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
         writes[n].descriptorCount = 1;
-        writes[n].pImageInfo = &smpInfo;
+        writes[n].pImageInfo = &samplers[i];
         ++n;
     }
     writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -717,15 +772,9 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     const bool isQuad = route.cls == ChainPassClass::kUiQuad;
     const bool isGlyph = isQuad && plan.psProgramAddress == kUiGlyphPs;
     const bool hasFourth = isRoot || (isQuad && !isGlyph);
-    if (isGlyph && glyphBorderSampler_ == VK_NULL_HANDLE) {
-        VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
-        sampler.addressModeU = sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        sampler.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-        if (rt_.vkCreateSampler(device_, &sampler, nullptr, &glyphBorderSampler_) != VK_SUCCESS) {
-            job_.failureStage = "glyph atlas sampler";
-            return false;
-        }
+    if (isGlyph && !EnsureTransparentBorderSampler()) {
+        job_.failureStage = "glyph atlas sampler";
+        return false;
     }
     const auto entry = DecodeGnmImageDescriptor(
         std::span<const uint32_t, 8>(plan.userDataPs, 8));
@@ -1182,7 +1231,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
 // UNDEFINED -> TRANSFER_DST -> SHADER_READ barrier chain as the
 // producer, in the same slot order the ensure pass staged.
 bool VulkanDrawRenderer::RecordDisplayCopyUploads() {
-    for (int i = 0; i < 6; ++i) {
+    const int slotCount = job_.psAddr == kTitleHdrPostPs ? 5 : 6;
+    for (int i = 0; i < slotCount; ++i) {
         const auto& s = copyOwned_[i];
         if (s.img == VK_NULL_HANDLE) continue;
         const size_t bytes = RowBytes(s.pitch, s.format) * s.h;

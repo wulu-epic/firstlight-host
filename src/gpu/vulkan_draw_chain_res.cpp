@@ -233,6 +233,8 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
   VkDescriptorImageInfo smpInfo{};
   smpInfo.sampler = route.cls == ChainPassClass::kUiQuad && job_.psAddr == kUiGlyphPs
       ? glyphBorderSampler_ : sampler_;
+  if (route.cls == ChainPassClass::kLdrCopy && job_.psAddr == kTitleHdrPostPs)
+    smpInfo.sampler = job_.plan.userDataPs[10] == 0x05000000 ? menu11Point_ : menu11Linear_;
   writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   writes[1].dstSet = dset_;
   writes[1].dstBinding = 1;
@@ -333,4 +335,12 @@ bool VulkanDrawRenderer::BindChainDescriptorTable(std::span<const uint32_t> desc
   return true;
 }
 
+bool VulkanDrawRenderer::EnsureTransparentBorderSampler() {
+  if (glyphBorderSampler_ != VK_NULL_HANDLE) return true;
+  VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+  sampler.addressModeU = sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+  sampler.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+  return rt_.vkCreateSampler(device_, &sampler, nullptr, &glyphBorderSampler_) == VK_SUCCESS;
+}
 }  // namespace fl::gpu
