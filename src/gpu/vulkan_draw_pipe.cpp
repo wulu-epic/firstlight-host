@@ -317,6 +317,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,
          psWords.size());
   if (!vsOk || !psOk) {
+    job_.unsupportedShader = true;
     FL_LOG("[g5-draw] translate failed vs=%llx ps=%llx",
            static_cast<unsigned long long>(vsAddr),
            static_cast<unsigned long long>(psAddr));

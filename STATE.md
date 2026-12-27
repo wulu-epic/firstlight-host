@@ -3,17 +3,16 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-488. Clang and MSVC CTest pass 5/5 on G12-487.
+- **Last synced:** G12-491. Clang and MSVC CTest pass 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
   the FL_G11_PEEL one-iteration workaround.
-- **Milestone:** G12-445/446 present recognizable title artwork. Luna
-  identifies the skull and magenta bandana in the actual window. The
-  direct indexed draw changes 1,855,895 RGB pixels on `ebd700`. No menu
-  labels or controls are recognizable. G12-455 measured 33 pipeline builds
-  per boot after the cache fix, down from 12,269 in G12-452.
+- **Milestone:** G12-491 presents the readable `inFAMOUS FIRST LIGHT` logo
+  in the owned window. The loaded-scene indexed draw changes 206,082 RGB
+  pixels on `ebd700`. Luna verifies no readable prompts or menu items after
+  Cross. G12-445/446 previously presented the skull artwork.
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
@@ -53,6 +52,10 @@ G12-487 binds the RG16F pass's PS scalars and omits its unused VS scalar
 upload. It reads back 1,435,395 nonzero halfwords from `1855900`.
 G12-488 avoids mistaking the 960×540 HDR pass at `PS 16da91000` for the
 BGRA display writer. The next generic pass also had an invalid color slot.
+G12-491 skips pre-submit translation rejections for generic UI draws and
+executes the loaded-scene indexed logo. Direct quad `PS 16da89000` samples
+the nonzero Morton-tiled font `16d3800` and icon atlas `16d2800`. It has
+no host submission yet. Guest `17a1f00` still reads zero.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -129,10 +132,10 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Check the new fullscreen pass and indexed scene draws for MRT1 exports,
-   then render the verified producers into the host `17a1f00` target.
-2. Trace that target through composite and present. Use the owned window
-   capture and guest Cross log to verify actual controls.
+1. Render the direct glyph quads into `ebd700` using their guest shaders,
+   four-buffer vertex fetch, and verified font and icon atlases.
+2. Render the verified MRT1 producers into `17a1f00` and check the composite
+   in an owned window capture before and after Cross.
 3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
    (33 builds/boot). Profile the per-frame cost: each chain pass runs
    synchronously through PostJob (CV wait) with a queue wait idle +

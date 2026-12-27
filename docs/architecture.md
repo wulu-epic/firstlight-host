@@ -68,6 +68,9 @@ Draws with an enabled second attachment require a program-specific route.
 The display-writer route checks for a BGRA8 output because guest shader
 addresses may also hold shaders for HDR outputs. Generic UI vertex shaders
 bind the scalar buffer when their instructions use it.
+Generic UI translation rejections leave the attachment untouched and let
+later draws execute. The indexed title path matches the measured programs
+by code hash and reads the atlas dimensions from the guest descriptor.
 
 **Pump doctrine (sessions 41-42, ADR-025 + the G12-143..147 amendment):**
 guest code may run only on guest threads, so completions pump from the

@@ -95,6 +95,9 @@ class VulkanDrawRenderer {
   // page. The route (chain_route.h) names the pass's own resource
   // surface; |route.uvAddr| is resolved by the caller (it reads the
   // guest's ud12 block).
+  enum class ChainPassResult { kRendered, kUnsupportedShader, kFailed };
+  ChainPassResult TryRenderChainPass(const DrawPlan& plan, const ChainRoute& route,
+                                    UiQuadDraw quad = {});
   bool RenderChainPass(const DrawPlan& plan, const ChainRoute& route, UiQuadDraw quad = {});
   // G12-207: the movie quad joins the chain - the decoded I420
   // surface converts to BGRA on the caller's side and uploads into a
@@ -261,6 +264,7 @@ class VulkanDrawRenderer {
     uint64_t chainTargetPage = 0;
     size_t outBytes = 0;
     bool rawR32 = false;
+    bool unsupportedShader = false;
     const char* failureStage = nullptr;  // diagnostic-only chain failure tag
     bool ok = false;
   };

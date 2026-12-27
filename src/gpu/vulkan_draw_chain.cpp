@@ -84,15 +84,20 @@ void LogAtlasFailureOnce(const DrawPlan& plan, const ChainRoute& route,
 
 bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
                                          const ChainRoute& route, UiQuadDraw quad) {
+  return TryRenderChainPass(plan, route, std::move(quad)) == ChainPassResult::kRendered;
+}
+
+VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
+    const DrawPlan& plan, const ChainRoute& route, UiQuadDraw quad) {
   if (!alive()) {
     LogAtlasFailureOnce(plan, route, "renderer not alive", chainCount_,
                         kChainTargets, stageBytes());
-    return false;
+    return ChainPassResult::kFailed;
   }
   if (dormant()) {
     LogAtlasFailureOnce(plan, route, "renderer dormant", chainCount_,
                         kChainTargets, stageBytes());
-    return false;
+    return ChainPassResult::kFailed;
   }
   std::lock_guard<std::mutex> submitLock(submitM_);
   {
@@ -108,7 +113,8 @@ bool VulkanDrawRenderer::RenderChainPass(const DrawPlan& plan,
     job_.chainTargetPage = plan.mrtBasePage;
     job_.route = route;
   }
-  return PostJob();
+  if (PostJob()) return ChainPassResult::kRendered;
+  return job_.unsupportedShader ? ChainPassResult::kUnsupportedShader : ChainPassResult::kFailed;
 }
 
 bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,

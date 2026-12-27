@@ -11,6 +11,7 @@
 #include "gpu/vulkan_draw.h"
 #include "hle/libgnm_shblob.h"
 #include "hle/libgnm_queue.h"
+#include "shaders/shader_cache.h"
 
 namespace fl::gpu {
 namespace {
@@ -34,8 +35,8 @@ std::vector<uint8_t> DetileBc3(std::span<const uint8_t> tiled, uint32_t width, u
     return linear;
 }
 
-std::vector<uint32_t> IndexedVertexProgram(const DrawPlan& plan, GuestComputeMemory& memory) {
-    const auto program = GuestShader(plan.vsProgramAddress);
+std::vector<uint32_t> IndexedVertexProgram(const DrawPlan& plan, GuestComputeMemory& memory,
+                                           std::span<const uint32_t> program) {
     if (program.size() < 4 || program[2] != 0xbe802100u) return {};
     const uint64_t fetchAddress = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
     uint32_t fetch[12]{};
@@ -96,8 +97,15 @@ void TraceIndexedUi(const fl::gpu::DrawPlan& plan) {
 
 bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     if (!UiComputeExecutionEnabled() || plan.kind != DrawKind::Indexed || plan.indexType != 0 ||
-        plan.primitiveType != 4 || plan.vsProgramAddress != 0x1799e8900ull || plan.psProgramAddress != 0x1799e9100ull ||
+        plan.primitiveType != 4 ||
         plan.vertexCount != 6 || plan.maxIndexCount < plan.vertexCount || plan.mrtBasePage != 0xebd700) return false;
+    // The loaded title scene uses the same VS and a premultiplied variant
+    // of the PS, both at new guest addresses. Their bindings match.
+    const auto vs = GuestShader(plan.vsProgramAddress);
+    const auto ps = GuestShader(plan.psProgramAddress);
+    const auto psHash = shaders::ShaderHash(ps.data(), ps.size());
+    if (shaders::ShaderHash(vs.data(), vs.size()) != 0x6a663ca71dfe3bccull ||
+        (psHash != 0x132476fc3c9ae14dull && psHash != 0x4b9a9cc8b0b9964eull)) return false;
     GuestComputeMemory memory;
     std::array<uint32_t, 3> packed{};
     if (!memory.Read(plan.indexAddress, packed)) return false;
@@ -106,7 +114,7 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
         indices[i] = (packed[i / 2] >> ((i & 1) * 16)) & 0xffffu;
     const uint32_t vertexCount = *std::max_element(indices.begin(), indices.end()) + 1;
     if (vertexCount > 64) return false;
-    const auto program = IndexedVertexProgram(plan, memory);
+    const auto program = IndexedVertexProgram(plan, memory, vs);
     std::vector<shaders::VertexExports> vertices(vertexCount);
     const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
     if (result.failure) {
@@ -124,10 +132,13 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     if (draw.texels.empty()) return false;
     const auto image = DecodeGnmImageDescriptor(std::span(plan.userDataPs).first<8>());
     const auto scalar = DecodeGnmBufferDescriptor(std::span(plan.userDataPs).subspan<12, 4>());
-    if (!image || image->baseAddress != 0x1797c0000ull || image->width != 1024 || image->height != 1024 ||
-        image->pitch != 1024 || image->tileMode != 13 || image->dataFormat != 37 || image->numberFormat != 0 ||
+    if (!image || !image->baseAddress || image->width != 1024 ||
+        (image->height != 512 && image->height != 1024) || image->pitch != image->width ||
+        image->tileMode != 13 || image->type != 9 || image->depth != 1 ||
+        image->dataFormat != 37 || image->numberFormat != 0 ||
         !scalar || scalar->ByteSize() < 59 * 4 || scalar->ByteSize() > 256) return false;
-    std::vector<uint32_t> tiled(1024 * 1024 / 4);
+    // BC3 is 16 bytes per 4-by-4 block. Both measured images are aligned.
+    std::vector<uint32_t> tiled(size_t{image->width} * image->height / 4);
     if (!memory.Read(image->baseAddress, tiled)) return false;
     draw.linearTexture = DetileBc3(std::span(reinterpret_cast<const uint8_t*>(tiled.data()), tiled.size() * 4),
                                   image->width, image->height);
@@ -162,7 +173,9 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     std::vector<uint32_t> before(measure ? size_t{w} * h : 0);
     const bool haveBefore = measure && renderer.ChainReadback(route.targetPage, before.data(), before.size() * 4, w, h);
     const bool submitted = renderer.RenderChainPass(plan, route, std::move(draw));
-    FL_LOG("[g12-indexed-draw] target=%x submitted=%d", plan.mrtBasePage, submitted);
+    FL_LOG("[g12-indexed-draw] target=%x ps=%llx texture=%llx submitted=%d", plan.mrtBasePage,
+           static_cast<unsigned long long>(plan.psProgramAddress),
+           static_cast<unsigned long long>(image->baseAddress), submitted);
     if (measure && submitted) {
         measured = true;
         std::vector<uint32_t> after(before.size());

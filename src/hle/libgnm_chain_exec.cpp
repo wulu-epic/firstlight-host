@@ -692,7 +692,15 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             continue;
         }
         route.uvAddr = uvAddr;
-        if (!renderer.RenderChainPass(plan, route)) {
+        const auto outcome = renderer.TryRenderChainPass(plan, route);
+        using ChainPassResult = fl::gpu::VulkanDrawRenderer::ChainPassResult;
+        if (outcome == ChainPassResult::kUnsupportedShader &&
+            route.cls == fl::gpu::ChainPassClass::kUiDraw) {
+            // This fallback class admits unclassified shaders. A rejected
+            // translation has not written the attachment or submitted work.
+            continue;
+        }
+        if (outcome != ChainPassResult::kRendered) {
             static bool failLogged = false;
             if (!failLogged) {
                 FL_LOG("[g7-chain] pass failed mrt=%x vs=%llx ps=%llx",
