@@ -238,13 +238,15 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     int rendered = 0;
     uint64_t lastTarget = 0;
     bool sawHdrFilter = false;
+    bool drewTitleMrt1 = false;
     struct RenderedTrace { unsigned cls; uint64_t source; uint64_t target; uint64_t ps; };
     RenderedTrace renderedTrace[kMaxPasses]{};
     for (const auto& plan : plans) {
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan)) {
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan, drewTitleMrt1)) {
+            drewTitleMrt1 = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
             continue;

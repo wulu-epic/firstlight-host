@@ -131,7 +131,7 @@ namespace {
 
 bool CaptureExport(const GcnInst& i, const compute::Wave& wave, std::span<VertexExports> vertices) {
     const bool position = i.expTarget == 12;
-    if (i.expCompressed || (!position && (i.expTarget < 32 || i.expTarget > 36))) return false;
+    if (i.expCompressed || (!position && (i.expTarget < 32 || i.expTarget > 37))) return false;
     const uint32_t sources = uint32_t(i.hex >> 32);
     for (uint64_t active = wave.Exec(); active; active &= active - 1) {
         const unsigned lane = std::countr_zero(active);
@@ -249,11 +249,12 @@ ComputeResult ExecuteGcnVertex(std::span<const uint32_t> code,
                         false, firstVertex, vertices, memory, {});
 }
 
-static void AppendVertexTexels(std::vector<VertexTexel>& texels, const VertexExports& vertex) {
+static void AppendVertexTexels(std::vector<VertexTexel>& texels, const VertexExports& vertex,
+                              unsigned parameterCount) {
     auto position = vertex.position;
     position[1] ^= 0x80000000; // guest and Vulkan positive-height viewport Y
     texels.push_back(position);
-    texels.insert(texels.end(), vertex.parameters.begin(), vertex.parameters.end());
+    texels.insert(texels.end(), vertex.parameters.begin(), vertex.parameters.begin() + parameterCount);
 }
 
 std::vector<VertexTexel> ExpandQuadExports(std::span<const VertexExports> vertices) {
@@ -264,19 +265,21 @@ std::vector<VertexTexel> ExpandQuadExports(std::span<const VertexExports> vertic
     texels.reserve(vertices.size() / 4 * corners.size() * 6);
     for (size_t quad = 0; quad < vertices.size(); quad += 4) {
         for (const unsigned corner : corners) {
-            AppendVertexTexels(texels, vertices[quad + corner]);
+            AppendVertexTexels(texels, vertices[quad + corner], 5);
         }
     }
     return texels;
 }
 
 std::vector<VertexTexel> PackIndexedExports(std::span<const VertexExports> vertices,
-                                          std::span<const uint32_t> indices, uint8_t requiredOutputs) {
+                                          std::span<const uint32_t> indices, uint8_t requiredOutputs,
+                                          unsigned parameterCount) {
+    if (parameterCount > VertexExports{}.parameters.size()) return {};
     std::vector<VertexTexel> texels;
-    texels.reserve(indices.size() * 6);
+    texels.reserve(indices.size() * (parameterCount + 1));
     for (const uint32_t index : indices) {
         if (index >= vertices.size() || (vertices[index].written & requiredOutputs) != requiredOutputs) return {};
-        AppendVertexTexels(texels, vertices[index]);
+        AppendVertexTexels(texels, vertices[index], parameterCount);
     }
     return texels;
 }

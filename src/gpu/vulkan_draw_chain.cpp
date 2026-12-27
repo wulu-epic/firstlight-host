@@ -297,8 +297,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
                                              : "chain target creation");
   }
-  const bool preserveColor = target->valid && (route.cls == ChainPassClass::kUiDraw || prepared) &&
-      targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30));
+  const bool preserveColor = target->valid && (route.loadPreviousColor ||
+      ((route.cls == ChainPassClass::kUiDraw || prepared) &&
+       targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30))));
   if (preserveColor && !EnsureLoadRenderPass()) return fail("ui blend render pass");
   // The PS image input (binding 0): the pass-to-pass input target's
   // view, the atlas BC texture's view, or the Y plane (default).

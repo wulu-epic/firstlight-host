@@ -13,6 +13,7 @@ public:
 
 std::span<const uint32_t> GuestShader(uint64_t address);
 std::vector<uint32_t> InlineUiVertexFetch(std::span<const uint32_t> program,
-                                          uint64_t fetchAddress, GuestComputeMemory& memory);
+                                          uint64_t fetchAddress, GuestComputeMemory& memory,
+                                          bool extendedFetch = false);
 
 }  // namespace fl::gpu

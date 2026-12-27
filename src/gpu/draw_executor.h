@@ -55,7 +55,7 @@ struct DrawPlan {
     uint32_t indirectStartInstanceSgpr = 0;
     uint32_t userDataPs[16] = {};  // SH rel 0x0C..0x1B at draw time
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
-    uint32_t psInputControl[5] = {};  // CTX rel 0x191..0x195
+    uint32_t psInputControl[6] = {};  // CTX rel 0x191..0x196
     uint32_t psInputControlMask = 0;
     uint32_t psInputAddress = 0;    // SPI_PS_INPUT_ADDR
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)

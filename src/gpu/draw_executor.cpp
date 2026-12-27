@@ -291,7 +291,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                                (rel - 0x318) / 15, rel, static_cast<unsigned long long>(state_.vsProgramAddress),
                                static_cast<unsigned long long>(state_.psProgramAddress));
                 }
-                if (rel >= 0x191 && rel <= 0x195) {
+                if (rel >= 0x191 && rel - 0x191 < std::size(state_.psInputControl)) {
                     const unsigned slot = rel - 0x191;
                     state_.psInputControl[slot] = v;
                     state_.psInputControlMask |= 1u << slot;

@@ -52,7 +52,7 @@ class VulkanDrawRenderer;
 bool SubmitUiQuadDraw(VulkanDrawRenderer& renderer, const DrawPlan& plan, UiQuadDraw quad);
 bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 void TraceIndexedUi(const DrawPlan& plan);
-bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor);
 std::vector<uint8_t> DetileBcAtlas(std::span<const uint8_t> tiled, uint32_t width,
                                    uint32_t height, uint32_t blockSize);
 constexpr uint64_t kTitleMrt1Ps = 0x160001c00ull;

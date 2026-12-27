@@ -184,6 +184,11 @@ TEST(gcn_indexed_exports_preserve_guest_index_order_and_reject_missing_exports) 
     CHECK_EQ(packed[0][0], 2u);
     CHECK_EQ(packed[6][0], 0u);
     CHECK_EQ(packed[12][0], 0u);
+    vertices[2].parameters[5][0] = 0x80;
+    const auto sixParameters = fl::shaders::PackIndexedExports(vertices, indices, 7, 6);
+    CHECK_EQ(sixParameters.size(), 21u);
+    CHECK_EQ(sixParameters[6][0], 0x80u);
+    CHECK_EQ(sixParameters[7][0], 0u);
     vertices[2].written = 3;
     CHECK(fl::shaders::PackIndexedExports(vertices, indices, 7).empty());
 }

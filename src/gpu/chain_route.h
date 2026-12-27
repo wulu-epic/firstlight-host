@@ -62,6 +62,7 @@ struct ChainRoute {
     uint32_t texTileMode = 0;
     bool texSwapRedBlue = false;
     bool texPointSampler = false;
+    bool loadPreviousColor = false;
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);

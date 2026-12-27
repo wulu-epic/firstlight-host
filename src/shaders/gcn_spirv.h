@@ -88,6 +88,7 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
                         const VsSpirvIntr& iface,
                         std::vector<uint32_t>* out);
 
-void QuadExportVertexModule(uint32_t flatParameterMask, std::vector<uint32_t>* out);
+void QuadExportVertexModule(uint32_t flatParameterMask, std::vector<uint32_t>* out,
+                            uint32_t parameterCount = 5);
 
 }  // namespace fl::shaders
