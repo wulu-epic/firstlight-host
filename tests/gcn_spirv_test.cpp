@@ -2069,6 +2069,25 @@ TEST(gcn_spirv_ps_flow_selection_gets_private_merge) {
     CHECK_EQ(CountOpWord(m, 246), 0u);  // no loop: no OpLoopMerge
 }
 
+TEST(gcn_spirv_ps_flow_loop_branches_back_on_scc) {
+    using fl::shaders::DecodeInstruction;
+    const uint32_t code[] = {
+        0xbe800380, // s_mov_b32 s0, 0
+        0x81008100, // s_add_i32 s0, s0, 1
+        0xbf048200, // s_cmp_lt_i32 s0, 2
+        0xbf85fffd, // s_cbranch_scc1 back to d1
+        0xbf810000,
+    };
+    std::vector<GcnInst> instructions;
+    for (const uint32_t word : code) instructions.push_back(DecodeInstruction(&word, 1));
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(instructions.data(), static_cast<uint32_t>(instructions.size()),
+                             GcnSpirvIntr{}, &module));
+    CHECK_EQ(CountOpWord(module, 246), 1u); // OpLoopMerge
+    CHECK_EQ(CountOpWord(module, 250), 1u); // OpBranchConditional
+    CHECK_EQ(CountOpWord(module, 247), 0u); // no independent selection merge
+}
+
 TEST(gcn_spirv_ps_flow_rejects_unsupported_sopp) {
     for (uint32_t op : {3u, 23u, 24u, 25u, 26u}) {
         GcnInst inst{};

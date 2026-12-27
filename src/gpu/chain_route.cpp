@@ -363,13 +363,15 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         if (src && src->type == 9 && src->depth == 1 &&
             src->baseLevel == 0 && src->lastLevel == 0 &&
             page >= 0x100000ull && page != plan.mrtBasePage) {
-            if (plan.psProgramAddress == 0x16da96100ull) {
-                // This RG16F pass reads scalar dwords 0 through 11 from s12.
+            if (plan.psProgramAddress == 0x16da96100ull ||
+                plan.psProgramAddress == 0x16dab6300ull) {
+                // The gather pass reads dwords 16 through 19 of its inline V#.
+                const uint32_t scalarWords = plan.psProgramAddress == 0x16dab6300ull ? 20 : 12;
                 const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<12, 4>());
                 if (!scalar || scalar->baseAddress < 0x1000000ull ||
-                    scalar->ByteSize() < 12 * sizeof(uint32_t)) return route;
+                    scalar->ByteSize() < scalarWords * sizeof(uint32_t)) return route;
                 route.scalarAddr = scalar->baseAddress;
-                route.scalarBytes = 12 * sizeof(uint32_t);
+                route.scalarBytes = scalarWords * sizeof(uint32_t);
             }
             route.cls = ChainPassClass::kUiDraw;
             route.inputPage = page;

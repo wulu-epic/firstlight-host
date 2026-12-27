@@ -751,6 +751,15 @@ struct FlowEmitter {
                 }
                 default: cond = c.CondBool(126); break;  // 9 = execnz
                 }
+                if (!plan->loops.empty() && d == plan->loops[0].backEdge) {
+                    if (!peelLoop_) {
+                        const uint32_t branches[] = {cond, loopContinue, LabelFor(d + 1)};
+                        c.w.EmitVoidOp(kOpBranchConditional, branches, 3);
+                        terminated = true;
+                    }
+                    ++d;
+                    continue;
+                }
                 // A loop break joins the loop's declared merge block
                 // (shared by every break: legal). A plain conditional
                 // gets a private merge block, queued as a trampoline

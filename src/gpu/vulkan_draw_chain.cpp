@@ -726,6 +726,15 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       }
       return fail("ui effect second image missing or incompatible");
     }
+    if (combineSecond && (desc.baseAddress >> 8) == 0x17a1f00) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        FL_LOG("[title-mrt1] consumer ps=%llx source=17a1f00 target=%llx",
+               static_cast<unsigned long long>(job_.psAddr),
+               static_cast<unsigned long long>(job_.chainTargetPage));
+      }
+    }
     if (!combineSecond) {
       const size_t bytes = UiEffectTiledFootprint(desc.dataFormat, desc.numberFormat,
           desc.tileMode, desc.width, desc.height, desc.pitch);
