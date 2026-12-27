@@ -150,9 +150,9 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.descPtrAddr = descPtr;
         return route;
     }
-    if (plan.psProgramAddress == kLdrCombinePs ||
-        plan.psProgramAddress == kDisplayWriterPsA ||
-        plan.psProgramAddress == kDisplayWriterPsB) {
+    if ((plan.psProgramAddress == kLdrCombinePs ||
+         plan.psProgramAddress == kDisplayWriterPsA ||
+         plan.psProgramAddress == kDisplayWriterPsB) && !IsTitleHalfResWriter(plan)) {
         // The LDR display writers (G12-331): a producer-shape pass
         // whose descriptor table rides s12:s13. The measured inline
         // sampler signature (892/fff000/<lod>/0) gates the class -
@@ -374,7 +374,10 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
                 route.scalarBytes = scalarWords * sizeof(uint32_t);
             }
             route.cls = ChainPassClass::kUiDraw;
-            route.inputPage = page;
+            const bool halfResInput = page == kTitleHalfResGuestPage &&
+                src->width == 960 && src->height == 540 &&
+                src->dataFormat == 12 && src->numberFormat == 7;
+            route.inputPage = halfResInput ? kTitleHalfResHostPage : page;
             // The texture path: when the sampled page is not a live
             // chain target the executor uploads the guest texture
             // (the atlas law) - eb2000, the UI's static texture

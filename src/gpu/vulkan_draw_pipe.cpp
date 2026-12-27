@@ -209,6 +209,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {0, 0}, {16, 4}};
   static constexpr fl::shaders::PsResourceBinding kUiEffectScalars[] = {
       {12, 8}, {52, 11}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResImages[] = {{0, 0}, {20, 4}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResSamplers[] = {{8, 1}, {16, 9}};
+  static constexpr fl::shaders::PsResourceBinding kHalfResScalars[] = {
+      {12, 3}, {12, 8, 0, false, 5}, {12, 8, 0, false, 11}, {12, 8, 0, false, 16}};
   static constexpr fl::shaders::PsResourceBinding kUiThirdImages[] = {
       {0, 0}, {12, 4}};
   static constexpr fl::shaders::PsResourceBinding kUiThirdScalars[] = {
@@ -289,6 +293,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.images = kLdrRootImages;
       psIface.samplers = kLdrRootSamplers;
       psIface.scalarBuffers = kLdrRootScalars;
+    } else if (IsTitleHalfResWriter(job_.plan)) {
+      psIface.images = kHalfResImages;
+      psIface.samplers = kHalfResSamplers;
+      psIface.scalarBuffers = kHalfResScalars;
     } else if (psAddr == kDisplayWriterPsA ||
                psAddr == kDisplayWriterPsB) {
       psIface.images = kLdrWriterImages;

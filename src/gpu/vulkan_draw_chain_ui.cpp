@@ -99,6 +99,7 @@ bool VulkanDrawRenderer::EnsureUiFinalInputs(ChainTarget* source, ChainTarget* o
     auto* target = FindChainTarget(desc.baseAddress >> 8);
     if (!target || !target->valid || target == output || target->format != formats[i] ||
         target->w != static_cast<int>(desc.width) || target->h != static_cast<int>(desc.height)) {
+      job_.deferredInputs = !target || !target->valid;
       static bool logged[4]{};
       if (!logged[i]) {
         logged[i] = true;

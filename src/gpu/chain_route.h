@@ -80,5 +80,14 @@ constexpr uint64_t kLdrCopyPs = 0x16da80000ull;
 constexpr uint64_t kLdrCombinePs = 0x16da8c000ull;
 constexpr uint64_t kDisplayWriterPsA = 0x16da88700ull;
 constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
+constexpr uint64_t kTitleHalfResGuestPage = 0x17d9c00;
+// The guest reuses this page for a full-resolution BGRA display pass.
+constexpr uint64_t kTitleHalfResHostPage = uint64_t{1} << 32 | kTitleHalfResGuestPage;
+
+inline bool IsTitleHalfResWriter(const DrawPlan& plan) {
+    return plan.psProgramAddress == kDisplayWriterPsB && plan.vsProgramAddress == 0x16da9b000ull &&
+        plan.mrtBasePage == kTitleHalfResGuestPage && plan.color0.info == 0x40f30 &&
+        plan.color0.width == 960 && plan.color0.height == 540 && plan.vertexCount == 3;
+}
 
 }  // namespace fl::gpu

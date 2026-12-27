@@ -111,10 +111,11 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
     job_.kind = InputKind::Chain;
     job_.width = plan.color0.width;
     job_.height = plan.color0.height;
-    job_.chainTargetPage = plan.mrtBasePage;
+    job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage : plan.mrtBasePage;
     job_.route = route;
   }
   if (PostJob()) return ChainPassResult::kRendered;
+  if (job_.deferredInputs) return ChainPassResult::kDeferredInputs;
   return job_.unsupportedShader ? ChainPassResult::kUnsupportedShader : ChainPassResult::kFailed;
 }
 
@@ -127,7 +128,8 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
     std::unique_lock<std::mutex> lk(jobM_);
     job_ = Job{};
     job_.kind = InputKind::ChainRead;
-    job_.chainTargetPage = targetPage;
+    job_.chainTargetPage = targetPage == kTitleHalfResGuestPage && w == 960 && h == 540
+        ? kTitleHalfResHostPage : targetPage;
     job_.width = w;
     job_.height = h;
     job_.outBgra = outBgra;
@@ -303,6 +305,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   VkImageView inputView = VK_NULL_HANDLE;
   bool sampleBarrier = false;
   bool uiTextureUpload = false;
+  bool additionalTextureUpload = false;
   bool uiZeroR32 = false;
   bool uiEffectClear = false;
   VkImage sampleImage = VK_NULL_HANDLE;
@@ -417,7 +420,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (route.cls == ChainPassClass::kUiDraw &&
         (in == nullptr || !in->valid)) {
       if (uiMip) return fail("ui mip entry target missing");
-      if (uiFinal) return fail("ui final entry target missing");
+      if (uiFinal || job_.psAddr == 0x16dab6300ull) {
+        job_.deferredInputs = true;
+        return fail("ui composite input target missing");
+      }
       // Guest texture fallback when no live chain target exists.
       bool upload = false;
       uint64_t texAddr = 0;
@@ -471,13 +477,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
          in->h != static_cast<int>(route.texHeight)))
       return fail("composite input extent mismatch");
     inputView = in->view;
-    if ((hdrInput && route.texSwapRedBlue) || uiMip) {
-      if (uiMip) {
+    const bool uiGather = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16dab6300ull;
+    if ((hdrInput && route.texSwapRedBlue) || uiMip || uiGather) {
+      if (uiMip || uiGather) {
         const auto desc = DecodeGnmImageDescriptor(std::span(job_.plan.userDataPs).first<8>());
         if (!desc || in->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
             in->w != static_cast<int>(desc->width) || in->h != static_cast<int>(desc->height) ||
             desc->destinationSelect != std::array<uint32_t, 4>{6, 5, 4, 7})
-          return fail("ui mip entry descriptor");
+          return fail("ui HDR entry descriptor");
       }
       if (in->swapView == VK_NULL_HANDLE) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -517,8 +524,86 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     sampleBarrier = upload;
     sampleImage = chainTexImage_;
   }
-  if (!EnsureChainInputs(route, inputView)) {
+  ChainRoute inputRoute = route;
+  std::array<uint32_t, 16> halfResTable{};
+  const bool halfResWriter = route.cls == ChainPassClass::kUiDraw && IsTitleHalfResWriter(job_.plan);
+  VkImageView halfResTexture = VK_NULL_HANDLE;
+  if (halfResWriter) {
+    const auto& ud = job_.plan.userDataPs;
+    const uint64_t tableAddr = ud[12] | (uint64_t{ud[13]} << 32);
+    if (!fl::hle::ReadableRange(tableAddr, sizeof(halfResTable))) return fail("half-res table range");
+    std::memcpy(halfResTable.data(), reinterpret_cast<const void*>(tableAddr), sizeof(halfResTable));
+    const auto texture = DecodeGnmImageDescriptor(std::span(halfResTable).first<8>());
+    const auto scalar = DecodeGnmBufferDescriptor(std::span(halfResTable).subspan<12, 4>());
+    constexpr size_t scalarBytes = 25 * sizeof(uint32_t);
+    if (!texture && std::ranges::all_of(std::span(halfResTable).first<8>(), [](uint32_t word) {
+        return word == 0;
+    })) {
+      job_.deferredInputs = true;
+      return fail("half-res material texture pending");
+    }
+    if (!texture || !scalar || scalar->ByteSize() < scalarBytes ||
+        halfResTable[8] != 0x892 || halfResTable[9] != 0xfff000 ||
+        halfResTable[10] != 0x06500000 || halfResTable[11] != 0 ||
+        texture->type != 9 || texture->depth != 1 || texture->baseLevel || texture->lastLevel ||
+        (texture->baseAddress >> 8) == job_.chainTargetPage)
+      return fail("half-res material descriptors");
+    inputRoute.scalarAddr = scalar->baseAddress;
+    inputRoute.scalarBytes = scalarBytes;
+    combineSecond = FindChainTarget(texture->baseAddress >> 8);
+    if (combineSecond && combineSecond->valid && combineSecond->format == VK_FORMAT_R32_SFLOAT &&
+        combineSecond->w == static_cast<int>(texture->width) &&
+        combineSecond->h == static_cast<int>(texture->height)) {
+      halfResTexture = combineSecond->view;
+    } else {
+      combineSecond = nullptr;
+      const size_t paddedBytes = UiTiledR32PaddedBytes(texture->dataFormat, texture->numberFormat,
+          texture->tileMode, texture->width, texture->height, texture->pitch);
+      size_t first = 0;
+      if (!paddedBytes || !fl::hle::ReadableRange(texture->baseAddress, paddedBytes) ||
+          FirstNonZero(reinterpret_cast<const void*>(texture->baseAddress), paddedBytes, &first))
+        return fail("half-res secondary image missing or nonzero");
+      ChainRoute secondary = route;
+      secondary.texAddr = texture->baseAddress;
+      secondary.texWidth = texture->width;
+      secondary.texHeight = texture->height;
+      secondary.texDataFormat = texture->dataFormat;
+      secondary.texNumberFormat = texture->numberFormat;
+      secondary.texTileMode = texture->tileMode;
+      uint64_t address = 0;
+      uint32_t width = 0, height = 0;
+      size_t bytes = 0;
+      if (!EnsureChainTex(secondary, &additionalTextureUpload, &address, &width, &height, &bytes))
+        return fail("half-res secondary image allocation");
+      uiZeroR32 = true;
+      halfResTexture = chainTexView_;
+    }
+  }
+  if (!EnsureChainInputs(inputRoute, inputView)) {
     return fail("chain input binding");
+  }
+  if (halfResWriter) {
+    if (!BindChainDescriptorTable(halfResTable)) return fail("half-res table binding");
+    if (menu11Linear_ == VK_NULL_HANDLE) {
+      VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+      sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+      sampler.maxLod = 15.99609375f;
+      if (rt_.vkCreateSampler(device_, &sampler, nullptr, &menu11Linear_) != VK_SUCCESS)
+        return fail("half-res sampler allocation");
+    }
+    VkDescriptorImageInfo image{};
+    image.imageView = halfResTexture;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo sampler{};
+    sampler.sampler = menu11Linear_;
+    const VkWriteDescriptorSet writes[] = {
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset_, 4, 0, 1,
+       VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset_, 9, 0, 1,
+       VK_DESCRIPTOR_TYPE_SAMPLER, &sampler},
+    };
+    rt_.vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
   }
   if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da90200ull &&
       !EnsureUiTileScalars()) return fail(job_.failureStage);
@@ -1106,7 +1191,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
   }
-  if ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier) {
+  if (((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier) ||
+      additionalTextureUpload) {
     // The BC texture upload: stage (copied above) -> image.
     Barrier(rt_, cmd_, chainTexImage_, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -1294,7 +1380,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // Census: did this pass record staging uploads? A batched submission
   // cannot overlap two passes whose uploads share stageMap_, so the
   // batch must flush before and after upload-carrying passes.
-  if (anyUpload || uiEffectClear ||
+  if (anyUpload || uiEffectClear || additionalTextureUpload ||
       (route.cls == ChainPassClass::kMenuProducer) ||
       (route.cls == ChainPassClass::kProduce) ||
       (route.cls == ChainPassClass::kDisplayWriter) ||

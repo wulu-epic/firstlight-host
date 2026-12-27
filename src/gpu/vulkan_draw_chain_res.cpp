@@ -286,23 +286,7 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
     const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(descriptors, 4));
     if (!raw || raw->stride != rawBytes || raw->records != 1 ||
         !fl::hle::ReadableRange(raw->baseAddress, rawBytes)) return false;
-    if (produceS2Buf_ == VK_NULL_HANDLE &&
-        !AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
-                     &produceS2Buf_, &produceS2Mem_, &produceS2Map_)) return false;
-    if (produceS2View_ == VK_NULL_HANDLE) {
-      VkBufferViewCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
-      bi.buffer = produceS2Buf_;
-      bi.format = VK_FORMAT_R32_UINT;
-      bi.range = 256;
-      if (rt_.vkCreateBufferView(device_, &bi, nullptr, &produceS2View_) != VK_SUCCESS) return false;
-    }
-    std::memcpy(produceS2Map_, descriptors, tableBytes);
-    VkWriteDescriptorSet table{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    table.dstSet = dset_;
-    table.dstBinding = 8;
-    table.descriptorCount = 1;
-    table.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    table.pTexelBufferView = &produceS2View_;
+    if (!BindChainDescriptorTable(descriptors)) return false;
     if (copyS10_.buffer == VK_NULL_HANDLE &&
         !AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
                      &copyS10_.buffer, &copyS10_.memory, &copyS10_.mapped)) return false;
@@ -314,14 +298,39 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
       if (rt_.vkCreateBufferView(device_, &view, nullptr, &copyS10_.view) != VK_SUCCESS) return false;
     }
     std::memcpy(copyS10_.mapped, reinterpret_cast<const void*>(raw->baseAddress), rawBytes);
-    VkWriteDescriptorSet material = table;
+    VkWriteDescriptorSet material{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    material.dstSet = dset_;
     material.dstBinding = 10;
+    material.descriptorCount = 1;
+    material.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     material.pTexelBufferView = &copyS10_.view;
-    const VkWriteDescriptorSet writes[] = {table, material};
-    rt_.vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+    rt_.vkUpdateDescriptorSets(device_, 1, &material, 0, nullptr);
   }
   return true;
 }
 
+bool VulkanDrawRenderer::BindChainDescriptorTable(std::span<const uint32_t> descriptors) {
+  constexpr size_t tableCapacity = 256;
+  if (descriptors.size_bytes() > tableCapacity) return false;
+  if (produceS2Buf_ == VK_NULL_HANDLE &&
+      !AllocBuffer(tableCapacity, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                   &produceS2Buf_, &produceS2Mem_, &produceS2Map_)) return false;
+  if (produceS2View_ == VK_NULL_HANDLE) {
+    VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    view.buffer = produceS2Buf_;
+    view.format = VK_FORMAT_R32_UINT;
+    view.range = tableCapacity;
+    if (rt_.vkCreateBufferView(device_, &view, nullptr, &produceS2View_) != VK_SUCCESS) return false;
+  }
+  std::memcpy(produceS2Map_, descriptors.data(), descriptors.size_bytes());
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet = dset_;
+  write.dstBinding = 8;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+  write.pTexelBufferView = &produceS2View_;
+  rt_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+  return true;
+}
 
 }  // namespace fl::gpu

@@ -710,6 +710,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         route.uvAddr = uvAddr;
         const auto outcome = renderer.TryRenderChainPass(plan, route);
         using ChainPassResult = fl::gpu::VulkanDrawRenderer::ChainPassResult;
+        if (outcome == ChainPassResult::kDeferredInputs) continue;
         if (outcome == ChainPassResult::kUnsupportedShader &&
             route.cls == fl::gpu::ChainPassClass::kUiDraw) {
             // This fallback class admits unclassified shaders. A rejected

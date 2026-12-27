@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-505 (isolated rendering branch). Clang CTest 5/5.
+- **Last synced:** G12-509 (isolated rendering branch). Clang CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
@@ -141,7 +141,7 @@ in the scalar count source that precedes the indirect argument store.
 1. Expand scene coverage in `17a1f00`. G12-504 replays `PS 160001c00`
    and reads back 1,214 nonzero RGB pixels. The menu background is still grainy.
 2. Replay the remaining indexed draws and fullscreen `PS 16dab0500`.
-   The gather `PS 16dab6300` now builds and waits on its `17d9c00` HDR input.
+   The HDR gather is zero, and the final compositor lacks `1867f00`.
 
 ## Retrieval map
 
