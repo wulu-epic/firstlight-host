@@ -14,6 +14,9 @@ Read its latest G12 entries selectively. Update both files on material changes.
   is OPT-IN (G12-525: `--host-splash` or FL_HOST_SPLASH=1); the present
   seam tags each frame's producer (host-splash vs engine) and backend
   (vulkan vs gdi) in the log and the window title.
+  The full interactive-menu boot recipe (verified) and every diagnostic
+  env var are documented in `docs/diagnostics.md` - read that first for
+  any live run.
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.

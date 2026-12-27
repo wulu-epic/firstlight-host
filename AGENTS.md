@@ -222,7 +222,9 @@ src/mem/       process address space          src/hle/     Orbis libraries (libc
 src/gnm/       GNM->Vulkan (phase 3)          src/shaders/ GCN->SPIR-V (phase 3)
 src/game/      engine quirks (phase 4-5)      tools/       flinspect, flpkg, flboot
 tests/         unit + integration tests       tests/fixtures/  synthetic ELF fixtures (generated)
-docs/          architecture, decisions, roadmap, formats, testing, plans, specs
+docs/          architecture, decisions, roadmap, formats, diagnostics
+               (env vars + the verified interactive-menu boot recipe),
+               testing, plans, specs
 project-skills/ smart-debugging + ghidra-mcp-reversing methodology (see above)
 STATE.md       the operational snapshot - read first at wake-up/compaction
 PROGRESS.md    the historical record + evidence ledger (read on demand)

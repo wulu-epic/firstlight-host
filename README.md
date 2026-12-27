@@ -81,6 +81,7 @@ The target is a specific release and region, with its base game and latest offic
 - [`tools/`](tools/) - `flinspect`, `flpkg`, `flboot`, and development helpers.
 - [`tests/`](tests/) - deterministic tests using synthetic fixtures.
 - [`docs/architecture.md`](docs/architecture.md) - runtime components and data flow.
+- [`docs/diagnostics.md`](docs/diagnostics.md) - every diagnostic env var + the verified recipe for reaching the interactive main menu.
 - [`docs/decisions.md`](docs/decisions.md) - architectural decisions and rationale.
 - [`docs/testing.md`](docs/testing.md) - test conventions and diagnostic probes.
 - [`docs/roadmap.md`](docs/roadmap.md) - phase map and project goals.
