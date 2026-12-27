@@ -71,6 +71,12 @@ struct DrawPlan {
     uint32_t primitiveType = 0;     // UCONFIG rel 0x242
     uint32_t blendControl = 0;      // CTX rel 0x1e0
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
+    uint32_t depthWritePage = 0;
+    uint32_t depthReadPage = 0;
+    uint32_t depthInfo = 0;
+    uint32_t depthControl = 0;
+    uint32_t depthRenderControl = 0;
+    uint32_t depthClear = 0;
 };
 
 // A title-chain pass: a fullscreen fan/triangle writing a display-

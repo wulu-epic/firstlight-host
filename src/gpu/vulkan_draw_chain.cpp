@@ -797,11 +797,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       return fail("ui zero compare descriptors");
     const size_t bytes = UiTiledR32PaddedBytes(desc->dataFormat, desc->numberFormat,
         desc->tileMode, desc->width, desc->height, desc->pitch);
-    if (bytes == 0 || FindChainTarget(desc->baseAddress >> 8) != nullptr ||
-        !fl::hle::ReadableRange(desc->baseAddress, bytes))
-      return fail("ui zero compare image range or live target");
+    auto* depth = FindChainTarget(desc->baseAddress >> 8);
+    const bool managedDepth = depth && depth->valid;
+    if (managedDepth && ((desc->baseAddress >> 8) != 0xeb2000 ||
+        depth->format != VK_FORMAT_R32_SFLOAT || depth->w != static_cast<int>(desc->width) ||
+        depth->h != static_cast<int>(desc->height) || depth == target))
+      return fail("ui compare managed depth mismatch");
+    if (bytes == 0 ||
+        (!managedDepth && !fl::hle::ReadableRange(desc->baseAddress, bytes)))
+      return fail("ui zero compare image range");
     size_t first = 0;
-    if (FirstNonZero(reinterpret_cast<const void*>(desc->baseAddress), bytes, &first)) {
+    if (!managedDepth && FirstNonZero(reinterpret_cast<const void*>(desc->baseAddress), bytes, &first)) {
       static bool logged = false;
       if (!logged) {
         logged = true;
@@ -847,7 +853,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     VkDescriptorImageInfo sampler{};
     sampler.sampler = menu11Linear_;
-    VkWriteDescriptorSet writes[3]{};
+    VkDescriptorImageInfo depthImage{};
+    VkWriteDescriptorSet writes[5]{};
     for (auto& write : writes) {
       write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       write.dstSet = dset_;
@@ -862,12 +869,23 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     writes[2].dstBinding = 10;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     writes[2].pTexelBufferView = &uiCompareTyped_.view;
-    rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+    if (managedDepth) {
+      combineSecond = depth;
+      depthImage.imageView = depth->view;
+      depthImage.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      writes[3].dstBinding = 4;
+      writes[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+      writes[3].pImageInfo = &depthImage;
+      writes[4].dstBinding = 1;
+      writes[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+      writes[4].pImageInfo = &sampler;
+    }
+    rt_.vkUpdateDescriptorSets(device_, managedDepth ? 5 : 3, writes, 0, nullptr);
     static bool logged = false;
     if (!logged) {
       logged = true;
-      FL_LOG("[g12-ui-compare] zero source addr=%llx padded-bytes=%zu equal sampler",
-             static_cast<unsigned long long>(desc->baseAddress), bytes);
+      FL_LOG("[g12-ui-compare] source addr=%llx padded-bytes=%zu managed=%d equal sampler",
+             static_cast<unsigned long long>(desc->baseAddress), bytes, managedDepth);
     }
   }
   if (route.cls == ChainPassClass::kUiDraw &&

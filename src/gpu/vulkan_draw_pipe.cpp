@@ -65,12 +65,16 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const bool hdrBlend = kind == InputKind::Chain &&
       (IsTitleHdrBlend(job_.plan) || IsTitleHdrBloom(job_.plan));
   const uint32_t blendControl = kind == InputKind::Chain &&
-      (hdrBlend || ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
+      (hdrBlend || job_.route.accumulateDepth || ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
                     passFormat_ == VK_FORMAT_B8G8R8A8_UNORM))
           ? job_.plan.blendControl : 0;
   const auto blend = DecodeGnmUiBlend(blendControl);
   if (!blend) return false;
-  const uint64_t variant = prepared ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size()) : 0;
+  const auto* titleDepth = psAddr == 0x16da85100ull ? FindChainTarget(0xeb2000) : nullptr;
+  const bool managedCompare = titleDepth && titleDepth->valid && titleDepth->format == VK_FORMAT_R32_SFLOAT;
+  const uint64_t variant = prepared
+      ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size())
+      : static_cast<uint64_t>(managedCompare);
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
       job_.plan.colorExportTarget, blendControl, variant,
@@ -238,6 +242,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       {12, 8}, {24, 11}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareImages[] = {{0, 0}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareSamplers[] = {{24, 9}};
+  static constexpr fl::shaders::PsResourceBinding kUiDepthCompareImages[] = {{0, 0}, {16, 4}};
+  static constexpr fl::shaders::PsResourceBinding kUiDepthCompareSamplers[] = {{24, 9}, {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kUiCompareScalars[] = {{12, 8}};
   static constexpr fl::shaders::PsResourceBinding kUiMipImages[] = {{0, 0}, {16, 4}, {36, 6}, {28, 7}};
   static constexpr fl::shaders::PsResourceBinding kUiMipScalars[] = {{12, 8}, {44, 11}};
@@ -270,6 +276,12 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.samplers = kUiCompareSamplers;
       psIface.scalarBuffers = kUiCompareScalars;
       psIface.zeroDepthEqual = true;
+      if (managedCompare) {
+        psIface.images = kUiDepthCompareImages;
+        psIface.samplers = kUiDepthCompareSamplers;
+        psIface.depthCompareWidth = titleDepth->w;
+        psIface.depthCompareHeight = titleDepth->h;
+      }
       psIface.typedBufferSgpr = 12;
       psIface.typedBufferBinding = 10;
       psIface.typedBufferRecords = 11;

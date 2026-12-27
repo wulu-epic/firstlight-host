@@ -39,6 +39,7 @@ enum class ChainPassClass {
                     // unrouted program whose ud T# names a live chain
                     // target - fullscreen triangle, no blend yet
     kUiQuad,        // indirect GFX7 quad list, expanded to Vulkan triangles
+    kDepthGeometry, // indexed depth-only triangles with an R32 host attachment
 };
 
 struct ChainRoute {
@@ -63,6 +64,7 @@ struct ChainRoute {
     bool texSwapRedBlue = false;
     bool texPointSampler = false;
     bool loadPreviousColor = false;
+    bool accumulateDepth = false;
 };
 
 ChainRoute RouteChainPass(const DrawPlan& plan);

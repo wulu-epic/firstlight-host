@@ -239,16 +239,28 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     uint64_t lastTarget = 0;
     bool sawHdrFilter = false;
     bool drewTitleMrt1 = false;
+    bool drewTitleDepth = false;
+    uint32_t titleShadowPage = 0;
     struct RenderedTrace { unsigned cls; uint64_t source; uint64_t target; uint64_t ps; };
     RenderedTrace renderedTrace[kMaxPasses]{};
     for (const auto& plan : plans) {
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan, drewTitleMrt1)) {
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleShadow(renderer, plan, titleShadowPage)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),
+                                         0, plan.depthWritePage, plan.psProgramAddress};
+            continue;
+        }
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan, drewTitleMrt1, drewTitleDepth)) {
             drewTitleMrt1 = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
+            continue;
+        }
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleDepthCopy(renderer, plan)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kUiDraw),
+                                         plan.sampledSurfacePage, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
         if (AtlasRouteTraceEnabled()) fl::gpu::TraceIndexedUi(plan);

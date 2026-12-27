@@ -297,10 +297,16 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                     state_.psInputControlMask |= 1u << slot;
                 }
                 switch (rel) {
+                case 0x000: state_.depthRenderControl = v; break;
+                case 0x00b: state_.depthClear = v; break;
+                case 0x010: state_.depthInfo = v; break;
+                case 0x012: state_.depthReadPage = v; break;
+                case 0x014: state_.depthWritePage = v; break;
                 case 0x08e: state_.colorTargetMask = v; break;
                 case 0x1b4: state_.psInputAddress = v; break;
                 case 0x1e0: state_.blendControl = v; break;
                 case 0x1e1: state_.blendControl1 = v; break;
+                case 0x200: state_.depthControl = v; break;
                 case 0x318:
                     state_.mrtBasePage = v;
                     state_.color0.width = 0;

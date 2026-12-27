@@ -31,6 +31,7 @@ struct GcnSpirvIntr {
     uint32_t outputLocation = 0;  // MRT0
     uint32_t colorExportTarget = 0;  // Guest EXP MRT index bound to this output
     bool unorm16Export = false;
+    bool positionDepthAsColor = false;
     uint32_t fragCoordXRegister = UINT32_MAX;  // XY inputs occupy adjacent VGPRs.
     // When supplied, every referenced IMAGE_SAMPLE operand needs its
     // own mapping. Empty spans keep the movie's single host image.
@@ -47,6 +48,9 @@ struct GcnSpirvIntr {
     uint32_t vgprCount = 0;
     // Caller must validate a zero depth image and EQUAL/clamp sampler per draw.
     bool zeroDepthEqual = false;
+    // Nonzero dimensions enable comparison filtering on a bound R32 depth image.
+    uint32_t depthCompareWidth = 0;
+    uint32_t depthCompareHeight = 0;
     uint32_t typedBufferSgpr = UINT32_MAX;
     uint32_t typedBufferBinding = 0;
     uint32_t typedBufferRecords = 0;

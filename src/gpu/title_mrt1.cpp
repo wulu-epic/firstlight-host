@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "base/log.h"
 #include "gpu/gnm_image_descriptor.h"
@@ -10,8 +11,21 @@
 #include "hle/libgnm_shblob.h"
 
 namespace fl::gpu {
+namespace {
 
-bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor) {
+std::vector<uint32_t> ReadTitleIndices(const DrawPlan& plan, GuestComputeMemory& memory) {
+    std::vector<uint32_t> packed(plan.vertexCount / 2);
+    if (!memory.Read(plan.indexAddress, packed)) return {};
+    std::vector<uint32_t> indices(plan.vertexCount);
+    for (size_t i = 0; i < indices.size(); ++i)
+        indices[i] = (packed[i / 2] >> ((i % 2) * 16)) & 0xffffu;
+    return indices;
+}
+
+}  // namespace
+
+bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor,
+                     bool& depthWritten) {
     const bool materialTable = plan.psProgramAddress == kTitleMrt1Ps;
     const bool supported = materialTable
         ? plan.vsProgramAddress == 0x1600b3300ull && plan.vertexCount == 18
@@ -38,11 +52,8 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
     if (!scalar || scalar->ByteSize() < 49 * sizeof(uint32_t) || scalar->ByteSize() > 256)
         return false;
 
-    std::vector<uint32_t> packed(plan.vertexCount / 2);
-    if (!memory.Read(plan.indexAddress, packed)) return false;
-    std::vector<uint32_t> indices(plan.vertexCount);
-    for (size_t i = 0; i < std::size(indices); ++i)
-        indices[i] = (packed[i / 2] >> ((i % 2) * 16)) & 0xffffu;
+    const auto indices = ReadTitleIndices(plan, memory);
+    if (indices.empty()) return false;
     const auto vertexCount = *std::max_element(std::begin(indices), std::end(indices)) + 1;
     if (vertexCount > (materialTable ? 64u : 1024u)) return false;
     constexpr std::array<uint32_t, 3> tableInputs{0, 1, 0x422};
@@ -133,7 +144,42 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
     route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
     route.descPtrAddr = tableAddr;
     route.loadPreviousColor = loadPreviousColor;
+    constexpr uint32_t titleDepthPage = 0xeb2000;
+    const bool eligibleDepth = plan.depthReadPage == titleDepthPage && plan.depthWritePage == titleDepthPage &&
+        plan.depthInfo == 0xa0000003 && plan.depthControl == 0x767 &&
+        plan.depthRenderControl == 0 && plan.depthClear == 0;
+    UiQuadDraw depthDraw;
+    if (eligibleDepth) {
+        iface.positionDepthAsColor = true;
+        iface.unorm16Export = false;
+        if (hle::TranslateProgram(plan.psProgramAddress, true, &depthDraw.pixelModule, nullptr, &iface)) {
+            depthDraw.vertexModule = draw.vertexModule;
+            depthDraw.texels = draw.texels;
+            depthDraw.linearTexture = draw.linearTexture;
+        }
+    }
     const bool submitted = renderer.RenderChainPass(target, route, std::move(draw));
+    if (submitted && !depthDraw.pixelModule.empty()) {
+        target.mrtBasePage = titleDepthPage;
+        target.color0.info = 0x710;  // R32_FLOAT
+        target.blendControl = 0x40000161;  // MAX, source and destination factors ONE
+        route.targetPage = target.mrtBasePage;
+        route.loadPreviousColor = depthWritten;
+        route.accumulateDepth = true;
+        const bool depthSubmitted = renderer.RenderChainPass(target, route, std::move(depthDraw));
+        depthWritten |= depthSubmitted;
+        static bool depthMeasured[2]{};
+        if (depthSubmitted && !std::exchange(depthMeasured[materialTable], true)) {
+            std::vector<float> values(size_t{target.color0.width} * target.color0.height);
+            if (renderer.ChainReadback(titleDepthPage, values.data(), values.size() * sizeof(float),
+                                       target.color0.width, target.color0.height, true)) {
+                const auto count = std::ranges::count_if(values, [](float value) { return value > 0; });
+                FL_LOG("[title-depth] page=%x indices=%u nonzero=%zu", titleDepthPage, target.vertexCount,
+                       static_cast<size_t>(count));
+            }
+        }
+        target.mrtBasePage = plan.mrt1BasePage;
+    }
     static bool measurements[2]{};
     bool& measured = measurements[materialTable];
     if (submitted && !measured) {
@@ -149,6 +195,109 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
         }
     }
     return submitted;
+}
+
+bool RenderTitleDepthCopy(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
+    constexpr uint32_t sourcePage = 0xeb2000;
+    constexpr uint32_t destPage = 0x184f900;
+    if (!UiComputeExecutionEnabled() || plan.psProgramAddress != 0x16da99000ull ||
+        plan.vsProgramAddress != 0x16da99600ull || plan.kind != DrawKind::Auto ||
+        plan.vertexCount != 3 || plan.primitiveType != 4 || plan.color0.info != 0 ||
+        plan.sampledSurfacePage != sourcePage || plan.depthReadPage != destPage ||
+        plan.depthWritePage != destPage || plan.depthInfo != 0x80000003 ||
+        plan.depthControl != 0x76 || plan.depthRenderControl != 0 ||
+        !renderer.HasChainTarget(sourcePage)) return false;
+
+    DrawPlan target = plan;
+    target.color0 = {.info = 0x710, .width = 960, .height = 540};
+    target.color1 = {};
+    target.colorTargetMask = 1;
+    target.mrtBasePage = destPage;
+    target.colorExportTarget = 8;  // EXP Z, represented as an R32_FLOAT image
+    const auto route = RouteChainPass(target);
+    const bool submitted = route.cls == ChainPassClass::kUiDraw && renderer.RenderChainPass(target, route);
+    static bool measured = false;
+    if (submitted && !std::exchange(measured, true)) {
+        std::vector<float> values(960 * 540);
+        if (renderer.ChainReadback(destPage, values.data(), values.size() * sizeof(float), 960, 540, true)) {
+            const auto count = std::ranges::count_if(values, [](float value) { return value > 0; });
+            FL_LOG("[title-depth] page=%x source=%x nonzero=%zu", destPage, sourcePage, static_cast<size_t>(count));
+        }
+    }
+    return submitted;
+}
+
+bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint32_t& previousPage) {
+    const bool small = plan.psProgramAddress == 0x160108a00ull &&
+        plan.vsProgramAddress == 0x1600d1800ull && plan.vertexCount == 18;
+    const bool large = plan.psProgramAddress == 0x160112800ull &&
+        plan.vsProgramAddress == 0x1600d7d00ull && plan.vertexCount == 504;
+    if (!UiComputeExecutionEnabled() || (!small && !large) || plan.kind != DrawKind::Indexed ||
+        plan.indexType != 0 || plan.primitiveType != 4 || plan.color0.info != 0 ||
+        plan.maxIndexCount < plan.vertexCount) return false;
+
+    const uint32_t page = plan.depthWritePage;
+    if ((page != 0x1841f00 && page != 0x1846000) || plan.depthReadPage != page ||
+        (plan.depthInfo & 3) != 3 || (plan.depthControl != 0x66 && plan.depthControl != 0x767) ||
+        plan.depthRenderControl != 0 || plan.depthClear != 0) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            FL_LOG("[title-shadow] state ps=%llx read=%x write=%x zinfo=%x control=%x render=%x clear=%x",
+                   static_cast<unsigned long long>(plan.psProgramAddress), plan.depthReadPage, page,
+                   plan.depthInfo, plan.depthControl, plan.depthRenderControl, plan.depthClear);
+        }
+        return false;
+    }
+
+    GuestComputeMemory memory;
+    const auto indices = ReadTitleIndices(plan, memory);
+    if (indices.empty()) return false;
+    const auto vertexCount = *std::max_element(indices.begin(), indices.end()) + 1;
+    if (vertexCount > 1024) return false;
+    const uint64_t fetchAddr = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
+    const auto program = InlineUiVertexFetch(GuestShader(plan.vsProgramAddress), fetchAddr, memory, large);
+    std::vector<shaders::VertexExports> vertices(vertexCount);
+    const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
+    if (result.failure) {
+        static bool logged[2]{};
+        if (!std::exchange(logged[large], true))
+            FL_LOG("[title-shadow] VS=%llx stopped d=%u raw=%016llx addr=%llx reason=%s",
+                   static_cast<unsigned long long>(plan.vsProgramAddress), result.dword,
+                   static_cast<unsigned long long>(result.instruction.hex),
+                   static_cast<unsigned long long>(memory.rejectedAddress), result.failure);
+        return false;
+    }
+    UiQuadDraw draw;
+    draw.texels = shaders::PackIndexedExports(vertices, indices, 1u, 0);
+    if (draw.texels.empty()) return false;
+    shaders::GcnSpirvIntr iface{};
+    iface.positionDepthAsColor = true;
+    if (!hle::TranslateProgram(plan.psProgramAddress, true, &draw.pixelModule, nullptr, &iface))
+        return false;
+    shaders::QuadExportVertexModule(0, &draw.vertexModule, 0);
+
+    DrawPlan target = plan;
+    target.mrtBasePage = page;
+    target.color0 = {.info = 0x710, .width = 1024, .height = 1024};
+    target.blendControl = 0x40000161;
+    ChainRoute route{};
+    route.cls = ChainPassClass::kDepthGeometry;
+    route.targetPage = page;
+    route.loadPreviousColor = previousPage == page;
+    route.accumulateDepth = true;
+    if (!renderer.RenderChainPass(target, route, std::move(draw))) return false;
+    previousPage = page;
+    static bool measured[2]{};
+    if (!std::exchange(measured[large], true)) {
+        std::vector<float> pixels(1024 * 1024);
+        if (renderer.ChainReadback(page, pixels.data(), pixels.size() * sizeof(float), 1024, 1024, true)) {
+            const auto count = std::ranges::count_if(pixels, [](float value) { return value > 0; });
+            FL_LOG("[title-shadow] page=%x indices=%u nonzero=%zu", page, plan.vertexCount,
+                   static_cast<size_t>(count));
+        }
+    }
+    return true;
 }
 
 }  // namespace fl::gpu

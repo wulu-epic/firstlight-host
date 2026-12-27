@@ -731,6 +731,18 @@ TEST(gcn_spirv_ps_zero_depth_equal_comparison_is_explicitly_guarded) {
     CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
     CHECK(HasOpWord(module, 180)); // OpFOrdEqual
     CHECK(HasOpWord(module, 169)); // OpSelect
+
+    inst.src[2] = {fl::shaders::OperandField::ScalarGpr, 4};
+    inst.src[3] = {fl::shaders::OperandField::ScalarGpr, 2};
+    constexpr fl::shaders::PsResourceBinding images[] = {{16, 4}};
+    constexpr fl::shaders::PsResourceBinding samplers[] = {{8, 1}};
+    iface.images = images;
+    iface.samplers = samplers;
+    iface.depthCompareWidth = 1920;
+    iface.depthCompareHeight = 1080;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
+    CHECK(HasOpWord(module, 96)); // OpImageGather
+    CHECK_EQ(CountOpWord(module, 180), 4u); // Compare each tap before filtering.
 }
 
 TEST(gcn_spirv_ps_typed_xyz_fetch_checks_record_bound) {

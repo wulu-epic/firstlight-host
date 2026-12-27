@@ -158,6 +158,9 @@ struct GcnSpirvCtx {
     bool zeroDepthEqual = false;
     uint32_t psColorExportTarget = 0;
     bool psUnorm16Export = false;
+    uint32_t psPositionDepth = 0;
+    uint32_t psDepthCompareWidth = 0;
+    uint32_t psDepthCompareHeight = 0;
     uint32_t psTypedBuffer = 0;
     uint32_t psTypedSgpr = UINT32_MAX;
     uint32_t psTypedRecords = 0;
