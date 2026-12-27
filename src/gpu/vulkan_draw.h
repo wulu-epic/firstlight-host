@@ -109,6 +109,9 @@ class VulkanDrawRenderer {
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
                      uint32_t w = 1920, uint32_t h = 1080, bool rawR32 = false);
+  // Submits any open chain batch (no-op when closed). The frame's pass
+  // list calls this once at its end so no batch outlives a flip.
+  void FlushChainBatchAsync();
   // The canary child's entry (flboot --g5canary). Returns 0 only
   // when the whole chain through vkCreateGraphicsPipelines worked.
   static int CanaryMain();
@@ -137,7 +140,7 @@ class VulkanDrawRenderer {
   void DestroyObjSet(MainObjSet& s);
   bool CreateColorRenderPass(VkFormat format, bool preserve, VkRenderPass* out);
   enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead,
-                         ChainUpload };
+                         ChainUpload, ChainFlush };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind,
                      uint32_t vsRsrc1 = 0, uint32_t psRsrc1 = 0);
   bool UpdateScalarBuffer(const DrawPlan& plan);
@@ -146,6 +149,12 @@ class VulkanDrawRenderer {
   bool UpdateDescriptors(VkImageView view = VK_NULL_HANDLE);
   bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
   bool UploadVertexTexels(const void* source, size_t bytes, bool trace);
+  bool EnsureVbufRing(size_t bytes);
+  // Chain-quad variant (G12-498): stage the texels into this pass's
+  // ring region; the copy is recorded into the pass's own command
+  // buffer by RecordVbufRegionCopy. Returns the per-pass view.
+  bool StageVertexTexels(const void* source, size_t bytes, bool trace);
+  void RecordVbufRegionCopy();
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
@@ -184,6 +193,21 @@ class VulkanDrawRenderer {
   unsigned quadCoverageSamples_ = 0;
   VkDeviceMemory vbufMem_ = VK_NULL_HANDLE;
   VkBufferView vbufView_ = VK_NULL_HANDLE;
+  // G12-498 vbuf region ring: batched chain passes re-upload their
+  // vertex texels every pass, so each pass gets its own region (and
+  // buffer view) inside one device buffer + one persistent staging
+  // buffer. The copy is recorded into the pass's own command buffer -
+  // no per-pass alloc/submit/wait cycle.
+  static constexpr int kVbufRing = 16;
+  VkBuffer vbufStageBuf_ = VK_NULL_HANDLE;
+  VkDeviceMemory vbufStageMem_ = VK_NULL_HANDLE;
+  uint8_t* vbufStageMap_ = nullptr;
+  size_t vbufRegionBytes_ = 0;
+  int vbufRegionCursor_ = 0;
+  int vbufBatchStartRegion_ = -1;
+  VkBufferView vbufViews_[kVbufRing] = {};
+  size_t vbufPendingOffset_ = 0;
+  size_t vbufPendingBytes_ = 0;
 
   VkBuffer scalarBuf_ = VK_NULL_HANDLE;
   VkDeviceMemory scalarMem_ = VK_NULL_HANDLE;
@@ -197,6 +221,15 @@ class VulkanDrawRenderer {
   VkFramebuffer fb_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
+  // Descriptor-set ring: a batched chain pass updates descriptors while
+  // earlier passes of the same command buffer are only recorded, so
+  // each pass binds its OWN set (shared-set updates would corrupt the
+  // recorded passes' bindings - G12-498). Index 0 is the non-chain
+  // (movie/probe) slot; chain passes rotate 1..kDsetRing-1.
+  static constexpr int kDsetRing = 16;
+  VkDescriptorSet dsets_[kDsetRing] = {};
+  int dsetCursor_ = 0;
+  // The set the current pass reads/writes (dsets_[dsetCursor_]).
   VkDescriptorSet dset_ = VK_NULL_HANDLE;
   VkPipelineLayout playout_ = VK_NULL_HANDLE;
   VkPipeline pipe_ = VK_NULL_HANDLE;
@@ -418,6 +451,13 @@ class VulkanDrawRenderer {
   bool RenderChainOnGpu();
   bool ReadChainOnGpu();
   bool UploadChainOnGpu();
+  // Batched chain rendering (G12-498): chain passes record into one
+  // open command buffer; the flush (end + submit + waitIdle) happens
+  // at staging-read boundaries - a pass that memcpys into stageMap_
+  // or a mapped scalar buffer, a readback, or the end of the frame's
+  // pass list. All on the worker thread.
+  bool FlushChainBatch();
+  bool batchOpen_ = false;
   std::thread worker_;
   // A single Job slot serves every entry point. Serialize callers from
   // preparation through completion so another submit cannot overwrite it.

@@ -118,6 +118,17 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
   return job_.unsupportedShader ? ChainPassResult::kUnsupportedShader : ChainPassResult::kFailed;
 }
 
+void VulkanDrawRenderer::FlushChainBatchAsync() {
+  if (!alive() || dormant() || !batchOpen_) return;
+  std::lock_guard<std::mutex> submitLock(submitM_);
+  {
+    std::unique_lock<std::mutex> lk(jobM_);
+    job_ = Job{};
+    job_.kind = InputKind::ChainFlush;
+  }
+  PostJob();
+}
+
 bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
                                        size_t bytes, uint32_t w,
                                        uint32_t h, bool rawR32) {
@@ -182,10 +193,25 @@ constexpr VkResult kNoVkResult = VK_RESULT_MAX_ENUM;
 }  // namespace
 
 bool VulkanDrawRenderer::RenderChainOnGpu() {
+  fl::diag::ScopedPhase recordTimer(fl::diag::kPhaseChainRecord);
   const int w = job_.width;
   const int h = job_.height;
   const auto& route = job_.route;
   job_.failureStage = nullptr;
+  // G12-498 batched chain rendering: the pass records into the open
+  // command buffer and the submit happens at the next staging/read
+  // boundary (or the frame's end flush) - the per-pass reset+begin+
+  // submit+waitIdle round trip was ~2.3 ms x ~50 passes per flip.
+  // A pass that memcpys into stageMap_ (or another buffer a pending
+  // recorded copy reads) flushes BEFORE its host-side writes.
+  const bool uploadHeavy =
+      route.cls == ChainPassClass::kMenuProducer ||
+      route.cls == ChainPassClass::kProduce ||
+      route.cls == ChainPassClass::kDisplayWriter ||
+      route.cls == ChainPassClass::kLdrCopy;
+  if (uploadHeavy) FlushChainBatch();
+  dsetCursor_ = (dsetCursor_ + 1) % kDsetRing;
+  dset_ = dsets_[dsetCursor_];
   // Value-carrying failures (skill 7.4): every Vulkan-call failure
   // carries its VkResult so the G12-186 class (a queue wait that
   // failed without naming the result) is one trip, not two.
@@ -250,6 +276,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     }
     LogAtlasFailureOnce(job_.plan, route, job_.failureStage, chainCount_,
                         kChainTargets, stageBytes());
+    if (batchOpen_) FlushChainBatch();
     return false;
   };
   // EnsureObjects provides stageBuf_/readBuf_ (and the movie objects
@@ -287,9 +314,18 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   const bool quad = route.cls == ChainPassClass::kUiQuad;
   const bool prepared = !job_.quad.texels.empty();
-  if (prepared ? !UploadVertexTexels(job_.quad.texels.data(),
-                                  job_.quad.texels.size() * sizeof(job_.quad.texels[0]), true)
-           : !EnsureVbuf(job_.plan, false)) return fail("vertex buffer");
+  if (prepared) {
+    // G12-498: stage into this pass's ring region; the copy is
+    // recorded into the pass's own command buffer below - no separate
+    // alloc/submit/wait cycle per quad pass.
+    if (!StageVertexTexels(job_.quad.texels.data(),
+                           job_.quad.texels.size() * sizeof(job_.quad.texels[0]),
+                           true)) {
+      return fail("vertex buffer");
+    }
+  } else if (!EnsureVbuf(job_.plan, false)) {
+    return fail("vertex buffer");
+  }
   auto* target = EnsureChainTarget(job_.chainTargetPage, w, h, targetFormat);
   if (target == nullptr) {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
@@ -746,6 +782,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         &uiEffectImage_.img, &uiEffectImage_.mem)) {
           if (uiEffectImage_.img != VK_NULL_HANDLE)
+            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
           if (uiEffectImage_.mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
@@ -758,6 +795,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         vi.format = imageFormat;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         if (rt_.vkCreateImageView(device_, &vi, nullptr, &uiEffectImage_.view) != VK_SUCCESS) {
+          FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
           rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
           rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
           uiEffectImage_ = {};
@@ -1035,15 +1073,21 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail(job_.failureStage ? job_.failureStage : "menu11 inputs");
   }
 
-  const VkResult resetRc = rt_.vkResetCommandBuffer(cmd_, 0);
-  if (resetRc != VK_SUCCESS) {
-    return fail("reset command buffer", resetRc);
+  if (!batchOpen_) {
+    const VkResult resetRc = rt_.vkResetCommandBuffer(cmd_, 0);
+    if (resetRc != VK_SUCCESS) {
+      return fail("reset command buffer", resetRc);
+    }
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    const VkResult beginRc = rt_.vkBeginCommandBuffer(cmd_, &bi);
+    if (beginRc != VK_SUCCESS) {
+      return fail("begin command buffer", beginRc);
+    }
+    batchOpen_ = true;
   }
-  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  const VkResult beginRc = rt_.vkBeginCommandBuffer(cmd_, &bi);
-  if (beginRc != VK_SUCCESS) {
-    return fail("begin command buffer", beginRc);
-  }
+  // The staged vertex texels' copy rides the pass's own command
+  // buffer; the barrier orders it before the draw's vertex reads.
+  RecordVbufRegionCopy();
   // The video-present plane uploads: the Y plane into its R8 image,
   // the UV plane into its R8G8 image. The stage buffer holds Y at 0
   // and UV right after (the stage is w*h*4 = 8.3MB; both fit).
@@ -1282,31 +1326,12 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The render pass's finalLayout (the transfer source the readback
   // copies from).
   target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  // Census: did this pass record staging uploads? A batched submission
-  // cannot overlap two passes whose uploads share stageMap_, so the
-  // batch must flush before and after upload-carrying passes.
-  if (anyUpload || uiEffectClear ||
-      (route.cls == ChainPassClass::kMenuProducer) ||
-      (route.cls == ChainPassClass::kProduce) ||
-      (route.cls == ChainPassClass::kDisplayWriter) ||
-      (route.cls == ChainPassClass::kLdrCopy) ||
-      ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier)) {
-    fl::diag::Count(fl::diag::kCountJobUploadHeavy);
-  }
-  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
-    return fail("end command buffer");
-  }
-  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  si.commandBufferCount = 1;
-  si.pCommandBuffers = &cmd_;
-  const VkResult submitRc =
-      rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
-  if (submitRc != VK_SUCCESS) {
-    return fail("submit command buffer", submitRc);
-  }
-  const VkResult waitRc = rt_.vkQueueWaitIdle(queue_);
-  if (waitRc != VK_SUCCESS) {
-    return fail("wait for render queue", waitRc);
+  // The batch flushes only when the occlusion-query result is read
+  // below. Passes that recorded staging copies rely on the NEXT
+  // upload's entry flush, the readback's entry flush, or the frame's
+  // end flush - an exit flush per pass was 44 waits per flip.
+  if (query) {
+    if (!FlushChainBatch()) return fail("flush chain batch");
   }
   target->valid = true;
   if (query) {
@@ -1355,6 +1380,9 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
   const int w = job_.width;
   const int h = job_.height;
   if (w <= 0 || h <= 0 || job_.pixels == nullptr) return false;
+  // The memcpy below overwrites the shared stage: the open batch's
+  // pending copies must reach the GPU first.
+  FlushChainBatch();
   const size_t bytes = static_cast<size_t>(w) * h * 4;
   if (bytes > stageBytes()) return false;
   if (!EnsureObjects(w, h, kChainFormat)) return false;
@@ -1399,7 +1427,33 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
   return rt_.vkQueueWaitIdle(queue_) == VK_SUCCESS;
 }
 
+// G12-498: submits and drains the open chain batch. A no-op when the
+// batch is closed (no pending recorded passes). Called from the worker
+// thread only - before any job that memcpys from or into a shared
+// staging/mapped buffer, and at the frame's pass-list end.
+bool VulkanDrawRenderer::FlushChainBatch() {
+  if (!batchOpen_) return true;
+  fl::diag::ScopedPhase flushTimer(fl::diag::kPhaseChainFlush);
+  batchOpen_ = false;
+  if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
+    rt_.vkResetCommandBuffer(cmd_, 0);
+    return false;
+  }
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd_;
+  if (rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+    rt_.vkResetCommandBuffer(cmd_, 0);
+    return false;
+  }
+  return rt_.vkQueueWaitIdle(queue_) == VK_SUCCESS;
+}
+
 bool VulkanDrawRenderer::ReadChainOnGpu() {
+  // The readback consumes GPU-produced target content: the open batch
+  // must reach the GPU first (and its waitIdle guarantees the copies
+  // below see the rendered pixels).
+  FlushChainBatch();
   auto* target = FindChainTarget(job_.chainTargetPage);
   if (target == nullptr || !target->valid || job_.outBgra == nullptr ||
       target->w != job_.width || target->h != job_.height) {

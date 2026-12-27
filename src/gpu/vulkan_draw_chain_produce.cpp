@@ -146,6 +146,7 @@ bool VulkanDrawRenderer::EnsureProduceInputs(const DrawPlan& plan,
             if (slot->ok()) {
                 if (slot->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, slot->view, nullptr);
+                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
                 rt_.vkDestroyImage(device_, slot->img, nullptr);
                 rt_.vkFreeMemory(device_, slot->mem, nullptr);
                 *slot = ProduceImage{};
@@ -467,6 +468,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                 if (copyOwned_[i].view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, copyOwned_[i].view,
                                            nullptr);
+                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
                 rt_.vkDestroyImage(device_, copyOwned_[i].img, nullptr);
                 rt_.vkFreeMemory(device_, copyOwned_[i].mem, nullptr);
                 copyOwned_[i] = ProduceImage{};
@@ -480,6 +482,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
              slot.format != format)) {
             if (slot.view != VK_NULL_HANDLE)
                 rt_.vkDestroyImageView(device_, slot.view, nullptr);
+            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot.img, nullptr);
             rt_.vkFreeMemory(device_, slot.mem, nullptr);
             slot = ProduceImage{};
@@ -784,6 +787,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                 if (owned[i]->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, owned[i]->view,
                                            nullptr);
+                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
                 rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
                 rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
                 *owned[i] = ProduceImage{};
@@ -847,6 +851,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                 if (owned[i]->view != VK_NULL_HANDLE)
                     rt_.vkDestroyImageView(device_, owned[i]->view,
                                            nullptr);
+                FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
                 rt_.vkDestroyImage(device_, owned[i]->img, nullptr);
                 rt_.vkFreeMemory(device_, owned[i]->mem, nullptr);
                 *owned[i] = ProduceImage{};
@@ -861,6 +866,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
              slot.format != format)) {
             if (slot.view != VK_NULL_HANDLE)
                 rt_.vkDestroyImageView(device_, slot.view, nullptr);
+            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot.img, nullptr);
             rt_.vkFreeMemory(device_, slot.mem, nullptr);
             slot = ProduceImage{};
@@ -1255,6 +1261,7 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
     if (uiEffectImage_.view != VK_NULL_HANDLE)
         rt_.vkDestroyImageView(device_, uiEffectImage_.view, nullptr);
     if (uiEffectImage_.img != VK_NULL_HANDLE)
+        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, uiEffectImage_.img, nullptr);
     if (uiEffectImage_.mem != VK_NULL_HANDLE)
         rt_.vkFreeMemory(device_, uiEffectImage_.mem, nullptr);
@@ -1275,6 +1282,7 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
         if (slot->view != VK_NULL_HANDLE)
             rt_.vkDestroyImageView(device_, slot->view, nullptr);
         if (slot->img != VK_NULL_HANDLE)
+            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot->img, nullptr);
         if (slot->mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, slot->mem, nullptr);
@@ -1342,6 +1350,7 @@ void VulkanDrawRenderer::DestroyProduceInputs() {
         if (slot.view != VK_NULL_HANDLE)
             rt_.vkDestroyImageView(device_, slot.view, nullptr);
         if (slot.img != VK_NULL_HANDLE)
+            FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
             rt_.vkDestroyImage(device_, slot.img, nullptr);
         if (slot.mem != VK_NULL_HANDLE)
             rt_.vkFreeMemory(device_, slot.mem, nullptr);

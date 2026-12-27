@@ -25,7 +25,11 @@ enum PhaseId : int {
     kPhasePm4Decode = 8,     // Pm4DecodeBuffer recording (feed-cbs)
     kPhaseExecPacket = 9,    // FrameExecutor::Packet handling
     kPhasePlanPacket = 10,   // the draw-plan packet bodies (subset of exec-packet)
-    kPhaseCount = 11,
+    kPhaseChainRecord = 11,  // RenderChainOnGpu record-time work
+    kPhaseChainFlush = 12,   // FlushChainBatch submit+waitIdle
+    kPhaseVbufUpload = 13,   // UploadVertexTexels own submit cycle
+    kPhaseRenderPlan = 14,   // RenderPlanOnGpu (movie/scalar/sampled jobs)
+    kPhaseCount = 15,
 };
 
 inline bool FrameTimerEnabled() {
@@ -61,6 +65,7 @@ inline const char* const kPhaseNames[kPhaseCount] = {
     "exec-counters", "feed-cbs", "draw-plans", "chain-passes",
     "present", "post-job", "audio-sleep", "compute-exec",
     "pm4-decode", "exec-packet", "plan-packet",
+    "chain-record", "chain-flush", "vbuf-upload", "render-plan",
 };
 
 inline void PhaseAdd(int id, uint64_t ns) {

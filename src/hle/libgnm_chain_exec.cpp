@@ -930,6 +930,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx flip=%p no-readback",
                    rendered, static_cast<unsigned long long>(lastTarget), flipBuf);
         }
+        renderer.FlushChainBatchAsync();
         return;
     }
     std::vector<uint32_t> frame(1920 * 1080);
@@ -939,6 +940,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx readback-failed",
                    rendered, static_cast<unsigned long long>(lastTarget));
         }
+        renderer.FlushChainBatchAsync();
         return;
     }
     unsigned nonblack = 0;

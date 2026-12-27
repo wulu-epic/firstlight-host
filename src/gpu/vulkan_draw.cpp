@@ -1,6 +1,7 @@
 // G5 slice 4: the Vulkan draw executor's per-draw half (the command
 // recording + the frame upload). The resource/pipeline allocation
 // half lives in vulkan_draw_res.cpp.
+#include "../base/fl_timer.h"
 #include "gpu/vulkan_draw.h"
 
 #include <array>
@@ -25,6 +26,8 @@ void VulkanDrawRenderer::WorkerLoop() {
       job_.ok = ReadChainOnGpu();
     } else if (job_.kind == InputKind::ChainUpload) {
       job_.ok = UploadChainOnGpu();
+    } else if (job_.kind == InputKind::ChainFlush) {
+      job_.ok = FlushChainBatch();
     } else {
       job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
                                 job_.kind, job_.pixels, job_.width,
@@ -103,6 +106,12 @@ bool VulkanDrawRenderer::RenderPlanOnGpu(const DrawPlan& plan,
                                          InputKind kind, const void* pixels,
                                          int width,
                                          int height, void* outBgra) {
+  fl::diag::ScopedPhase planTimer(fl::diag::kPhaseRenderPlan);
+  // Non-chain jobs drive the shared command buffer and the shared
+  // stage/descriptor slot directly - the open chain batch goes first.
+  FlushChainBatch();
+  dsetCursor_ = 0;
+  dset_ = dsets_[0];
   const bool scalarPass = kind == InputKind::Scalar;
   const uint32_t pixelBytes = scalarPass ? ScalarProbePixelBytes(plan) : 4;
   const VkFormat format = pixelBytes == 8 ? VK_FORMAT_R16G16B16A16_SFLOAT

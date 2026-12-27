@@ -192,32 +192,35 @@ bool VulkanDrawRenderer::Init() {
   }
   VkDescriptorPoolSize sizes[3] = {};
   sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-  sizes[0].descriptorCount = 4;
+  sizes[0].descriptorCount = 4 * kDsetRing;
   sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-  sizes[1].descriptorCount = 2;
+  sizes[1].descriptorCount = 2 * kDsetRing;
   sizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-  sizes[2].descriptorCount = 6;
+  sizes[2].descriptorCount = 6 * kDsetRing;
   VkDescriptorPoolCreateInfo dpi{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   dpi.poolSizeCount = 3;
   dpi.pPoolSizes = sizes;
-  dpi.maxSets = 1;
+  dpi.maxSets = kDsetRing;
   if (rt_.vkCreateDescriptorPool(device_, &dpi, nullptr, &dpool_) !=
       VK_SUCCESS) {
     FL_LOG("[g5-draw] descriptor pool failed");
     Shutdown();
     return false;
   }
+  VkDescriptorSetLayout dslRing[kDsetRing];
+  for (int i = 0; i < kDsetRing; ++i) dslRing[i] = dsl_;
   VkDescriptorSetAllocateInfo dai{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   dai.descriptorPool = dpool_;
-  dai.descriptorSetCount = 1;
-  dai.pSetLayouts = &dsl_;
-  if (rt_.vkAllocateDescriptorSets(device_, &dai, &dset_) != VK_SUCCESS) {
+  dai.descriptorSetCount = kDsetRing;
+  dai.pSetLayouts = dslRing;
+  if (rt_.vkAllocateDescriptorSets(device_, &dai, dsets_) != VK_SUCCESS) {
     FL_LOG("[g5-draw] descriptor set failed");
     Shutdown();
     return false;
   }
+  dset_ = dsets_[0];
   // The worker: every Vulkan call runs there (the guest-context
   // thread must not drive the driver - see the class comment).
   workerRun_ = true;
@@ -283,6 +286,19 @@ void VulkanDrawRenderer::Shutdown() {
   }
   if (vbufView_ != VK_NULL_HANDLE)
     rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
+  for (VkBufferView& v : vbufViews_) {
+    if (v != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, v, nullptr);
+    v = VK_NULL_HANDLE;
+  }
+  if (vbufStageBuf_ != VK_NULL_HANDLE)
+    rt_.vkDestroyBuffer(device_, vbufStageBuf_, nullptr);
+  if (vbufStageMem_ != VK_NULL_HANDLE) {
+    if (vbufStageMap_ != nullptr) rt_.vkUnmapMemory(device_, vbufStageMem_);
+    rt_.vkFreeMemory(device_, vbufStageMem_, nullptr);
+  }
+  vbufStageBuf_ = VK_NULL_HANDLE;
+  vbufStageMem_ = VK_NULL_HANDLE;
+  vbufStageMap_ = nullptr;
   if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
   if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
   if (vsMod_ != VK_NULL_HANDLE)

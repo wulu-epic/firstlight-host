@@ -5,6 +5,7 @@
 #include "gpu/vulkan_draw.h"
 
 #include "gpu/gnm_image_descriptor.h"
+#include "../base/fl_timer.h"
 #include "gpu/vulkan_submit.h"
 #include "hle/libgnm_queue.h"
 
@@ -260,12 +261,24 @@ bool VulkanDrawRenderer::EnsureVbuf(const DrawPlan& plan, bool allowSynthetic) {
            plan.userDataVs[0], plan.userDataVs[1], plan.userDataVs[2],
            plan.userDataVs[3], bytes);
   }
+  if (job_.kind == InputKind::Chain) {
+    // G12-498: chain passes stage into the vbuf ring; the copy is
+    // recorded into the pass's own command buffer - the per-pass
+    // alloc/submit/wait cycle was ~0.7 ms x ~46 passes per flip.
+    return StageVertexTexels(src != nullptr ? static_cast<const void*>(src) :
+                           static_cast<const void*>(kSynthStrip), bytes,
+                           traceUiUpload);
+  }
   return UploadVertexTexels(src != nullptr ? static_cast<const void*>(src) :
                            static_cast<const void*>(kSynthStrip), bytes, traceUiUpload);
 }
 
 bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bool trace) {
   if (!source || !bytes || bytes > 16 * 1024 * 1024) return false;
+  fl::diag::ScopedPhase vbufTimer(fl::diag::kPhaseVbufUpload);
+  // This path drives the shared command buffer itself (reset+begin
+  // below) - the open chain batch must go first (G12-498).
+  FlushChainBatch();
   if (bytes > vbufCapacity_ || vbufView_ == VK_NULL_HANDLE) {
     if (vbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
     if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
@@ -342,6 +355,113 @@ bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bo
   if (result.stage != QueueSubmitStage::Wait || result.result == VK_ERROR_DEVICE_LOST)
     releaseTmp();
   return result.result == VK_SUCCESS;
+}
+
+// G12-498: ensure the vbuf ring + persistent stage hold one region of
+// |regionBytes| per ring slot. Rebuilt when a pass needs more space.
+bool VulkanDrawRenderer::EnsureVbufRing(size_t bytes) {
+  const size_t regionBytes = (std::max)(size_t{65536}, (bytes + 15) & ~size_t{15});
+  if (vbufRegionBytes_ >= regionBytes && vbuf_ != VK_NULL_HANDLE) return true;
+  // The rebuild destroys buffers/views that the open batch's recorded
+  // commands (and its in-flight predecessors) still reference - the
+  // queue must drain first or the device is lost (measured: VUID
+  // vkCmdCopyBuffer-commandBuffer-recording, then VK_ERROR_DEVICE_LOST,
+  // G12-498).
+  FlushChainBatch();
+  const size_t total = regionBytes * kVbufRing;
+  for (VkBufferView& v : vbufViews_) {
+    if (v != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, v, nullptr);
+    v = VK_NULL_HANDLE;
+  }
+  if (vbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
+  if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
+  if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
+  if (vbufStageMap_ != nullptr) rt_.vkUnmapMemory(device_, vbufStageMem_);
+  if (vbufStageBuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbufStageBuf_, nullptr);
+  if (vbufStageMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufStageMem_, nullptr);
+  vbufView_ = VK_NULL_HANDLE;
+  vbuf_ = VK_NULL_HANDLE;
+  vbufMem_ = VK_NULL_HANDLE;
+  vbufStageBuf_ = VK_NULL_HANDLE;
+  vbufStageMem_ = VK_NULL_HANDLE;
+  vbufStageMap_ = nullptr;
+  vbufCapacity_ = 0;
+  vbufRegionBytes_ = 0;
+  if (!AllocBuffer(total,
+                   VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+                       VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                   &vbuf_, &vbufMem_, nullptr)) {
+    return false;
+  }
+  if (!AllocBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                   &vbufStageBuf_, &vbufStageMem_,
+                   reinterpret_cast<void**>(&vbufStageMap_))) {
+    return false;
+  }
+  vbufCapacity_ = total;
+  vbufRegionBytes_ = regionBytes;
+  vbufRegionCursor_ = 0;
+  vbufBatchStartRegion_ = -1;
+  return true;
+}
+
+// G12-498 chain-quad variant: memcpy into this pass's ring region of
+// the persistent stage; no submit. The pass's own command buffer
+// records the copy (RecordVbufRegionCopy).
+bool VulkanDrawRenderer::StageVertexTexels(const void* source, size_t bytes, bool trace) {
+  if (!source || !bytes || bytes > 16 * 1024 * 1024) return false;
+  fl::diag::ScopedPhase vbufTimer(fl::diag::kPhaseVbufUpload);
+  if (!EnsureVbufRing(bytes)) return false;
+  const int region = vbufRegionCursor_;
+  // Wrap onto the batch's first region: its recorded copy is still
+  // pending, so the batch goes to the GPU first.
+  if (batchOpen_ && region == vbufBatchStartRegion_) FlushChainBatch();
+  if (!batchOpen_) vbufBatchStartRegion_ = region;
+  const size_t offset = static_cast<size_t>(region) * vbufRegionBytes_;
+  std::memcpy(vbufStageMap_ + offset, source, bytes);
+  vbufPendingOffset_ = offset;
+  vbufPendingBytes_ = bytes;
+  if (vbufViews_[region] == VK_NULL_HANDLE) {
+    VkBufferViewCreateInfo bvi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    bvi.buffer = vbuf_;
+    bvi.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    bvi.offset = static_cast<VkDeviceSize>(offset);
+    bvi.range = vbufRegionBytes_;
+    if (rt_.vkCreateBufferView(device_, &bvi, nullptr, &vbufViews_[region]) !=
+        VK_SUCCESS) {
+      return false;
+    }
+  }
+  vbufView_ = vbufViews_[region];
+  vbufRegionCursor_ = (region + 1) % kVbufRing;
+  if (trace) {
+    FL_LOG("[g12-vbuf] region=%d offset=%zu bytes=%zu", region, offset, bytes);
+  }
+  return true;
+}
+
+// Records the staged region's copy + the copy->vertex-read barrier
+// into the pass's own (open) command buffer.
+void VulkanDrawRenderer::RecordVbufRegionCopy() {
+  if (vbufPendingBytes_ == 0 || vbufStageBuf_ == VK_NULL_HANDLE) return;
+  VkBufferCopy bc{};
+  bc.srcOffset = static_cast<VkDeviceSize>(vbufPendingOffset_);
+  bc.dstOffset = static_cast<VkDeviceSize>(vbufPendingOffset_);
+  bc.size = vbufPendingBytes_;
+  rt_.vkCmdCopyBuffer(cmd_, vbufStageBuf_, vbuf_, 1, &bc);
+  VkBufferMemoryBarrier bb{
+      VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+  bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  bb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  bb.buffer = vbuf_;
+  bb.offset = static_cast<VkDeviceSize>(vbufPendingOffset_);
+  bb.size = vbufPendingBytes_;
+  rt_.vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 0, nullptr,
+                           1, &bb, 0, nullptr);
+  vbufPendingBytes_ = 0;
 }
 
 }  // namespace fl::gpu

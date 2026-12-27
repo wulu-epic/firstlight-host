@@ -66,6 +66,7 @@ bool VulkanDrawRenderer::EnsureChainTex(const ChainRoute& route,
             rt_.vkDestroyImageView(device_, chainTexView_, nullptr);
             chainTexView_ = VK_NULL_HANDLE;
         }
+        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
         chainTexImage_ = VK_NULL_HANDLE;
         rt_.vkFreeMemory(device_, chainTexMem_, nullptr);
@@ -163,6 +164,7 @@ void VulkanDrawRenderer::DestroyChainTex() {
         chainTexView_ = VK_NULL_HANDLE;
     }
     if (chainTexImage_ != VK_NULL_HANDLE) {
+        FlushChainBatch();  // G12-498: no recorded command may reference the destroyed image
         rt_.vkDestroyImage(device_, chainTexImage_, nullptr);
         chainTexImage_ = VK_NULL_HANDLE;
     }

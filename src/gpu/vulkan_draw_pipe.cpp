@@ -504,6 +504,11 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       objHeight_ == height && passFormat_ == format) {
     return true;
   }
+  // G12-498: every rebuild below destroys objects the open batch's
+  // recorded commands still reference (objPool eviction, frame
+  // image, stage/read scratch) - the queue must drain first, or the
+  // device is lost (measured: bound-VkImage-destroyed VUIDs).
+  FlushChainBatch();
   if (!EnsureRenderPass(format)) return false;
 
   MainObjSet* act = [&]() -> MainObjSet* {
@@ -511,9 +516,12 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
       if (s.width == width && s.height == height && s.format == format)
         return &s;
     }
-    if (objPool_.size() >= 4) {
+    if (objPool_.size() >= 24) {
       // LRU-free simple policy: evict the oldest set. Idle first: an
-      // in-flight submit may still reference its image/fb.
+      // in-flight submit may still reference its image/fb. (G12-498:
+      // was 4 - the menu loop alternates >4 (w,h,format) combos, so
+      // the old cap evicted dozens of times per flip, each with a
+      // full device wait.)
       rt_.vkDeviceWaitIdle(device_);
       DestroyObjSet(objPool_.front());
       objPool_.erase(objPool_.begin());
