@@ -34,8 +34,25 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
     if (!UiComputeExecutionEnabled() || plan.kind != DrawKind::Indexed || plan.indexType != 0 ||
         !supported || plan.primitiveType != 4 || plan.mrt1BasePage != 0x17a1f00 ||
         plan.color1.info != 0x8830 || (plan.colorTargetMask & 0xf0) != 0xf0 ||
-        plan.blendControl1 != 0 || plan.maxIndexCount < plan.vertexCount)
+        plan.blendControl1 != 0 || plan.maxIndexCount < plan.vertexCount) {
+        // G12-528: the scene draws' boot-shape drift lands here - name
+        // the first divergent field once per boot.
+        if (plan.psProgramAddress == 0x160001c00ull ||
+            plan.psProgramAddress == 0x160064c00ull) {
+            static bool gated = false;
+            if (!gated && !supported) {
+                gated = true;
+                FL_LOG("[title-mrt1] unsupported shape ps=%llx kind=%u idxType=%u n=%u prim=%x "
+                       "mrt1=%x color1info=%x mask=%x blend1=%x maxIdx=%u vs=%llx",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned>(plan.kind), plan.indexType, plan.vertexCount,
+                       plan.primitiveType, plan.mrt1BasePage, plan.color1.info,
+                       plan.colorTargetMask, plan.blendControl1, plan.maxIndexCount,
+                       static_cast<unsigned long long>(plan.vsProgramAddress));
+            }
+        }
         return false;
+    }
 
     GuestComputeMemory memory;
     const auto image = DecodeGnmImageDescriptor(std::span(plan.userDataPs).first<8>());
@@ -94,6 +111,36 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
     const uint32_t parameters = materialTable ? 5 : 6;
     draw.texels = shaders::PackIndexedExports(vertices, indices, materialTable ? 0xf : 0x7f, parameters);
     if (draw.texels.empty()) return false;
+    // G12-528: where does the geometry land? The packed texels carry
+    // the exports; the vertex positions tell the NDC span before the
+    // viewport transform mangles the picture.
+    {
+        static bool logged[2]{};
+        bool& slot = logged[materialTable];
+        if (!slot) {
+            slot = true;
+            float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f, minW = 1e30f, maxW = -1e30f;
+            auto f = [](uint32_t bits) {
+                float v;
+                std::memcpy(&v, &bits, sizeof v);
+                return v;
+            };
+            for (const auto& v : vertices) {
+                const float x = f(v.position[0]), y = f(v.position[1]);
+                const float w = f(v.position[3]);
+                minX = (std::min)(minX, x);
+                maxX = (std::max)(maxX, x);
+                minY = (std::min)(minY, y);
+                maxY = (std::max)(maxY, y);
+                minW = (std::min)(minW, w);
+                maxW = (std::max)(maxW, w);
+            }
+            FL_LOG("[title-mrt1] verts n=%zu x=[%.3f,%.3f] y=[%.3f,%.3f] w=[%.3f,%.3f] first=(%.3f,%.3f,%.3f,%.3f)",
+                   vertices.size(), minX, maxX, minY, maxY, minW, maxW,
+                   f(vertices[0].position[0]), f(vertices[0].position[1]),
+                   f(vertices[0].position[2]), f(vertices[0].position[3]));
+        }
+    }
     std::vector<uint32_t> tiled(256 * 256 / 8);
     if (!memory.Read(image->baseAddress, tiled)) return false;
     draw.linearTexture = DetileBcAtlas(
@@ -159,6 +206,20 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
         }
     }
     const bool submitted = renderer.RenderChainPass(target, route, std::move(draw));
+    // G12-528: the atlas itself (logged BEFORE the move above now - the
+    // sizes are captured here from the route the pass used).
+    if (submitted) {
+        static bool atlasLogged[2]{};
+        if (!atlasLogged[materialTable]) {
+            atlasLogged[materialTable] = true;
+            FL_LOG("[title-mrt1] atlas=%llx w=%u h=%u fmt=%u fetch=%llx scalar=%llx bytes=%zu",
+                   static_cast<unsigned long long>(image->baseAddress), image->width,
+                   image->height, image->dataFormat,
+                   static_cast<unsigned long long>(fetchAddr),
+                   static_cast<unsigned long long>(scalar->baseAddress),
+                   static_cast<size_t>(scalar->ByteSize()));
+        }
+    }
     if (submitted && !depthDraw.pixelModule.empty()) {
         target.mrtBasePage = titleDepthPage;
         target.color0.info = 0x710;  // R32_FLOAT
@@ -188,12 +249,26 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
         if (renderer.ChainReadback(target.mrtBasePage, rgba.data(), rgba.size() * sizeof(uint16_t),
                                    target.color0.width, target.color0.height)) {
             size_t pixels = 0;
-            for (size_t i = 0; i < rgba.size(); i += 4)
-                pixels += (rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0;
-            FL_LOG("[title-mrt1] page=%x indices=%u nonzero-rgb=%zu", target.mrtBasePage,
-                   target.vertexCount, pixels);
+            unsigned minX = ~0u, minY = ~0u, maxX = 0, maxY = 0;
+            const unsigned w = target.color0.width;
+            for (unsigned y = 0; y < target.color0.height; ++y)
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t i = (size_t(y) * w + x) * 4;
+                    if ((rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0) {
+                        ++pixels;
+                        minX = (std::min)(minX, x);
+                        maxX = (std::max)(maxX, x);
+                        minY = (std::min)(minY, y);
+                        maxY = (std::max)(maxY, y);
+                    }
+                }
+            FL_LOG("[title-mrt1] page=%x indices=%u nonzero-rgb=%zu bbox=(%u,%u)-(%u,%u) extent=%ux%u",
+                   target.mrtBasePage, target.vertexCount, pixels,
+                   minX, minY, maxX, maxY, w, target.color0.height);
         }
     }
+    // The material atlas itself: how much of the detiled texture is
+    // non-black (the scene's UVs may sample an empty region).
     return submitted;
 }
 
@@ -293,8 +368,18 @@ bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint3
         std::vector<float> pixels(1024 * 1024);
         if (renderer.ChainReadback(page, pixels.data(), pixels.size() * sizeof(float), 1024, 1024, true)) {
             const auto count = std::ranges::count_if(pixels, [](float value) { return value > 0; });
-            FL_LOG("[title-shadow] page=%x indices=%u nonzero=%zu", page, plan.vertexCount,
-                   static_cast<size_t>(count));
+            unsigned minX = ~0u, minY = ~0u, maxX = 0, maxY = 0;
+            for (unsigned y = 0; y < 1024; ++y)
+                for (unsigned x = 0; x < 1024; ++x)
+                    if (pixels[y * 1024 + x] > 0) {
+                        minX = (std::min)(minX, x);
+                        maxX = (std::max)(maxX, x);
+                        minY = (std::min)(minY, y);
+                        maxY = (std::max)(maxY, y);
+                    }
+            FL_LOG("[title-shadow] page=%x indices=%u nonzero=%zu bbox=(%u,%u)-(%u,%u)",
+                   page, plan.vertexCount, static_cast<size_t>(count),
+                   minX, minY, maxX, maxY);
         }
     }
     return true;

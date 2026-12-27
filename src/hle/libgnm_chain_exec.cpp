@@ -167,7 +167,7 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
     if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16dab0500ull) return;
     static unsigned draws = 0;
     const unsigned draw = ++draws;
-    if (draw != 1 && draw != 4) return;
+    if (draw != 1 && draw != 4 && draw != 256 && draw != 4096) return;
     const auto* u = plan.userDataPs;
     const uint64_t ptr = u[12] | (uint64_t{u[13]} << 32);
     FL_LOG("[g12-scene] draw=%u entry-page=%x mrt=%x mrt1=%x table=%llx",
@@ -237,13 +237,12 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
                static_cast<unsigned long long>(addr), bytes, nonzero,
                static_cast<unsigned long long>(hash));
     };
-    // The nine 8-word image slots the shader dereferences.
-    for (unsigned off : {0u, 8u, 16u, 24u, 32u, 40u, 48u, 56u, 64u}) {
+    auto censusSlot = [&](unsigned off) {
         const auto img = fl::gpu::DecodeGnmImageDescriptor(
             std::span<const uint32_t, 8>(table + off, 8));
         if (!img) {
             FL_LOG("[g12-scene] slot=%u decode-failed", off);
-            continue;
+            return;
         }
         char name[32];
         std::snprintf(name, sizeof name, "slot%u", off);
@@ -255,6 +254,45 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
                img->type, img->tileMode, img->destinationSelect[0],
                img->destinationSelect[1], img->destinationSelect[2],
                img->destinationSelect[3]);
+    };
+    (void)censusSlot;
+    // The compact per-sample view: the page each slot names + a census
+    // of its head (the game mutates the table between draws - the
+    // draw-1 vs draw-256 shapes name the ring behavior).
+    for (unsigned off : {0u, 8u, 16u, 24u, 32u, 40u, 48u, 56u, 64u}) {
+        const auto img = fl::gpu::DecodeGnmImageDescriptor(
+            std::span<const uint32_t, 8>(table + off, 8));
+        if (!img) {
+            FL_LOG("[g12-scene] d%u slot%u decode-failed", draw, off);
+            continue;
+        }
+        const size_t bytes = static_cast<size_t>(img->pitch ? img->pitch : img->width) *
+                             4ull * img->height;
+        const uint64_t base = img->baseAddress;
+        size_t nonzero = 0;
+        const size_t head = (std::min<size_t>)(bytes, 4096);
+        if (bytes && bytes <= 32u * 1024u * 1024u && ReadableRange(base, head)) {
+            const auto* p = reinterpret_cast<const uint8_t*>(base);
+            for (size_t i = 0; i < head; ++i) nonzero += p[i] != 0;
+            FL_LOG("[g12-scene] d%u slot%u page=%llx w=%u h=%u fmt=%u head-nonzero=%zu/%zu",
+                   draw, off, static_cast<unsigned long long>(base >> 8),
+                   img->width, img->height, img->dataFormat, nonzero, head);
+        } else {
+            FL_LOG("[g12-scene] d%u slot%u page=%llx w=%u h=%u fmt=%u unreadable-bytes=%zu",
+                   draw, off, static_cast<unsigned long long>(base >> 8),
+                   img->width, img->height, img->dataFormat, bytes);
+        }
+    }
+    if (draw == 1 || draw == 4) {
+        // The full word dump only for the first samples.
+        for (unsigned base = 0; base < 96; base += 8) {
+            FL_LOG("[g12-scene] +%02u %08x %08x %08x %08x %08x %08x %08x %08x",
+                   base, table[base], table[base + 1], table[base + 2],
+                   table[base + 3], table[base + 4], table[base + 5],
+                   table[base + 6], table[base + 7]);
+        }
+        for (unsigned off : {0u, 8u, 16u, 24u, 32u, 40u, 48u, 56u, 64u})
+            censusSlot(off);
     }
 }
 

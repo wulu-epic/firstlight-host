@@ -456,7 +456,7 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(freeHead), poolDepth);
                 std::fflush(stderr);
             }
-            if (i % 800 == 0) {
+            if (i % 800 == 0 && i > 0) {
                 // G12-258: name the gate ops - URL (+0xf1), queue group
                 // (+0x88), request (+0x90), phase sub (+0x84), wait flag
                 // (+0xf0 bit0) - and the session queue budget cells.

@@ -33,14 +33,17 @@ Read its latest G12 entries selectively. Update both files on material changes.
   Oracle comparison against real PS4 captures still pending.
 ## Current investigation
 
-The title scene compositor `PS 16dab0500` now routes (`kSceneComposite`,
-G12-528) and the live descriptor table is dumped: the pass samples the
-BC3/BC5 512x512 materials, the coverage `17a1f00`, the UI tiles `ebd700`,
-a full-res BGRA8 layer `17b1e00`, the R32F `eb2000`, its own MRT0, and a
-shadow map through the entry T#; the VS (`16da96f00`) loads its constants
-from the same rotating ring pages the shadow compares sample. Those ring
-pages are zero because the upstream scene producers (the indexed draws)
-barely serve - the root producer work is next.
+THE FRUIT (the missing title backdrop) is now located: the title world
+loads completely (`world_title.xpps` streams 44.9 MiB, fh=14) but the
+game never starts RENDERING it - the loader's gate machinery never
+acknowledges the completed stream (the three gateReq structs park at
+result=0 step=0 and the +0x128 workload cell reads 0; the same gate
+family as the run3 New Game stall). The scene indexed draws that DO run
+are a small decorative object near the bottom-right (correct projection,
+z=9.999/w=530); the compositor `16dab0500` is fully routed and its
+resource table mapped, but its scene inputs stay empty because the
+world's passes never come. The gate is the one blocker behind the title
+backdrop AND the New Game progression.
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
 device fails its readiness check. G12-459's opt-in `FL_DIAG_AUDIO_READY=1`
@@ -165,25 +168,23 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Root scene producers first (the compositor is downstream of ALL of
-   them - run5-7 evidence): the indexed draws `160001c00`/`160064c00`
-   need their material bindings (the BC3/BC5 512x512 mip chains the
-   compositor's table also names) so `17a1f00` fills beyond ~2.7k
-   pixels and the ring pages (`1841f00`/`1846000`) get real content.
-2. The compositor VS interface: the translator handles ONE VS scalar
-   base (s4); variant A of `16da96f00` needs base s0 (the ud0 T# page
-   reinterpreted as a V#) - add the second scalar base + the executor
-   staging (256-byte texel law), unblocking the pipeline build.
-3. Then the compositor end-to-end (the 11-image binding plan is
-   mapped in the G12-528 compositor-route ledger row).
-4. Menu furniture: the highlighted NEW GAME underline and the bottom
+1. THE GATE: why the loader pump never acknowledges the fully-streamed
+   `world_title.xpps` (gateReq result=0 step=0, the +0x128 workload
+   cell reads 0, pumpGate floats at 0.0666). What advances the
+   gateReq step machine (FUN_0009e6d0's caller chain), and what the
+   loader's state-2 exit needs beyond FUN_0009e9a0==1. Clearing this
+   gate should start the world's render passes - the missing backdrop
+   AND unblock the New Game progression (run3's parked gates).
+2. Then the compositor end-to-end (route + 11-image census are done;
+   see the G12-528 compositor-route ledger row). Its VS still needs
+   the translator's second scalar base (s0).
+3. Menu furniture: the highlighted NEW GAME underline and the bottom
    `CONFIRM/BACK` hint bar (both visible in the PS4 captures).
-5. The intro-narration subtitles: white engine-drawn text over the
+4. The intro-narration subtitles: white engine-drawn text over the
    splash video (the PS4 boot shows them; our path is untested).
-6. The New Game selection gate (G12-528 run3): after Cross on a
-   difficulty, three `[loaderwatch]` gate requests park at phase=0
-   result=0 step=0 for the whole session - find what should complete
-   them (the fios2/worklist shape of the G12-482-483 arc).
+5. A flaky scene-probe single-step crash surfaced once (run15,
+   g=0x5c9c21) after a poller cadence change - pre-existing race,
+   unreproduced at the default cadence; leave unless it recurs.
 
 ## Retrieval map
 
