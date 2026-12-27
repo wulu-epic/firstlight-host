@@ -23,5 +23,6 @@ private:
 };
 
 void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management = false);
+void TraceMenuEntryPackets(const uint32_t* words, size_t count);
 
 }  // namespace fl::gpu

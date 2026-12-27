@@ -43,7 +43,7 @@ struct ProbeSite {
     bool logOnChange = false;
     uint64_t lastRdi = 0, lastRdx = 0;
 };
-ProbeSite g_probes[62];
+ProbeSite g_probes[64];
 uint64_t g_probeBias = 0x10000;
 uint64_t g_audioReadyObject = 0;
 thread_local bool g_stepPending = false;  // TF single-step belongs to the faulting thread
@@ -81,6 +81,7 @@ int g_gtickLines = 0;
 // G12-459: bounded diagnostic flag (FL_DIAG_AUDIO_READY=1) + hit counter.
 bool g_forceAudioReady = false;
 bool g_traceMovieAudio = false;
+bool g_traceMenuEntry = false;
 uint64_t g_audioReadyForced = 0;
 
 void TraceMovieClock(uint64_t req) {
@@ -191,6 +192,16 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
         }
         if (isSample) {
             ++p.sampleHits;
+            if (g_traceMenuEntry && std::strncmp(p.name, "s-title-state", 13) == 0 && p.sampleHits <= 24) {
+                uint32_t state = 0, pending = 0;
+                uint64_t movie = 0;
+                if (ReadU32(c->Rdi + 0x28, &state) && ReadU64(c->Rdi + 0x38, &movie) &&
+                    ReadU32(c->Rdi + 0x40, &pending)) {
+                    std::fprintf(stderr, "fl: [title-state] current=%u requested=%u pending=%u movie=0x%llx\n",
+                                 state, static_cast<uint32_t>(c->Rsi), pending,
+                                 static_cast<unsigned long long>(movie));
+                }
+            }
             // G12-457: the abort that kills the splash movie request
             // (FUN_002f5570, run14 hit at ~24s) - name the CALLER via the
             // guest return address at [rsp].
@@ -1654,6 +1665,8 @@ void PlantSceneProbes(uint64_t loadBias) {
         {"s-voicemix FUN_0092cd70", 0x92cd70ull},
         {"s-output-audio single", 0xa6ac10ull},
         {"s-output-audio batch", 0xa6ac20ull},
+        {"s-title-state FUN_005c9510", 0x5c9510ull},
+        {"s-title-world FUN_005cbd50", 0x5cbd50ull},
         {"s-resolve FUN_005f9ec0", 0x5f9ec0ull},
         // G12-238: WHERE does the init_sound request go? The pump's five
         // kind handlers (kind byte at req+0x4e), the queue manipulator
@@ -1687,6 +1700,7 @@ void PlantSceneProbes(uint64_t loadBias) {
     g_forceAudioReady =
         std::getenv("FL_DIAG_AUDIO_READY") != nullptr;
     g_traceMovieAudio = g_forceAudioReady || std::getenv("FL_DIAG_MOVIE_AUDIO") != nullptr;
+    g_traceMenuEntry = std::getenv("FL_DIAG_MENU_ENTRY") != nullptr;
     AddVectoredExceptionHandler(1, &ProbeFilter);  // first-chance, ahead of crash filter
     // Sizing law (skill section 7.4): derive the loop bound from the def
     // lists, never a hand count - a def list longer than the array overflowed
@@ -1714,6 +1728,7 @@ void PlantSceneProbes(uint64_t loadBias) {
                         std::strncmp(p.name, "s-unq", 5) == 0;
         if (!g_traceMovieAudio && (std::strncmp(p.name, "s-audioevent", 12) == 0 ||
             std::strncmp(p.name, "s-voice", 7) == 0 || std::strncmp(p.name, "s-output-audio", 14) == 0)) continue;
+        if (!g_traceMenuEntry && std::strncmp(p.name, "s-title-", 8) == 0) continue;
         uint8_t* b = reinterpret_cast<uint8_t*>(p.hostAddr);
         p.original = *b;
         *b = 0xCC;

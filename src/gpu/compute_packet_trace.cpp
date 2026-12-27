@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 
 #include "base/log.h"
 #include "gpu/gnm_image_descriptor.h"
@@ -210,6 +211,77 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
         bool nestedFresh_ = false;
     } sink(enabled, run, words + firstNew);
     Pm4DecodeBuffer(words, count, sink);
+}
+
+void TraceMenuEntryPackets(const uint32_t* words, size_t count) {
+    static const bool enabled = std::getenv("FL_DIAG_MENU_ENTRY") != nullptr;
+    if (!enabled || count > 0x40000) return;
+
+    class EntrySink final : public ICommandSink {
+    public:
+        void Walk(const uint32_t* words, size_t count) {
+            if (depth_ == 4 || count > remaining_) return;
+            remaining_ -= count;
+            buffers_[depth_++] = words;
+            Pm4DecodeBuffer(words, count, *this);
+            --depth_;
+        }
+
+        void Packet(const Pm4Packet& packet) override {
+            const auto p = std::span(packet.dwords, packet.count);
+            if (p.empty() || (packet.type == 3 && packet.opcode == 0x10)) return;
+            const bool indirect = packet.type == 3 && p.size() == 3 &&
+                (packet.opcode == 0x33 || packet.opcode == 0x3f);
+            if (indirect) {
+                TraceIndirect(packet.opcode, p);
+                return;
+            }
+            const unsigned opcode = packet.type == 0 ? 0x100 : packet.opcode;
+            const bool contextLoad = packet.type == 3 && (opcode == 0x61 || opcode == 0x73 || opcode == 0x9f);
+            bool namesEntry = false;
+            for (size_t i = 0; i < p.size(); ++i) {
+                constexpr uint64_t base = 0x17a1f0000ull;
+                constexpr uint64_t end = base + 16711680;
+                const uint64_t page = uint64_t{p[i]} << 8;
+                const uint64_t address = i + 1 < p.size() ? p[i] | (uint64_t{p[i + 1] & 0xffffu} << 32) : 0;
+                if ((address >= base && address < end) || (page >= base && page < end)) {
+                    namesEntry = true;
+                    break;
+                }
+            }
+            if (!namesEntry && !contextLoad && depth_ <= 2) return;
+            static std::atomic<unsigned> lines[3][257]{};
+            const unsigned category = namesEntry ? 0 : contextLoad ? 1 : 2;
+            if (opcode > 0x100 || lines[category][opcode].fetch_add(1) >= 6) return;
+            uint32_t head[6]{};
+            std::copy_n(p.begin(), (std::min)(p.size(), std::size(head)), head);
+            FL_LOG("[g12-entry-buffer] depth=%u buffer=%p op=%03x hdr=%08x count=%u ref=%d "
+                   "words=%08x,%08x,%08x,%08x,%08x,%08x", depth_ - 1,
+                   static_cast<const void*>(buffers_[depth_ - 1]), opcode, packet.header, packet.count,
+                   namesEntry, head[0], head[1], head[2], head[3], head[4], head[5]);
+        }
+
+    private:
+        void TraceIndirect(uint32_t opcode, std::span<const uint32_t> words) {
+            const uint64_t address = (words[0] & ~3u) | (uint64_t{words[1] & 0xffu} << 32);
+            const uint32_t count = words[2] & 0xfffffu;
+            const auto* child = reinterpret_cast<const uint32_t*>(address);
+            static std::atomic<unsigned> links[2][4]{};
+            if (links[opcode == 0x33][depth_ - 1].fetch_add(1) < 8) {
+                FL_LOG("[g12-entry-ib] depth=%u parent=%p op=%02x child=%llx dwords=%u control=%08x",
+                       depth_ - 1, static_cast<const void*>(buffers_[depth_ - 1]), opcode,
+                       static_cast<unsigned long long>(address), count, words[2]);
+            }
+            if (depth_ < 4 && count <= remaining_ &&
+                std::find(buffers_.begin(), buffers_.begin() + depth_, child) == buffers_.begin() + depth_ &&
+                fl::hle::ReadableRange(address, count * sizeof(uint32_t))) Walk(child, count);
+        }
+
+        std::array<const uint32_t*, 4> buffers_{};
+        unsigned depth_ = 0;
+        size_t remaining_ = 0x40000;
+    } sink;
+    sink.Walk(words, count);
 }
 
 }  // namespace fl::gpu

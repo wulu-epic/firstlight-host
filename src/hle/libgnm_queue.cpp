@@ -106,6 +106,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
     static bool historyDumped = false;
     static bool firstAnomalyDumped = false;
     const size_t cbDwords = static_cast<size_t>(end - begin);
+    fl::gpu::TraceMenuEntryPackets(begin, cbDwords);
     static unsigned directProbeSamples = 0;
     // Bound both probes. The direct buffer is captured at the function
     // entry, before the stream recorder or counter walk touches it.
