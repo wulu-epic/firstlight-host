@@ -12,7 +12,7 @@ Read its latest G12 entries selectively. Update both files on material changes.
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.
-  G12-499 restores the four menu labels (font fix `99bfd34`). The background remains grainy.
+  G12-499 restores the four menu labels (`99bfd34`). G12-524 shows them over a dark backdrop after Cross. The full scene is still missing.
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
