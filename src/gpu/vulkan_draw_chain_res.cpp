@@ -277,6 +277,49 @@ bool VulkanDrawRenderer::EnsureChainInputs(const ChainRoute& route,
           ? 4
           : 5;
   rt_.vkUpdateDescriptorSets(device_, writeCount, writes, 0, nullptr);
+  if (route.cls == ChainPassClass::kAtlas && job_.psAddr == kTitleMrt1Ps) {
+    constexpr size_t tableBytes = 8 * sizeof(uint32_t);
+    constexpr size_t rawBytes = 28 * sizeof(uint32_t);
+    if (!fl::hle::ReadableRange(route.descPtrAddr, tableBytes)) return false;
+    uint32_t descriptors[8];
+    std::memcpy(descriptors, reinterpret_cast<const void*>(route.descPtrAddr), tableBytes);
+    const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(descriptors, 4));
+    if (!raw || raw->stride != rawBytes || raw->records != 1 ||
+        !fl::hle::ReadableRange(raw->baseAddress, rawBytes)) return false;
+    if (produceS2Buf_ == VK_NULL_HANDLE &&
+        !AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                     &produceS2Buf_, &produceS2Mem_, &produceS2Map_)) return false;
+    if (produceS2View_ == VK_NULL_HANDLE) {
+      VkBufferViewCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+      bi.buffer = produceS2Buf_;
+      bi.format = VK_FORMAT_R32_UINT;
+      bi.range = 256;
+      if (rt_.vkCreateBufferView(device_, &bi, nullptr, &produceS2View_) != VK_SUCCESS) return false;
+    }
+    std::memcpy(produceS2Map_, descriptors, tableBytes);
+    VkWriteDescriptorSet table{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    table.dstSet = dset_;
+    table.dstBinding = 8;
+    table.descriptorCount = 1;
+    table.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    table.pTexelBufferView = &produceS2View_;
+    if (copyS10_.buffer == VK_NULL_HANDLE &&
+        !AllocBuffer(256, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+                     &copyS10_.buffer, &copyS10_.memory, &copyS10_.mapped)) return false;
+    if (copyS10_.view == VK_NULL_HANDLE) {
+      VkBufferViewCreateInfo view{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+      view.buffer = copyS10_.buffer;
+      view.format = VK_FORMAT_R32_UINT;
+      view.range = 256;
+      if (rt_.vkCreateBufferView(device_, &view, nullptr, &copyS10_.view) != VK_SUCCESS) return false;
+    }
+    std::memcpy(copyS10_.mapped, reinterpret_cast<const void*>(raw->baseAddress), rawBytes);
+    VkWriteDescriptorSet material = table;
+    material.dstBinding = 10;
+    material.pTexelBufferView = &copyS10_.view;
+    const VkWriteDescriptorSet writes[] = {table, material};
+    rt_.vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+  }
   return true;
 }
 

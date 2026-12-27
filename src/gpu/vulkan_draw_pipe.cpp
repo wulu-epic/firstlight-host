@@ -574,7 +574,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
   // Shared scratch: frame upload image + stage/read buffers - keyed by
   // size only, grow on demand (never shrinks).
   const size_t bgraBytes = static_cast<size_t>(width) * height * 4;
-  const size_t colorBytes = format == VK_FORMAT_R16G16B16A16_SFLOAT
+  const size_t colorBytes = (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R16G16B16A16_UNORM)
                                 ? bgraBytes * 2 : bgraBytes;
   if (frameImage_ == VK_NULL_HANDLE || frameW_ != width ||
       frameH_ != height) {

@@ -489,7 +489,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
                 const uint32_t packed = c.SrcU32(inst, pair, &ok);
                 if (!ok) return false;
                 const uint32_t unpacked =
-                    c.ExtInst1(c.tV2, kGlslUnpackHalf2x16, packed);
+                    c.ExtInst1(c.tV2, c.psUnorm16Export ? kGlslUnpackUnorm2x16 :
+                                                       kGlslUnpackHalf2x16, packed);
                 for (uint32_t lane = 0; lane < 2; ++lane) {
                     const uint32_t extract[2] = {unpacked, lane};
                     built[first + lane] =
@@ -892,6 +893,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.hasFlow = flow;
     c.zeroDepthEqual = iface.zeroDepthEqual;
     c.psColorExportTarget = iface.colorExportTarget;
+    c.psUnorm16Export = iface.unorm16Export;
     c.psTypedSgpr = iface.typedBufferSgpr;
     c.psTypedRecords = iface.typedBufferRecords;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;

@@ -11,7 +11,7 @@ inline bool CanReadbackDisplay(uint32_t width, uint32_t height, VkFormat format)
 
 inline size_t ReadbackPixelBytes(VkFormat format, bool rawR32) {
   if (format == VK_FORMAT_B8G8R8A8_UNORM) return 4;
-  if (format == VK_FORMAT_R16G16B16A16_SFLOAT) return 8;
+  if (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R16G16B16A16_UNORM) return 8;
   if (rawR32 && format == VK_FORMAT_R32_SFLOAT) return 4;
   if (rawR32 && format == VK_FORMAT_R16G16_SFLOAT) return 4;
   if (rawR32 && format == VK_FORMAT_R16_SFLOAT) return 2;

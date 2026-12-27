@@ -49,6 +49,7 @@ void DetileGlyphAtlas(uint8_t* linear, const uint8_t* tiled, uint32_t w, uint32_
 size_t RowBytes(uint32_t pitch, VkFormat format) {
     const uint32_t bpp = format == VK_FORMAT_R32_SFLOAT ? 4
         : format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8
+        : format == VK_FORMAT_R16G16B16A16_UNORM ? 8
         : format == VK_FORMAT_R8_UINT ? 1
         : format == VK_FORMAT_R8_UNORM ? 1
         : format == VK_FORMAT_B8G8R8A8_UNORM ? 4
@@ -82,7 +83,7 @@ VkFormat ProduceVkFormat(uint32_t dataFormat, uint32_t numberFormat) {
     // - the measured swizzle [6,5,4,7] rides the format), and the
     // writer's second texture is 16_16 float.
     if (dataFormat == 12 && numberFormat == 0)
-        return VK_FORMAT_R16G16B16A16_SFLOAT;
+        return VK_FORMAT_R16G16B16A16_UNORM;
     if (dataFormat == 10 && numberFormat == 0)
         return VK_FORMAT_B8G8R8A8_UNORM;
     if (dataFormat == 5 && numberFormat == 7)

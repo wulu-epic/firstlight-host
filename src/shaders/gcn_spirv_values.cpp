@@ -502,6 +502,16 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
                    ExtInst3(tF32, kGlslFma, a, b, acc));
             return true;
         }
+        case 46: {  // v_cvt_pknorm_u16_f32: two UNORM16 values, low lane first.
+            const uint32_t a = SrcF32(inst, 0, &ok);
+            const uint32_t b = SrcF32(inst, 1, &ok);
+            if (!ok) return false;
+            const uint32_t components[] = {a, b};
+            const uint32_t pair = w.EmitOp(tV2, kOpCompositeConstruct, components, 2);
+            const uint32_t packed = ExtInst1(tU32, kGlslPackUnorm2x16, pair);
+            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &packed, 1));
+            return true;
+        }
         case 47: {  // v_cvt_pkrtz_f16_f32: pack(src0, src1) - the
                     // verified RTZ bit program (G12-86..88), src0 in
                     // the low 16 bits, src1 high (G12-83).
@@ -988,6 +998,19 @@ bool GcnSpirvCtx::EmitFlowScalar(const GcnInst& inst) {
         case 10:  // s_wqm_b64: the wave-quarter bookkeeping is a
                   // no-op under the per-fragment model
             return true;
+        case 8: {  // s_not_b64
+            if ((dst & 1u) != 0 || (dst >= 104 && dst != 106 && dst != 126)) return false;
+            uint32_t lo = 0, hi = 0;
+            if (!ScalarPair(inst, 0, &lo, &hi)) return false;
+            lo = w.EmitOp(tU32, kOpNot, &lo, 1);
+            hi = w.EmitOp(tU32, kOpNot, &hi, 1);
+            SStore(dst, lo);
+            SStoreHi(dst, hi);
+            const uint32_t combined[] = {lo, hi};
+            const uint32_t nonzero[] = {w.EmitOp(tU32, kOpBitwiseOr, combined, 2), w.ConstU32(tU32, 0)};
+            w.OpStore(sccVar, w.EmitOp(tBool, kOpINotEqual, nonzero, 2));
+            return true;
+        }
         case 4:   // s_mov_b64
         case 36: {  // s_and_saveexec_b64: dst = old exec; exec &= src
             const uint32_t d = dst;

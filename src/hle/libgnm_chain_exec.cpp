@@ -244,6 +244,11 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceWriter41Inputs(plan);
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
+                                         plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
+            continue;
+        }
         if (AtlasRouteTraceEnabled()) fl::gpu::TraceIndexedUi(plan);
         if (rendered < kMaxPasses && fl::gpu::RenderIndexedUi(renderer, plan)) {
             lastTarget = plan.mrtBasePage;
