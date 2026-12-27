@@ -149,6 +149,7 @@ add_library(fl_host STATIC
   src/gpu/ui_compute_execute.cpp
   src/gpu/ui_compute_guest.cpp
   src/gpu/ui_indexed.cpp
+  src/gpu/ui_glyph.cpp
   src/gpu/ui_quad_prepare.cpp
   src/gpu/ui_quad_submit.cpp
   src/shaders/gcn_compute.cpp

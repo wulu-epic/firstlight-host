@@ -143,6 +143,7 @@ bool Wave::Vector(const GcnInst& i) {
             case 5: value = Bits(y - x); break;
             case 8: value = Bits(x * y); break;
             case 15: value = Bits(std::fmin(x,y)); break;
+            case 16: value = Bits(std::fmax(x, y)); break;
             case 17: value = uint32_t((std::min)(int32_t(a), int32_t(b))); break;
             case 18: value = uint32_t((std::max)(int32_t(a), int32_t(b))); break;
             case 22: value = b >> (a & 31); break;

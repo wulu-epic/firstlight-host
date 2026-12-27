@@ -57,6 +57,7 @@ struct DrawPlan {
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
     uint32_t psInputControl[5] = {};  // CTX rel 0x191..0x195
     uint32_t psInputControlMask = 0;
+    uint32_t psInputAddress = 0;    // SPI_PS_INPUT_ADDR
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
     uint32_t vsRsrc1 = 0;  // SH rel 0x4A (SPI_SHADER_PGM_RSRC1_VS)
     uint32_t psRsrc1 = 0;  // SH rel 0x0A (SPI_SHADER_PGM_RSRC1_PS)

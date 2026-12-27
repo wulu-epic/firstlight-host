@@ -71,6 +71,10 @@ bind the scalar buffer when their instructions use it.
 Generic UI translation rejections leave the attachment untouched and let
 later draws execute. The indexed title path matches the measured programs
 by code hash and reads the atlas dimensions from the guest descriptor.
+The direct glyph route expands the guest's quad vertices into triangles,
+untile-copies the measured font and icon atlases, and uses the guest
+pixel shader with its three sampled images and scalar buffers. It uses
+`SPI_PS_INPUT_ADDR` to bind the measured fragment X/Y input registers.
 
 **Pump doctrine (sessions 41-42, ADR-025 + the G12-143..147 amendment):**
 guest code may run only on guest threads, so completions pump from the

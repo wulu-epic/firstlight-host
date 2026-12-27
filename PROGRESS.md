@@ -9,13 +9,14 @@
 
 **Game:** inFamous First Light (PS4, 2014) - **Approach:** per-game HLE host
 runtime (game x86-64 code runs natively; Orbis libs replaced; GNM->Vulkan)
-- **Last updated:** 2026-12-27. Phase 3 remains open. G12-483 completes the
-  unmount callback, loads `world_title.xpps`, and identifies active MRT1
-  draws targeting `17a1f00`. G12-422 verifies
+- **Last updated:** 2026-12-27. G12-496 presents the interactive difficulty
+  menu and verifies the highlight moves from Normal to Easy. G12-483
+  loads the title world and finds active MRT1 draws on `17a1f00`. G12-422 verifies
   all three ordered quad compute producers, 666 quads and 2,664 indirect
   vertices. G12-433 verifies repeated quad submissions. G12-445 presents
   recognizable artwork from the recovered indexed UI draw and G12-446
-  verifies its direct RGB contribution. Menu controls are still missing.
+  verifies its direct RGB contribution. Scene rendering and glyph fidelity
+  remain open.
   See STATE.md for the current gates.
 - **Historical checkpoint (2026-12-15):** Phase 3,
   Investigation 13 remains open. G7's crash gates are closed, and the
@@ -3167,6 +3168,11 @@ dormant site 0x5d9a56 will show the worker consume and the splash
 play through the landed libvideodec HLE.
 
 ## Recent Log
+
+**2026-12-27 - G12-496 presents interactive menu controls.** The glyph
+shader receives the guest's fragment X/Y inputs. The owned window displays
+the `PRESS` and Cross prompt. Cross opens New Game difficulty selection,
+and Up changes the highlight from Normal to Easy. Some glyphs are broken.
 
 **2026-12-27 - G12-483 opens the title world.** The archive unmount now
 completes on the Fios worker. The guest reads the world package and emits
@@ -7689,6 +7695,10 @@ finite nonzero RGB. Clang CTest passes 5/5 on the G12-479 build.
 | G12-488 | The 960×540 HDR shader shares the historical display-writer address. A BGRA8 check excludes the mismatch. The chain reaches PS `16da99000`, which has a stale CB0 base and color format 0 | `g12_488_writer_format.log` lines 18171–18186 | Generic UI draws also need the attachment format check |
 | G12-489/490 | G489 stops at a guest single-step exception in the title tick. G490 retries without `FL_DIAG_MENU_ENTRY`, opens the world, and hits shader translation failure in generic PS `16dab6300` | `g12_489_live_indexed.log` line 9406, `g12_490_indexed_retry.log` lines 18372–18378 | Unclassified effects can terminate the draw chain before the independent UI layers |
 | G12-491 | Generic translation rejections continue before submission. Loaded-scene `PS 1600cda00` writes 206,082 changed RGB pixels to `ebd700` and displays the logo. Guest logs Cross `4000` / `0000`; Luna sees no labels. Direct quads `PS 16da89000` name a font atlas plus an icon atlas; Morton decodes both coherently | `g12_491_continue_ui.log` lines 19852–19853, 157907, 158639; `g12_491_capture` and `g12_491_indexed` | Logo milestone verified. The direct glyph quads still need host translation and submission |
+| G12-492/493 | The glyph path reaches its real four-buffer fetch. The VS interpreter rejects clamped `V_MAX_F32`, and the PS needs ordered float compare to s2:s3, which drives `V_CNDMASK`. Both translator regressions are covered. Offline PS translation produces 3,648 SPIR-V words. | `g12_492_glyph.log` line 20972, `g12_493_clang_ctest.log` | Live glyph pixel and window checks pending |
+| G12-493 live | The direct glyph path executes 42 vertices and passes 5,965 samples. The font and icon uploads are nonzero. The target comparison shows zero changed RGB and alpha pixels on four captures. | `g12_493_glyph.log` lines 18838–18849; `g12_493_glyph` | Quad geometry reaches the GPU. The pixel output still requires investigation. |
+| G12-495 | Statement probes see sampled RGB at d28, zero predicate channel at d83, and alpha zero at d147. The running draw's `SPI_PS_INPUT_ADDR` is `0x301`, enabling a barycentric pair and XY. The glyph shader reads v2/v3 to generate a screen-space threshold input before interpolation. | `g12_495_probe.log` lines 18514–18550 and live PM4 around `c8f725cc` | G12-496 maps those VGPRs to Vulkan fragment coordinates. |
+| G12-496 | Real fragment XY changes the d83 mask and yields 2,509 changed RGB pixels and 2,368 alpha pixels. Cross `4000` opens New Game. Up `0010` moves the difficulty highlight from Normal to Easy. | `g12_496_fragcoord.log` lines 18705, 18732, 49946, 105706; `g12_496_window/flcap_00000.png`, `flcap_00007.png`, and `difficulty_after_up.png` | Actual menu controls are visible and selectable. Broken glyph strokes and missing scene layers remain. |
 
 Clang and MSVC CTest both pass 5/5 with archive lifetime, stale handle,
 and deferred error callback regression coverage.

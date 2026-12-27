@@ -915,9 +915,13 @@ bool GcnSpirvCtx::EmitVopcCompare(const GcnInst& inst, uint32_t op) {
             SStore(126, low);
             SStoreHi(126, high);
         }
-    } else {
-        if (dst != 106) return false;
+    } else if (dst == 106) {
         w.OpStore(vccVar, result);
+    } else {
+        if (isX || dst >= 104 || (dst & 1u)) return false;
+        sPredicates[dst] = result;
+        sLoaded[dst] = sLoaded[dst + 1] = 0;
+        sConstSet[dst] = sConstSet[dst + 1] = 0;
     }
     return true;
 }

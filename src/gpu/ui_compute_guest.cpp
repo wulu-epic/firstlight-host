@@ -70,4 +70,26 @@ std::span<const uint32_t> GuestShader(uint64_t address) {
     return {code, end + 1};
 }
 
+std::vector<uint32_t> InlineUiVertexFetch(std::span<const uint32_t> program,
+                                          uint64_t fetchAddress, GuestComputeMemory& memory) {
+    if (program.size() < 4 || program[2] != 0xbe802100u) return {};
+    uint32_t fetch[16]{};
+    if (!memory.Read(fetchAddress, fetch)) return {};
+    for (size_t i = 0; i < std::size(fetch);) {
+        if (fetch[i] == 0xbe802000u) {
+            // S_SWAPPC uses s0:s1 to return from the fetch routine.
+            std::vector<uint32_t> inlined(program.begin(), program.begin() + 2);
+            inlined.insert(inlined.end(), fetch, fetch + i);
+            inlined.insert(inlined.end(), program.begin() + 3, program.end());
+            return inlined;
+        }
+        const auto inst = shaders::DecodeInstruction(fetch + i, static_cast<uint32_t>(std::size(fetch) - i));
+        if (!inst.lengthDwords || i + inst.lengthDwords > std::size(fetch) ||
+            (inst.encoding != shaders::InstEncoding::SMRD && inst.encoding != shaders::InstEncoding::MUBUF &&
+             (inst.encoding != shaders::InstEncoding::SOPP || inst.opcode != 12))) return {};
+        i += inst.lengthDwords;
+    }
+    return {};
+}
+
 }  // namespace fl::gpu

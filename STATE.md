@@ -3,16 +3,15 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-491. Clang and MSVC CTest pass 5/5.
+- **Last synced:** G12-496. Clang and MSVC CTest pass 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
 - **Build:** clang build-clang. Live diagnostics use FL_G12_UIDRAW=1,
   FL_G12_ATLAS_ROUTE=1 and FL_G5_VALIDATE=1. G12-408 onward runs without
   the FL_G11_PEEL one-iteration workaround.
-- **Milestone:** G12-491 presents the readable `inFAMOUS FIRST LIGHT` logo
-  in the owned window. The loaded-scene indexed draw changes 206,082 RGB
-  pixels on `ebd700`. Luna verifies no readable prompts or menu items after
-  Cross. G12-445/446 previously presented the skull artwork.
+- **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
+  logo. Cross opens the New Game difficulty menu. Up changes the highlight
+  from Normal to Easy. Luna confirms the labels in owned window captures.
 ## Current investigation
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
@@ -54,8 +53,14 @@ G12-488 avoids mistaking the 960×540 HDR pass at `PS 16da91000` for the
 BGRA display writer. The next generic pass also had an invalid color slot.
 G12-491 skips pre-submit translation rejections for generic UI draws and
 executes the loaded-scene indexed logo. Direct quad `PS 16da89000` samples
-the nonzero Morton-tiled font `16d3800` and icon atlas `16d2800`. It has
-no host submission yet. Guest `17a1f00` still reads zero.
+the nonzero Morton-tiled font `16d3800` and icon atlas `16d2800`. Guest
+`17a1f00` still reads zero. G12-493 implements clamped `V_MAX_F32` and
+scalar-pair float compare. The direct quad submits 42 vertices and covers
+5,965 samples. Four readbacks show no RGB or alpha changes.
+G12-495 shows the compare and final alpha stay zero despite live samples.
+G12-496 uses `SPI_PS_INPUT_ADDR=0x301` to bind fragment X/Y at v2/v3. The
+glyph draw changes 2,509 RGB pixels and 2,368 alpha pixels. Window captures
+are in `logs/g12_496_window`. `17a1f00` still needs its host MRT1 producer.
 
 G12-422 executes all three quad producers in queue order. The first two
 commit 11,324 and 23,206 dwords. The queue's GDS DMA copies 666 from
@@ -132,20 +137,13 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. Render the direct glyph quads into `ebd700` using their guest shaders,
-   four-buffer vertex fetch, and verified font and icon atlases.
-2. Render the verified MRT1 producers into `17a1f00` and check the composite
-   in an owned window capture before and after Cross.
-3. Frame cadence is ~0.4 fps even with the pipeline cache fixed
-   (33 builds/boot). Profile the per-frame cost: each chain pass runs
-   synchronously through PostJob (CV wait) with a queue wait idle +
-   readback; consider batching passes per submit or moving the readback
-   off the critical path.
+1. Resolve the damaged glyph strokes by testing tile and sampler handling
+   against the G12-496 title prompt and difficulty menu captures.
+2. Render the verified MRT1 producers into `17a1f00` for the remaining title
+   scene layers. Verify the compositor and compare the background.
 
 ## Retrieval map
 
 - G12-349g..z UI routing and device-loss evidence are in the latest
   PROGRESS.md entries. The pre-audit snapshot is archived there.
-- Raw logs: G12-299/303/307/308 originals are notices pointing to
-  adjacent .log.gz files; six older logs use NTFS compression.
 - Debugging playbook: project-skills/smart-debugging/SKILL.md.

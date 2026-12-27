@@ -249,6 +249,15 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                          plan.sampledSurfacePage, lastTarget, plan.psProgramAddress};
             continue;
         }
+        if (rendered < kMaxPasses && fl::gpu::UiComputeExecutionEnabled() && fl::gpu::IsUiGlyphDraw(plan)) {
+            auto glyphs = fl::gpu::PrepareUiGlyphDraw(plan);
+            if (!glyphs.texels.empty() && fl::gpu::SubmitUiQuadDraw(renderer, plan, std::move(glyphs))) {
+                lastTarget = plan.mrtBasePage;
+                renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kUiQuad),
+                                             plan.sampledSurfacePage, lastTarget, plan.psProgramAddress};
+            }
+            continue;
+        }
         if ((AtlasRouteTraceEnabled() || fl::gpu::UiComputeExecutionEnabled()) && plan.primitiveType == 0x13 &&
             plan.psProgramAddress == 0x16da87800ull) {
             uint32_t args[4]{};

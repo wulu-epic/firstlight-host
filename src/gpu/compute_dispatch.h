@@ -45,6 +45,9 @@ struct UiQuadDraw {
     std::vector<uint8_t> linearTexture;
 };
 UiQuadDraw PrepareUiQuadDraw(const DrawPlan& plan, std::span<const uint32_t, 4> args);
+bool IsUiGlyphDraw(const DrawPlan& plan);
+UiQuadDraw PrepareUiGlyphDraw(const DrawPlan& plan);
+constexpr uint64_t kUiGlyphPs = 0x16da89000ull;
 class VulkanDrawRenderer;
 bool SubmitUiQuadDraw(VulkanDrawRenderer& renderer, const DrawPlan& plan, UiQuadDraw quad);
 bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan);

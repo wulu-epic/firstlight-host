@@ -132,6 +132,7 @@ constexpr uint32_t kModelVertex = 0;
 constexpr uint32_t kModelFragment = 4;
 constexpr uint32_t kModeOriginUpperLeft = 7;
 constexpr uint32_t kBuiltInPosition = 0;
+constexpr uint32_t kBuiltInFragCoord = 15;
 constexpr uint32_t kBuiltInVertexIndex = 42;
 
 // The shared translator state. Usage: allocate the globals with the
@@ -176,6 +177,7 @@ struct GcnSpirvCtx {
         kOutV4 = 0,
         kPosV4,  // the vertex Position output: BuiltIn only, no Location
         kInV4,
+        kFragCoord,
         kImage,
         kUintImage,
         kSampler,
@@ -218,6 +220,7 @@ struct GcnSpirvCtx {
     uint32_t RegOutV4(uint32_t location, bool flat = false);
     uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
     uint32_t RegInV4(uint32_t location, bool flat = false);
+    uint32_t RegFragCoord();
     uint32_t RegImage(uint32_t set, uint32_t binding);
     uint32_t RegUintImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);

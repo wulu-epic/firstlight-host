@@ -884,7 +884,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     }
     const bool flow = PlanFlow(insts, instDwords.data(), count, &flowPlan);
     if (iface.inspectDword != UINT32_MAX &&
-        (!flow || std::find(instDwords.begin(), instDwords.end() - 1, iface.inspectDword) == instDwords.end() - 1)) return false;
+        std::find(instDwords.begin(), instDwords.end() - 1, iface.inspectDword) == instDwords.end() - 1) return false;
     if (std::getenv("FL_FLOW_TRACE") != nullptr && !flow)
         FL_LOG("flow: plan failed");
     GcnSpirvCtx c;
@@ -896,7 +896,14 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.psTypedRecords = iface.typedBufferRecords;
     if (!c.ConfigureVectorRegisters(insts, count)) return false;
     if (!c.PinVectorRegisters(iface.vgprCount)) return false;
+    if (iface.inspectDword != UINT32_MAX &&
+        std::ranges::any_of(iface.inspectRegisters, [&](uint32_t reg) { return reg >= c.vRegCount; })) return false;
     const uint32_t outVar = c.RegOutV4(iface.outputLocation);
+    uint32_t fragCoord = 0;
+    if (iface.fragCoordXRegister != UINT32_MAX) {
+        if (iface.fragCoordXRegister >= c.vRegCount - 1) return false;
+        fragCoord = c.RegFragCoord();
+    }
     if (iface.typedBufferSgpr != UINT32_MAX && iface.typedBufferRecords != 0)
         c.psTypedBuffer = c.RegTexBuf(iface.samplerSet, iface.typedBufferBinding);
     if (iface.rawBuffer.sgprMask != 0) {
@@ -940,6 +947,14 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     c.BeginPrelude();
     c.EmitGlobals();
     c.BeginFunction();
+    if (fragCoord) {
+        const uint32_t coords = c.Load(fragCoord, c.tV4);
+        for (uint32_t component = 0; component < 2; ++component) {
+            const uint32_t extract[] = {coords, component};
+            c.VStore(iface.fragCoordXRegister + component,
+                     c.w.EmitOp(c.tF32, kOpCompositeExtract, extract, 2));
+        }
+    }
     if (flow) {
         FlowEmitter em{c, insts, instDwords.data(), count, &flowPlan,
                        inputVars, usedAttrs, images.data(),
@@ -947,8 +962,6 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                        outVar, useSlots, {}, 0, false};
         em.inspectDword = iface.inspectDword;
         em.inspectRegisters = iface.inspectRegisters;
-        if (em.inspectDword != UINT32_MAX &&
-            std::ranges::any_of(em.inspectRegisters, [&](uint32_t reg) { return reg >= c.vRegCount; })) return false;
         for (uint32_t d : flowPlan.blockStarts) {
             if (d != 0) em.labels.push_back({d, c.w.Id()});
         }
@@ -975,17 +988,24 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
                 if (c.sPredicates[inst.src[0].code & ~1u] != 0) return false;
                 c.EmitScalarBufferLoad(inst, scalarBuffers[i],
                                        inst.smrdOffset);
-                continue;
-            }
-            const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
-            const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
-            if (!EmitPsOne(c, inst, inputVars, usedAttrs,
+            } else {
+                const bool hasSlots = useSlots && inst.encoding == InstEncoding::MIMG;
+                const uint32_t sampler = hasSlots ? inst.src[3].code : 0;
+                if (!EmitPsOne(c, inst, inputVars, usedAttrs,
                            images[i], samplers[sampler], outVar, unsignedImages[i] != 0)) {
-                if (std::getenv("FL_FLOW_TRACE") != nullptr)
-                    std::fprintf(stderr, "flow: nonflow reject i=%u d=%u enc=%u op=%u hex=%llx\n",
-                                 i, instDwords[i], static_cast<unsigned>(inst.encoding),
-                                 inst.opcode, static_cast<unsigned long long>(inst.hex));
-                return false;
+                    if (std::getenv("FL_FLOW_TRACE") != nullptr)
+                        std::fprintf(stderr, "flow: nonflow reject i=%u d=%u enc=%u op=%u hex=%llx\n",
+                                     i, instDwords[i], static_cast<unsigned>(inst.encoding),
+                                     inst.opcode, static_cast<unsigned long long>(inst.hex));
+                    return false;
+                }
+            }
+            if (instDwords[i] == iface.inspectDword) {
+                const auto& regs = iface.inspectRegisters;
+                const uint32_t values[] = {c.VLoad(regs[0]), c.VLoad(regs[1]), c.VLoad(regs[2]),
+                                           c.w.ConstF32(c.tF32, 1.0f)};
+                c.w.OpStore(outVar, c.w.EmitOp(c.tV4, kOpCompositeConstruct, values, 4));
+                break;
             }
         }
     }

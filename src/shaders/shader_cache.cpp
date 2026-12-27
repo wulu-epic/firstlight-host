@@ -134,6 +134,8 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
                         psIface->vgprCount);
         ifaceHash = Mix(ifaceHash, psIface->outputLocation);
         ifaceHash = Mix(ifaceHash, psIface->colorExportTarget);
+        if (psIface->fragCoordXRegister != UINT32_MAX)
+            ifaceHash = Mix(ifaceHash, psIface->fragCoordXRegister);
         ifaceHash = Mix(ifaceHash, psIface->zeroDepthEqual ? 1u : 0u);
         ifaceHash = Mix(Mix(Mix(ifaceHash, psIface->typedBufferSgpr),
                             psIface->typedBufferBinding), psIface->typedBufferRecords);

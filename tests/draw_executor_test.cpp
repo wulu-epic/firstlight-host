@@ -16,6 +16,22 @@
 using fl::gpu::DrawKind;
 using fl::gpu::DrawPlan;
 using fl::gpu::FrameExecutor;
+
+TEST(draw_executor_admits_the_direct_ui_glyph_quad_family) {
+    DrawPlan plan{};
+    plan.primitiveType = 0x13;
+    plan.vsProgramAddress = 0x16da8f400ull;
+    plan.psProgramAddress = fl::gpu::kUiGlyphPs;
+    plan.mrtBasePage = 0xebd700;
+    plan.color0.info = 0x8828;
+    plan.vertexCount = 28;
+    CHECK(fl::gpu::IsUiGlyphDraw(plan));
+    plan.vertexCount = 27;
+    CHECK(!fl::gpu::IsUiGlyphDraw(plan));
+    plan.vertexCount = 28;
+    plan.kind = DrawKind::Indirect;
+    CHECK(!fl::gpu::IsUiGlyphDraw(plan));
+}
 using fl::gpu::IsTitleChainPass;
 using fl::gpu::IsTitleProducerPass;
 using fl::gpu::Pm4DecodeBuffer;

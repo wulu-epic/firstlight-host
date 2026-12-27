@@ -41,6 +41,12 @@ uint32_t GcnSpirvCtx::RegInV4(uint32_t location, bool flat) {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegFragCoord() {
+    const uint32_t id = w.Id();
+    globals.push_back({id, kFragCoord, 0, 0});
+    return id;
+}
+
 uint32_t GcnSpirvCtx::RegImage(uint32_t set, uint32_t binding) {
     const uint32_t id = w.Id();
     globals.push_back({id, kImage, set, binding});
@@ -114,7 +120,7 @@ void GcnSpirvCtx::BeginPrelude() {
     uint32_t n = 0;
     for (const Global& g : globals) {
         if ((g.kind == kOutV4 || g.kind == kPosV4 || g.kind == kInV4 ||
-             g.kind == kVertIdx) &&
+             g.kind == kFragCoord || g.kind == kVertIdx) &&
             n < 24) {
             ifc[n++] = g.id;
         }
@@ -178,6 +184,9 @@ void GcnSpirvCtx::BeginPrelude() {
             break;
         case kVertIdx:
             w.OpDecorateLit(g.id, kDecBuiltIn, kBuiltInVertexIndex);
+            break;
+        case kFragCoord:
+            w.OpDecorateLit(g.id, kDecBuiltIn, kBuiltInFragCoord);
             break;
         default:
             break;
@@ -258,6 +267,7 @@ void GcnSpirvCtx::EmitGlobals() {
             w.OpVariableAt(g.id, ptrV4Out, kStorageOutput);
             break;
         case kInV4:
+        case kFragCoord:
             w.OpVariableAt(g.id, ptrV4In, kStorageInput);
             break;
         case kImage:

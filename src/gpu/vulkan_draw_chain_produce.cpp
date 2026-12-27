@@ -35,6 +35,17 @@ constexpr uint32_t kMaxProduceDim = 1920;
 constexpr uint32_t kMaxWriterDim = 4096;
 constexpr size_t kProduceS2Bytes = 256;
 
+void DetileGlyphAtlas(uint8_t* linear, const uint8_t* tiled, uint32_t w, uint32_t h) {
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t morton = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) |
+                ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
+            const size_t tile = size_t{y / 8} * (w / 8) + x / 8;
+            std::memcpy(linear + (size_t{y} * w + x) * 4, tiled + (tile * 64 + morton) * 4, 4);
+        }
+    }
+}
+
 size_t RowBytes(uint32_t pitch, VkFormat format) {
     const uint32_t bpp = format == VK_FORMAT_R32_SFLOAT ? 4
         : format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8
@@ -702,7 +713,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                                                    VkImageView* outEntryView) {
     const bool isRoot = plan.psProgramAddress == kLdrCombinePs;
     const bool isQuad = route.cls == ChainPassClass::kUiQuad;
-    const bool hasFourth = isRoot || isQuad;
+    const bool isGlyph = isQuad && plan.psProgramAddress == kUiGlyphPs;
+    const bool hasFourth = isRoot || (isQuad && !isGlyph);
     const auto entry = DecodeGnmImageDescriptor(
         std::span<const uint32_t, 8>(plan.userDataPs, 8));
     if (!entry || entry->type != 9) {
@@ -761,6 +773,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         uint64_t addr;
         size_t stageOffset;
         bool tiled;
+        bool glyphAtlas;
     };
     Upload uploads[4] = {};
     for (int i = 0; i < 4; ++i) {
@@ -903,9 +916,12 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                    i, static_cast<unsigned long long>(d.baseAddress), d.width, d.height,
                    d.tileMode, nonzero, first, head);
         }
+        const bool glyphAtlas = isGlyph && d.tileMode == 13 && d.pitch == d.width &&
+            d.width % 8 == 0 && d.height % 8 == 0 && format == VK_FORMAT_B8G8R8A8_UNORM;
         uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
                       stageNeed,
-                      !TileModeLikelyLinear(d.tileMode) && !(isQuad && d.width == 1 && d.height == 1)};
+                      !TileModeLikelyLinear(d.tileMode) && !(isQuad && d.width == 1 && d.height == 1),
+                      glyphAtlas};
         stageNeed += bytes;
         writerViews_[i] = slot.view;
     }
@@ -935,6 +951,11 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         for (int i = 0; i < 4; ++i) {
             const auto& u = uploads[i];
             if (u.addr == 0) continue;
+            if (u.glyphAtlas) {
+                DetileGlyphAtlas(static_cast<uint8_t*>(produceStageMap_) + u.stageOffset,
+                                reinterpret_cast<const uint8_t*>(u.addr), u.w, u.h);
+                continue;
+            }
             std::memcpy(
                 static_cast<uint8_t*>(produceStageMap_) +
                     u.stageOffset,
@@ -1028,7 +1049,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     size_t s11Bytes = kProduceS2Bytes;
     if (isQuad) {
         const auto scalar = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + s11Off, 4));
-        if (!scalar || scalar->ByteSize() < 59 * sizeof(uint32_t)) return false;
+        const size_t minimum = (isGlyph ? 35u : 59u) * sizeof(uint32_t);
+        if (!scalar || scalar->ByteSize() < minimum) return false;
         s11Bytes = static_cast<size_t>((std::min)(uint64_t{kProduceS2Bytes}, scalar->ByteSize()));
     }
     if (s11Addr < 0x1000000ull || !fl::hle::ReadableRange(s11Addr, s11Bytes)) {
@@ -1059,8 +1081,9 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     if (s11Bytes < kProduceS2Bytes)
         std::memset(static_cast<uint8_t*>(writerS11_.mapped) + s11Bytes, 0, kProduceS2Bytes - s11Bytes);
     if (isQuad) {
-        const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + 24, 4));
+        const auto raw = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + (isGlyph ? 20 : 24), 4));
         if (!raw || raw->baseAddress < 0x1000000ull || !raw->ByteSize() || raw->ByteSize() > kProduceS2Bytes ||
+            (isGlyph && raw->ByteSize() < 59 * sizeof(uint32_t)) ||
             !fl::hle::ReadableRange(raw->baseAddress, raw->ByteSize())) {
             job_.failureStage = "quad raw buffer range";
             return false;
@@ -1089,7 +1112,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     // walks images 0/t8/t0(+t0 again at binding 7), the root walks
     // 0/t8/t0-as-b4/t16-as-b7. Binding 0 (the entry) rides
     // EnsureChainInputs via outEntryView.
-    VkImageView b4 = writerViews_[isQuad ? 3 : 2];
+    VkImageView b4 = writerViews_[isQuad && !isGlyph ? 3 : 2];
     VkImageView b6 = writerViews_[isQuad ? 2 : 1];
     VkImageView b7 = writerViews_[isQuad ? 1 : isRoot ? 3 : 2];
     VkDescriptorImageInfo infos[3] = {};

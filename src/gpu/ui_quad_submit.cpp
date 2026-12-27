@@ -106,8 +106,9 @@ bool SubmitUiQuadDraw(VulkanDrawRenderer& renderer, const DrawPlan& plan, UiQuad
         probe.probes = std::move(quad.probes);
     }
     const bool submitted = renderer.RenderChainPass(triangles, route, std::move(quad));
-    FL_LOG("[g12-quad-draw] vertices=%u target=%x submitted=%d",
-           triangles.vertexCount, plan.mrtBasePage, submitted);
+    FL_LOG("[g12-quad-draw] vertices=%u target=%x submitted=%d ps=%llx",
+           triangles.vertexCount, plan.mrtBasePage, submitted,
+           static_cast<unsigned long long>(plan.psProgramAddress));
     if (capture && submitted) {
         const std::string name = "quad_" + std::to_string(captures++);
         std::vector<uint32_t> after(before.size());

@@ -297,6 +297,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 }
                 switch (rel) {
                 case 0x08e: state_.colorTargetMask = v; break;
+                case 0x1b4: state_.psInputAddress = v; break;
                 case 0x1e0: state_.blendControl = v; break;
                 case 0x1e1: state_.blendControl1 = v; break;
                 case 0x318:

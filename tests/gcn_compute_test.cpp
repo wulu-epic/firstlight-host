@@ -111,6 +111,15 @@ TEST(gcn_vertex_exports_follow_the_indirect_first_vertex_across_waves) {
     }
 }
 
+TEST(gcn_vertex_max_clamps_its_result_before_export) {
+    const uint32_t code[] = {0xd2200801, 0x0001e880,  // max v1, 0, 2.0 clamp
+                             0xf80008cf, 0x01010101, 0xbf810000};
+    Memory memory;
+    std::array<fl::shaders::VertexExports, 1> vertices{};
+    CHECK(fl::shaders::ExecuteGcnVertex(code, Plan().userData, 0, vertices, memory).failure == nullptr);
+    CHECK_EQ(vertices[0].position[0], 0x3f800000u);
+}
+
 TEST(gcn_quad_expansion_keeps_the_provoking_corner_and_export_words) {
     std::array<fl::shaders::VertexExports, 4> vertices{};
     for (unsigned i = 0; i < vertices.size(); ++i) {

@@ -1231,6 +1231,56 @@ TEST(gcn_spirv_ps_vop3_cmp_lt_to_vcc) {
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
 }
 
+TEST(gcn_spirv_ps_can_bind_guest_position_xy_to_fragment_coordinates) {
+    const uint32_t code[] = {0xf800180fu, 0x00010302u, 0xbf810000u};
+    GcnInst insts[64]{};
+    const auto count = DecodeAll(code, std::size(code), insts);
+    GcnSpirvIntr iface{};
+    iface.fragCoordXRegister = 2;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, count, iface, &module));
+    bool declared = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffffu) == 71 && (module[i] >> 16) == 4 &&
+            module[i + 2] == 11 && module[i + 3] == 15) declared = true;
+    }
+    CHECK(declared);
+    iface.vgprCount = 32;
+    iface.fragCoordXRegister = 31;
+    CHECK(!TranslatePsToSpirv(insts, count, iface, &module));
+}
+
+TEST(gcn_spirv_ps_inspects_a_straight_line_register_result) {
+    const uint32_t code[] = {0x7e0002f2, 0x7e020280, 0x7e040280,
+                             0xf8001c0f, 0x00000100, 0xbf810000};
+    GcnInst insts[64]{};
+    const auto count = DecodeAll(code, std::size(code), insts);
+    GcnSpirvIntr iface{};
+    iface.inspectDword = 2;
+    iface.inspectRegisters = {0, 1, 2};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, count, iface, &module));
+    CHECK(!module.empty());
+    iface.inspectDword = 4;  // Literal operand of the export, not an instruction.
+    CHECK(!TranslatePsToSpirv(insts, count, iface, &module));
+}
+
+TEST(gcn_spirv_ps_float_compare_to_scalar_pair_drives_cndmask) {
+    const uint32_t compare[] = {0xd0080002, 0x00020300};
+    const uint32_t select[] = {0xd2000000, 0x0009e480};
+    const GcnInst insts[] = {DecodeInstruction(compare, 2), DecodeInstruction(select, 2)};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 2, GcnSpirvIntr{}, &module));
+    uint32_t comparison = 0;
+    bool used = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const uint32_t op = module[i] & 0xffffu;
+        if (op == 186) comparison = module[i + 2];
+        if (op == 169 && comparison && module[i + 3] == comparison) used = true;
+    }
+    CHECK(used);
+}
+
 TEST(gcn_spirv_ps_scalar_compare_mask_drives_cndmask) {
     GcnInst insts[2]{};
     const uint32_t compare[] = {0xd18a0000u, 0x00020280u};

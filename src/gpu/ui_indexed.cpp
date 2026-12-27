@@ -35,28 +35,6 @@ std::vector<uint8_t> DetileBc3(std::span<const uint8_t> tiled, uint32_t width, u
     return linear;
 }
 
-std::vector<uint32_t> IndexedVertexProgram(const DrawPlan& plan, GuestComputeMemory& memory,
-                                           std::span<const uint32_t> program) {
-    if (program.size() < 4 || program[2] != 0xbe802100u) return {};
-    const uint64_t fetchAddress = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
-    uint32_t fetch[12]{};
-    if (!memory.Read(fetchAddress, fetch) || fetch[11] != 0xbe802000u) return {};
-    const auto body = std::span(fetch).first(11);
-    for (size_t i = 0; i < body.size();) {
-        const auto inst = shaders::DecodeInstruction(body.data() + i, static_cast<uint32_t>(body.size() - i));
-        if (!inst.lengthDwords || i + inst.lengthDwords > body.size() ||
-            (inst.encoding != shaders::InstEncoding::SMRD && inst.encoding != shaders::InstEncoding::MUBUF &&
-             (inst.encoding != shaders::InstEncoding::SOPP || inst.opcode != 12))) return {};
-        i += inst.lengthDwords;
-    }
-    // The captured fetch subroutine uses s2:s3 for its descriptors and
-    // uses s0:s1 only to return to the instruction after S_SWAPPC.
-    std::vector<uint32_t> inlined(program.begin(), program.begin() + 2);
-    inlined.insert(inlined.end(), body.begin(), body.end());
-    inlined.insert(inlined.end(), program.begin() + 3, program.end());
-    return inlined;
-}
-
 }  // namespace
 
 void TraceIndexedUi(const fl::gpu::DrawPlan& plan) {
@@ -114,7 +92,8 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
         indices[i] = (packed[i / 2] >> ((i & 1) * 16)) & 0xffffu;
     const uint32_t vertexCount = *std::max_element(indices.begin(), indices.end()) + 1;
     if (vertexCount > 64) return false;
-    const auto program = IndexedVertexProgram(plan, memory, vs);
+    const uint64_t fetch = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
+    const auto program = InlineUiVertexFetch(vs, fetch, memory);
     std::vector<shaders::VertexExports> vertices(vertexCount);
     const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
     if (result.failure) {
