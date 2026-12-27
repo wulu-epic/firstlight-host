@@ -7803,3 +7803,35 @@ Note: the clang link briefly failed with `llvm-lib: no space on device`
 `logs/` evidence store was NOT touched.
 
 Clang and MSVC build + CTest 5/5.
+
+## Open investigation - title scene composite (G12-528, Path A)
+
+Objective: make the title/difficulty menu render over its real
+background artwork (the full scene), the last Phase 3 acceptance gap.
+
+Confirmed facts (from G12-501..524):
+- The fullscreen compositor `PS 16dab0500` translates offline (24,229
+  words, spirv-val clean, Vulkan 1.1) with MRT1 export, shadow sampler
+  compare, and the observed sampler rebind at dword 439. Live replay
+  needs 11 images + 5 samplers incl. resident BC3/BC5 mip chains and a
+  separate output (it samples prior `17a1f00` while writing).
+- Scene coverage in `17a1f00`: `PS 160001c00` (18-index) + `160064c00`
+  (504-index) write 2,724 nonzero RGB pixels combined. Depth: `eb2000`
+  2,724, `184f900` copy 718, shadow `1841f00` ~3 samples.
+- HDR chain producers all read/write zero: blend `16da8fe00`, the
+  48x27 gather, bloom into `17c9d00`, the R32F input.
+- Known translator edges: #14 scalar binding `{12 -> 2}` runtime
+  mapping unknown; #22 packed-half behavior open.
+
+### Hypotheses (skill section 3)
+
+| Hypothesis | Proposed cause | Supporting | Contradicting | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| H1 | The compositor never executes: its resource admission gate fails (missing images/samplers) | G12-523 "live replay still needs the 11 images and five samplers" | - | One live run; find the pass's admission/deferral log rows and the named missing resources | The pass defers with named missing pages/formats | Low (one run) |
+| H2 | The compositor executes but writes zero because its inputs are zero (dead HDR/shadow chain) | Every listed upstream producer reads zero (G12-512..522) | The R32F/HDR zeros may be correct for a dark backdrop | After routing resources, readback of the compositor output vs its inputs | Nonzero output requires nonzero inputs | Medium |
+| H3 | The scene indexed draws cover too little because their vertex/fetch setup is wrong | 2,724 px is tiny vs 2M | The 18/504-index draws may legitimately cover a small region (logo etc.) | Census the draws' screen coverage vs the PS4 capture's scene regions | Coverage should align with visible artwork areas | Medium |
+| H4 | The compositor's output never reaches the presented image (routing gap, not writing gap) | The separate-output route is NEW host plumbing | Existing display writer worked for earlier passes (G12-404 noise reached the screen) | Trace which image the final flip reads vs the compositor's output page | Output page should appear in the flip chain | Low-Medium |
+
+First action (max information gain): baseline live run with the recipe
++ captures, at the current HEAD - names which hypothesis the evidence
+attacks first (expect H1 rows: the pass's deferral reason).
