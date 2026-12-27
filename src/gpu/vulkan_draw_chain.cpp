@@ -5,6 +5,7 @@
 // writes the plan's MRT target. This file renders those passes
 // offscreen and reads the result back for the flip copy. Probe-gated
 // by the caller (FL_G7_CHAIN_DRAW).
+#include "../base/fl_timer.h"
 #include "gpu/vulkan_draw.h"
 #include "gpu/readback_capacity.h"
 #include "gpu/readback_format.h"
@@ -153,6 +154,11 @@ bool VulkanDrawRenderer::ChainUploadTarget(uint64_t page, int w, int h,
 }
 
 bool VulkanDrawRenderer::PostJob() {
+  fl::diag::ScopedPhase jobTimer(fl::diag::kPhasePostJob);
+  fl::diag::Count(fl::diag::kCountJobTotal);
+  if (job_.kind == InputKind::Chain) fl::diag::Count(fl::diag::kCountJobChain);
+  if (job_.kind == InputKind::ChainUpload) fl::diag::Count(fl::diag::kCountJobUpload);
+  if (job_.kind == InputKind::ChainRead) fl::diag::Count(fl::diag::kCountJobRead);
   {
     std::unique_lock<std::mutex> lk(jobM_);
     jobPosted_ = true;
@@ -1276,6 +1282,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The render pass's finalLayout (the transfer source the readback
   // copies from).
   target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  // Census: did this pass record staging uploads? A batched submission
+  // cannot overlap two passes whose uploads share stageMap_, so the
+  // batch must flush before and after upload-carrying passes.
+  if (anyUpload || uiEffectClear ||
+      (route.cls == ChainPassClass::kMenuProducer) ||
+      (route.cls == ChainPassClass::kProduce) ||
+      (route.cls == ChainPassClass::kDisplayWriter) ||
+      (route.cls == ChainPassClass::kLdrCopy) ||
+      ((route.cls == ChainPassClass::kAtlas || uiTextureUpload) && sampleBarrier)) {
+    fl::diag::Count(fl::diag::kCountJobUploadHeavy);
+  }
   if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
     return fail("end command buffer");
   }

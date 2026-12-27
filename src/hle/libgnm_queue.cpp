@@ -9,6 +9,8 @@
 #include "libgnm_queue.h"
 #include "libvideodec.h"
 
+#include "../base/fl_timer.h"
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -195,9 +197,11 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                     (static_cast<uint64_t>(p[6]) << 32);
             writeBytes = FenceDataWidth(p[2]);
             size = 7;
-            FL_LOG("fl: gnm fence kFence addr=%llx val=%llx",
-                   static_cast<unsigned long long>(addr),
-                   static_cast<unsigned long long>(value));
+            static unsigned fenceLogs;
+            if (LogSample(fenceLogs, 32, 512))
+                FL_LOG("fl: gnm fence kFence addr=%llx val=%llx",
+                       static_cast<unsigned long long>(addr),
+                       static_cast<unsigned long long>(value));
         } else if (p[0] == 0xC0044700u && p + 6 <= end) {
             // Event-write (6d).  d3's top 16 bits are flag bits; the
             // address high dword is its low 16 bits (live frame cb:
@@ -208,9 +212,11 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
                     (static_cast<uint64_t>(p[5]) << 32);
             writeBytes = FenceDataWidth(p[3]);
             size = 6;
-            FL_LOG("fl: gnm fence evt-write addr=%llx val=%llx",
-                   static_cast<unsigned long long>(addr),
-                   static_cast<unsigned long long>(value));
+            static unsigned evtLogs;
+            if (LogSample(evtLogs, 32, 512))
+                FL_LOG("fl: gnm fence evt-write addr=%llx val=%llx",
+                       static_cast<unsigned long long>(addr),
+                       static_cast<unsigned long long>(value));
         } else if ((p[0] & 0xFFFFu) == 0x6900u && (p[0] >> 30) == 3 && p + 2 <= end) {
  // SET_x_REG (0xC00x6900, count = (h>>16)): {base, values...}
  // burst-write into the register file (libgnm_regs).
@@ -255,9 +261,13 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
  // ref, d6 = mask. The instant-GPU world completes all prior work
  // in order; a register file model is Phase 3. Log, do not block.
  if (GnmRegWaitSatisfied(p[2], p[4], 0xFFFFFFFFu)) {
+ static unsigned waitRegLogs;
+ if (LogSample(waitRegLogs, 32, 1024))
  FL_LOG("fl: gnm WAIT_REG_MEM addr=%x satisfied by register file",
  p[2]);
  } else {
+ static unsigned waitSpamLogs;
+ if (LogSample(waitSpamLogs, 32, 1024))
  FL_LOG("fl: gnm WAIT_REG_MEM addr=%x ref=%x treated complete",
  p[2], p[4]);
  }
@@ -381,9 +391,12 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
             continue;
         }
         if (!WritableCounterAddr(addr, writeBytes)) {
-            FL_LOG("fl: gnm counter SKIP *%llx (not writable) - packet "
-                   "left as-is",
-                   static_cast<unsigned long long>(addr));
+            static unsigned skipLogs;
+            if (LogSample(skipLogs, 32, 1024)) {
+                FL_LOG("fl: gnm counter SKIP *%llx (not writable) - packet "
+                       "left as-is",
+                       static_cast<unsigned long long>(addr));
+            }
             // The packet shape matched and occupies |size| dwords: skip
             // its span, never one dword (G7-40: a 6-dword desync here
             // fabricates fence matches out of payload dwords - measured
@@ -419,9 +432,12 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
         // true length decodable - opcode 0x10 (CONTEXT_CONTROL) is the
         // platform's skip-class, so both walkers pass over it cleanly.
         p[0] = (p[0] & 0x3FFF0000u) | kPm4NopHeader;
-        FL_LOG("fl: gnm counter EXEC *%llx = %llx (instant GPU)",
-               static_cast<unsigned long long>(addr),
-               static_cast<unsigned long long>(value));
+        static unsigned execLogs;
+        if (LogSample(execLogs, 32, 512)) {
+            FL_LOG("fl: gnm counter EXEC *%llx = %llx (instant GPU)",
+                   static_cast<unsigned long long>(addr),
+                   static_cast<unsigned long long>(value));
+        }
         ++executed;
         p += size - 1;  // the loop's ++p steps the last dword
     }
@@ -474,6 +490,7 @@ int ExecuteCounterPackets(uint32_t* begin, uint32_t* end) {
 
 int GnmExecuteCommandBuffers(const uint64_t* cbPtrs, const uint32_t* cbSizes,
                              int count) {
+    fl::diag::ScopedPhase phaseTimer(fl::diag::kPhaseExecCounters);
     if (cbPtrs == nullptr || count <= 0) return 0;
     if (!ReadableRange(reinterpret_cast<uint64_t>(cbPtrs),
                        static_cast<uint64_t>(count) * 8)) {

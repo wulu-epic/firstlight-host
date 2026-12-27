@@ -32,6 +32,7 @@
 #endif
 
 #include "base/sysv.h"
+#include "base/fl_timer.h"
 #include "elf/elf_image.h"
 #include "elf/self_image.h"
 #include "hle/libc_all.h"
@@ -225,6 +226,7 @@ int main(int argc, char** argv) {
     fl::nids::Registry reg;
     g_reg = &reg;
     InstallAll(&reg);
+    fl::diag::StartFrameTimerThread();
     fl::bootdiag::StartWatchdog(&reg, watchdogSeconds);
     fl::nids::Worklist wl;
 

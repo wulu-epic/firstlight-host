@@ -122,8 +122,11 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   if (prepared) vsWords = job_.quad.vertexModule;
   const bool vsOk = prepared ? !vsWords.empty() :
       fl::hle::TranslateProgram(vsAddr, false, &vsWords, &vsIface);
-  FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
-         vsWords.size());
+  static unsigned vsTranslateLogs;
+  if (LogSample(vsTranslateLogs, 32, 1024)) {
+      FL_LOG("[g5-draw] vs translate=%d words=%zu", vsOk ? 1 : 0,
+             vsWords.size());
+  }
   const fl::shaders::PsResourceBinding scalarBinding{0, kScalarBufferBinding};
   fl::shaders::GcnSpirvIntr psIface{};
   psIface.colorExportTarget = job_.plan.colorExportTarget;
@@ -314,8 +317,11 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const bool psOk = prepared ? !psWords.empty() : fl::hle::TranslateProgram(
       psAddr, true, &psWords, nullptr,
       kind == InputKind::Movie ? nullptr : &psIface);
-  FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,
-         psWords.size());
+  static unsigned psTranslateLogs;
+  if (LogSample(psTranslateLogs, 32, 1024)) {
+      FL_LOG("[g5-draw] ps translate=%d words=%zu", psOk ? 1 : 0,
+             psWords.size());
+  }
   if (!vsOk || !psOk) {
     job_.unsupportedShader = true;
     FL_LOG("[g5-draw] translate failed vs=%llx ps=%llx",

@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "../base/fl_timer.h"
 #include "../base/log.h"
 #include "../gpu/chain_route.h"
 #include "../gpu/compute_dispatch.h"
@@ -228,6 +229,7 @@ void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
 void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
                         void* flipBuf) {
+    fl::diag::ScopedPhase chainTimer(fl::diag::kPhaseChainPasses);
     // The in-engine UI phase's plan lists carry 40-50 chain passes
     // (the LDR display chain's fill/combine/root/writer sequence plus
     // the engine's own composites); a 32-pass cap broke before the

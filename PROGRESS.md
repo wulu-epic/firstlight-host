@@ -7700,5 +7700,39 @@ finite nonzero RGB. Clang CTest passes 5/5 on the G12-479 build.
 | G12-495 | Statement probes see sampled RGB at d28, zero predicate channel at d83, and alpha zero at d147. The running draw's `SPI_PS_INPUT_ADDR` is `0x301`, enabling a barycentric pair and XY. The glyph shader reads v2/v3 to generate a screen-space threshold input before interpolation. | `g12_495_probe.log` lines 18514–18550 and live PM4 around `c8f725cc` | G12-496 maps those VGPRs to Vulkan fragment coordinates. |
 | G12-496 | Real fragment XY changes the d83 mask and yields 2,509 changed RGB pixels and 2,368 alpha pixels. Cross `4000` opens New Game. Up `0010` moves the difficulty highlight from Normal to Easy. | `g12_496_fragcoord.log` lines 18705, 18732, 49946, 105706; `g12_496_window/flcap_00000.png`, `flcap_00007.png`, and `difficulty_after_up.png` | Actual menu controls are visible and selectable. Broken glyph strokes and missing scene layers remain. |
 
+## Open investigation - title background and glyph fidelity (G12-497)
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| Omitted indexed draw leaves `17a1f00` empty | Armed scene indices and MRT1 exports are present. The Auto pass at `16dab0500` reads the page in its first texture sample | No host readback from an indexed writer yet | Replay the measured indexed VS and PS with MRT1 selected | Nonzero UNORM host readback before the fullscreen pass | One targeted route + boot |
+| Glyph atlas channels, sampler or mip handling differ | Font alpha planes are coherent after Morton detiling. Existing upload uses BGRA and one shared sampler | Some glyphs already draw cleanly | Compare actual bytes and sampler words, then controlled capture | Fewer broken strokes without changing geometry | One captured texture + boot |
+| Glyph UV or topology differs | The defect varies with the glyph; current vertex outputs have not been checked per glyph | Prompt, button icon, and selection coverage are stable | Read exported UVs and positions for the same frames | Identify any vertex overlap or unexpected atlas rectangle | One capture |
+
+| Run | Observation | Evidence | Conclusion |
+| --- | --- | --- | --- |
+| G12-497 | `16dab0500` loads s16 from table dword `0x28`, then samples it at dword 13. In both live ring copies table dword `0x28` points at `17a1f00`. Earlier indexed PS `160001c00` exports MRT1 and has one BC1 input | `g12_497_baseline.log` and live PM4/table reads | The fullscreen pass depends on existing data in the page. Start with an earlier indexed writer. |
+| G12-497 | Mode `0xd` is 1D thin. The existing 8×8 Morton decode yields coherent shapes in the alpha plane. The glyph inline S# encodes border clamp on X/Y and bilinear filters. Current writer binding uses the shared repeat sampler | live `S# {8b6,fff000,a503f80,0}`, Morton atlas extract, opengnm tile enum and AMD sampler fields | Exercise sampler and format differences while preserving the confirmed tile mode. |
+
 Clang and MSVC CTest both pass 5/5 with archive lifetime, stale handle,
 and deferred error callback regression coverage.
+
+## Open investigation - frame-loop performance (G12-498)
+
+Baseline (G12-497 config, all live-diag env vars on): the interactive
+menu loop presented at ~210-270 ms/frame (2.8-5.5 fps), CPU-bound.
+Phase profiler (FL_FRAME_TIMER=1, 10 s windows, 30-60 flips each):
+
+| Phase | Before | After tier 1 |
+| --- | --- | --- |
+| post-job (GPU job round-trips, ~50/flip) | 5.3-6.6 s | 7.4 s (2.3 ms x 52/flip) |
+| exec-packet (FrameExecutor::Packet) | 1.4-1.6 s | 0.06 s |
+| plan-packet (draw-plan log bodies) | 1.4-1.5 s | 0.004 s |
+| exec-counters (packet walk) | 0.9-1.3 s | (see tier 2) |
+| feed-cbs (PM4 decode + packet) | 1.3-1.8 s | 0.2-0.3 s |
+| present (GDI) | 0.045-0.084 s | unchanged |
+| audio pacing | separate guest thread, overlaps | unchanged |
+
+| Run | Observation | Evidence | Conclusion |
+| --- | --- | --- | --- |
+| G12-498 baseline | Menu loop CPU-bound at ~210-270 ms/frame; frame time grows from ~55 ms (splash) as the title state loads. Per-thread CPU: main + one worker + the watchdog's own ReadProcessMemory sampling | `boot_clean.log`, `boot_hot.log` | The gate is host-side per-frame CPU, not GPU or vsync. |
+| G12-498 tier 1 | Unbuffered stderr (setvbuf _IONBF) + 3 fprintf per FL_LOG line = ~250 us/line; ~200 hot-loop lines/flip (counter SKIP 86, g5-exec 59, fences 35, translates 10) cost ~50 ms/flip. Single-write FL_LOG + LogSample rate limits cut the menu loop to ~158 ms/frame | `perf_t1.log` vs `perf_timer.log` | Evidence logging remains (first 32 + periodic samples); the per-frame spam is gone. |

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <string_view>
 
+#include "../base/fl_timer.h"
 #include "../base/log.h"
 #include "../base/sysv.h"
 #include "../host/present.h"
@@ -60,7 +61,15 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
         const auto* words = reinterpret_cast<const uint32_t*>(cbHost);
         const size_t n = sizeBytes / sizeof(uint32_t);
         fl::gpu::Pm4Recorder rec;
-        fl::gpu::Pm4DecodeBuffer(words, n, rec);
+        {
+            fl::diag::ScopedPhase decodeTimer(fl::diag::kPhasePm4Decode);
+            fl::gpu::Pm4DecodeBuffer(words, n, rec);
+        }
+        static unsigned feedLogs = 0;
+        if (fl::diag::FrameTimerEnabled() && feedLogs++ % 32 == 0) {
+            FL_LOG("[fltimer-feed] cb=%d words=%zu records=%zu",
+                   i, n, rec.records().size());
+        }
         for (const auto& r : rec.records()) {
             fl::gpu::Pm4Packet p{};
             p.header = r.header;
@@ -68,7 +77,10 @@ void FeedCbsToExecutor(fl::gpu::FrameExecutor& exec,
             p.type = r.type;
             p.dwords = r.payload.data();
             p.count = static_cast<uint32_t>(r.payload.size());
-            exec.Packet(p);
+            {
+                fl::diag::ScopedPhase packetTimer(fl::diag::kPhaseExecPacket);
+                exec.Packet(p);
+            }
             // One IB level: the draws + state nest there.
             if (r.opcode == 0x3F && r.payload.size() >= 3) {
                 const uint64_t ib =
@@ -266,10 +278,13 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
     // the flip buffer the present below uploads.
     {
         fl::gpu::FrameExecutor exec;
-        FeedCbsToExecutor(exec,
-                          reinterpret_cast<const uint64_t*>(cbPtrs),
-                          reinterpret_cast<const uint32_t*>(cbSizes),
-                          static_cast<int>(count));
+        {
+            fl::diag::ScopedPhase feedTimer(fl::diag::kPhaseFeedCbs);
+            FeedCbsToExecutor(exec,
+                              reinterpret_cast<const uint64_t*>(cbPtrs),
+                              reinterpret_cast<const uint32_t*>(cbSizes),
+                              static_cast<int>(count));
+        }
         const auto& bufsPre =
             GlobalVideoOutService().Buffers(videoHandle);
         void* flipBuf = nullptr;
@@ -277,7 +292,10 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
             bufferIndex < static_cast<int64_t>(bufsPre.size())) {
             flipBuf = bufsPre[static_cast<size_t>(bufferIndex)];
         }
-        if (flipBuf != nullptr) ExecuteDrawPlans(exec, flipBuf);
+        {
+            fl::diag::ScopedPhase planTimer(fl::diag::kPhaseDrawPlans);
+            if (flipBuf != nullptr) ExecuteDrawPlans(exec, flipBuf);
+        }
     }
     // Consume the register-state tracker at the real per-frame draw
     // submit boundary (session 34): whatever the game's SET_*/UPDATE_*
@@ -304,8 +322,11 @@ uint64_t FL_SYSV_ABI GnmSubmitAndFlipCommandBuffers(
     if (bufferIndex >= 0 &&
         bufferIndex < static_cast<int64_t>(bufs.size()) &&
         bufs[static_cast<size_t>(bufferIndex)] != nullptr) {
-        host::PresentFrame(bufs[static_cast<size_t>(bufferIndex)], kPresentWidth,
-                           kPresentHeight);
+        {
+            fl::diag::ScopedPhase presentTimer(fl::diag::kPhasePresent);
+            host::PresentFrame(bufs[static_cast<size_t>(bufferIndex)],
+                               kPresentWidth, kPresentHeight);
+        }
         // Gate 0 (plan 2026-12-06): the visibility verdict needs the
         // CONTENT of the presented buffer. If the engine's GPU writes
         // (the TC upload + the movie quad's draws) reach the buffer,

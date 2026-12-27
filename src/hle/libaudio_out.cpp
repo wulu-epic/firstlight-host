@@ -1,12 +1,14 @@
 #include "libaudio_out.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <chrono>
 #include <map>
 #include <mutex>
 #include <thread>
 
+#include "../base/fl_timer.h"
 #include "../base/log.h"
 #include "kernel_errors.h"
 #include "nids/nid_derive.h"  // NidValueFrom11
@@ -91,7 +93,14 @@ int64_t FL_SYSV_ABI AudioOutOutputs(const AudioOutOutputParam* params, uint32_t 
             if (params[i].samples) ports[i]->ready = ready + ports[i]->grain;
         }
     }
-    std::this_thread::sleep_until(ready);
+    // FL_AUDIO_UNPACED=1: diagnostic - skip the silent-sink pacing sleep to
+    // measure how much of the frame loop's wall time is audio pacing.
+    static const bool unpaced =
+        std::getenv("FL_AUDIO_UNPACED") != nullptr;
+    if (!unpaced) {
+        fl::diag::ScopedPhase sleepTimer(fl::diag::kPhaseAudioSleep);
+        std::this_thread::sleep_until(ready);
+    }
     return frames;
 }
 

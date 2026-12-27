@@ -1,5 +1,6 @@
 #include "gpu/draw_executor.h"
 
+#include "base/fl_timer.h"
 #include "base/log.h"
 
 #include <atomic>
@@ -337,6 +338,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         return;
     }
     if (packet.opcode == kOpDrawIndex && packet.count == 5) {
+        fl::diag::ScopedPhase planPacket(fl::diag::kPhasePlanPacket);
         DrawPlan plan = state_;
         plan.kind = DrawKind::Indexed;
         plan.maxIndexCount = packet.dwords[0];
@@ -348,6 +350,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         return;
     }
     if (packet.opcode == kOpDrawIndirect && packet.count == 4) {
+        fl::diag::ScopedPhase planPacket(fl::diag::kPhasePlanPacket);
         DrawPlan plan = state_;
         plan.kind = DrawKind::Indirect;
         if (indirectBaseAddress_ != 0) {
@@ -361,6 +364,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         return;
     }
     if (packet.opcode == kOpDrawIndexAuto && packet.count == 2) {
+        fl::diag::ScopedPhase planPacket(fl::diag::kPhasePlanPacket);
         // Payload = {index_count, draw_initiator} (the PS4 emitter
         // law, E-G5.3). Snapshot the whole state per draw.
         DrawPlan plan = state_;
@@ -378,6 +382,8 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                        plan.colorTargetMask, plan.blendControl1);
             }
         }
+        static unsigned drawExecLogs;
+        if (LogSample(drawExecLogs, 32, 512)) {
         FL_LOG("[g5-exec] draw #%zu count=%u init=%x yuv=%x mrt=%x "
                "cb=%x/%x/%x/%x/%x extent=%ux%u prim=%x blend=%x ps0=%x ps5=%x vs0=%x vs1=%x vs2=%x",
                plans_.size() - 1, plan.vertexCount, plan.drawInitiator,
@@ -389,6 +395,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                plan.userDataPs[0], plan.userDataPs[5],
                plan.userDataVs[0], plan.userDataVs[1],
                plan.userDataVs[2]);
+        }
         return;
     }
 }
