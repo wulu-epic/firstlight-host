@@ -303,6 +303,7 @@ add_executable(fl_tests
   tests/spirv_writer_test.cpp
   tests/gcn_spirv_test.cpp
   tests/gcn_spirv_cvt_test.cpp
+  tests/scene_census_test.cpp
   tests/shader_cache_test.cpp
   tests/vulkan_loader_test.cpp
   tests/present_scale_test.cpp

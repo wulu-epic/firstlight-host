@@ -1,6 +1,8 @@
 #include "test_harness.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -41,7 +43,9 @@ int main() {
     AddVectoredExceptionHandler(1, &TestCrashFilter);
 #endif
     int count = 0;
+    const char* filter = std::getenv("FL_TEST_FILTER");
     for (const auto& [name, fn] : fl::test::all()) {
+        if (filter && *filter && std::strstr(name, filter) == nullptr) continue;
         ++count;
 #ifdef _WIN32
         g_currentTest = name;

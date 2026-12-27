@@ -605,3 +605,29 @@ TEST(chain_route_preserves_only_the_sampled_quad_atlas_level) {
     ++plan.mrtBasePage;
     CHECK(!fl::gpu::IsUiQuadTextureWriter(plan, route));
 }
+
+TEST(chain_route_scene_compositor_admits_the_producer_shape) {
+    using namespace fl::gpu;
+    // The measured live ud words (G12-528 run4, [gpu-target-draw] n=25):
+    // the entry T# names the shadow-compare map, ud8..11 the inline
+    // sampler, ud12:13 the descriptor table.
+    const uint32_t ud[16] = {0x01846000, 0x1c400000, 0x70ffc3ff, 0x94000924,
+                             0x007fe000, 0, 0, 0, 0x892, 0xfff000, 0x0a500000,
+                             0, 0xea800000, 0, 0x0000000d, 0x20077fac};
+    auto plan = PlanWithPs(kSceneCompositePs, ud);
+    plan.primitiveType = 4;
+    plan.mrtBasePage = 0x1799f00;
+    plan.mrt1BasePage = 0x17a1f00;
+    const auto route = RouteChainPass(plan);
+    CHECK(route.cls == ChainPassClass::kSceneComposite);
+    CHECK_EQ(route.inputPage, 0x1846000ull);
+    CHECK_EQ(route.descPtrAddr, 0xea800000ull);
+    CHECK_EQ(route.scalarBytes, 384u);
+    // A self-referential entry (the pass's own target) fails closed.
+    plan.userDataPs[0] = 0x01799f00;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    // A table pointer below the mapped floor fails closed.
+    plan.userDataPs[0] = 0x01846000;
+    plan.userDataPs[12] = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}

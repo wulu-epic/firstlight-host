@@ -269,6 +269,28 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.scalarBytes = 128;
         return route;
     }
+    if (plan.psProgramAddress == kSceneCompositePs) {
+        // The scene compositor (G12-528): the entry T# names the
+        // shadow-compare map (its four op-47 sites sample it with the
+        // compare sampler at s40); the s12:s13 table carries the other
+        // ten image slots, the samplers and the scalar V#s. Admission
+        // mirrors the producer shape - a decodable entry, a sane table
+        // pointer, and a non-self entry page. The executor binds the
+        // table slots per the offline census; fail closed until then.
+        const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+        const uint64_t pointer = ud[12] | (uint64_t{ud[13]} << 32);
+        if (!entry || entry->type != 9 || entry->depth != 1 ||
+            entry->baseLevel != 0 || entry->lastLevel != 0 ||
+            (entry->baseAddress >> 8) == plan.mrtBasePage ||
+            pointer < 0x1000000ull)
+            return route;
+        route.cls = ChainPassClass::kSceneComposite;
+        route.inputPage = entry->baseAddress >> 8;
+        route.descPtrAddr = pointer;
+        route.scalarAddr = pointer;
+        route.scalarBytes = 384;  // words 0..95: 11 image slots + samplers + V#s
+        return route;
+    }
     if (plan.psProgramAddress == kProducePs) {
         // The entry T# (ud0..7): the measured R32F eb200000 image
         // (format 4 = 32, number 7 = float; G12-112 + the opengnm

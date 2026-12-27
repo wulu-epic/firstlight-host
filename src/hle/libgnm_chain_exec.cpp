@@ -155,6 +155,109 @@ void TraceMenu11Inputs(const fl::gpu::DrawPlan& plan) {
     }
 }
 
+// G12-528: the scene compositor's descriptor table. The offline census
+// (tests/scene_census_test.cpp) maps the shader's 11 image epochs and 5
+// samplers onto table slots: images 0..7 (group44 e0), 8..15 (16 e6),
+// 16..23 (16 e7), 24..31 (16 e8), 32..39 (0 e2), 40..47 (16 e0 - the
+// 17a1f00 coverage), 48..55 (0 e1 + 16 e5), 56..63 (28 e0 + sampler),
+// 64..71 (16 e3), 80..87 (the dword-439 sampler V#). This tracer names
+// the live page behind each slot so the executor binding plan binds
+// real memory, not guesses.
+void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
+    if (!AtlasRouteTraceEnabled() || plan.psProgramAddress != 0x16dab0500ull) return;
+    static unsigned draws = 0;
+    const unsigned draw = ++draws;
+    if (draw != 1 && draw != 4) return;
+    const auto* u = plan.userDataPs;
+    const uint64_t ptr = u[12] | (uint64_t{u[13]} << 32);
+    FL_LOG("[g12-scene] draw=%u entry-page=%x mrt=%x mrt1=%x table=%llx",
+           draw, plan.sampledSurfacePage, plan.mrtBasePage,
+           plan.mrt1BasePage, static_cast<unsigned long long>(ptr));
+    FL_LOG("[g12-scene] vsud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+           u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7]);
+    {
+        // The VS's S_BUFFER base-0 V#: the guest reinterprets the ud0
+        // T# word0 as a buffer base (G12-484's S_BUFFER from s0).
+        const uint64_t vsBase = static_cast<uint64_t>(u[0]) << 8;
+        if (ReadableRange(vsBase, 256)) {
+            const auto* p = reinterpret_cast<const uint8_t*>(vsBase);
+            size_t nonzero = 0;
+            for (size_t i = 0; i < 256; ++i) nonzero += p[i] != 0;
+            FL_LOG("[g12-scene] vs-const addr=%llx nonzero=%zu w0=%08x w4=%08x w16=%08x w20=%08x",
+                   static_cast<unsigned long long>(vsBase), nonzero,
+                   *reinterpret_cast<const uint32_t*>(vsBase),
+                   *reinterpret_cast<const uint32_t*>(vsBase + 4),
+                   *reinterpret_cast<const uint32_t*>(vsBase + 16),
+                   *reinterpret_cast<const uint32_t*>(vsBase + 20));
+        } else {
+            FL_LOG("[g12-scene] vs-const addr=%llx unreadable",
+                   static_cast<unsigned long long>(vsBase));
+        }
+    }
+    {
+        using fl::gpu::DecodeGnmBufferDescriptor;
+        for (unsigned vi = 0; vi < 2; ++vi) {
+            const auto v = DecodeGnmBufferDescriptor(
+                std::span<const uint32_t, 4>(u + vi * 4, 4));
+            if (!v) {
+                FL_LOG("[g12-scene] vsv%u decode-failed", vi);
+                continue;
+            }
+            FL_LOG("[g12-scene] vsv%u addr=%llx bytes=%zu", vi,
+                   static_cast<unsigned long long>(v->baseAddress),
+                   static_cast<size_t>(v->ByteSize()));
+        }
+    }
+    if (!ReadableRange(ptr, 96 * 4)) {
+        FL_LOG("[g12-scene] table=%llx unreadable", static_cast<unsigned long long>(ptr));
+        return;
+    }
+    uint32_t table[96]{};
+    std::memcpy(table, reinterpret_cast<const void*>(ptr), sizeof(table));
+    for (unsigned base = 0; base < 96; base += 8) {
+        FL_LOG("[g12-scene] +%02u %08x %08x %08x %08x %08x %08x %08x %08x",
+               base, table[base], table[base + 1], table[base + 2],
+               table[base + 3], table[base + 4], table[base + 5],
+               table[base + 6], table[base + 7]);
+    }
+    auto census = [](const char* name, uint64_t addr, size_t bytes) {
+        if (bytes == 0 || bytes > 32u * 1024u * 1024u || !ReadableRange(addr, bytes)) {
+            FL_LOG("[g12-scene] %s addr=%llx bytes=%zu unreadable", name,
+                   static_cast<unsigned long long>(addr), bytes);
+            return;
+        }
+        const auto* p = reinterpret_cast<const uint8_t*>(addr);
+        size_t nonzero = 0;
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t i = 0; i < bytes; ++i) {
+            nonzero += p[i] != 0;
+            hash = (hash ^ p[i]) * 1099511628211ull;
+        }
+        FL_LOG("[g12-scene] %s addr=%llx bytes=%zu nonzero=%zu fnv=%llx", name,
+               static_cast<unsigned long long>(addr), bytes, nonzero,
+               static_cast<unsigned long long>(hash));
+    };
+    // The nine 8-word image slots the shader dereferences.
+    for (unsigned off : {0u, 8u, 16u, 24u, 32u, 40u, 48u, 56u, 64u}) {
+        const auto img = fl::gpu::DecodeGnmImageDescriptor(
+            std::span<const uint32_t, 8>(table + off, 8));
+        if (!img) {
+            FL_LOG("[g12-scene] slot=%u decode-failed", off);
+            continue;
+        }
+        char name[32];
+        std::snprintf(name, sizeof name, "slot%u", off);
+        census(name, img->baseAddress,
+               static_cast<size_t>(img->pitch ? img->pitch : img->width) *
+                   4ull * img->height);
+        FL_LOG("[g12-scene] slot%u info w=%u h=%u fmt=%u num=%u type=%u tile=%u swz=%u,%u,%u,%u",
+               off, img->width, img->height, img->dataFormat, img->numberFormat,
+               img->type, img->tileMode, img->destinationSelect[0],
+               img->destinationSelect[1], img->destinationSelect[2],
+               img->destinationSelect[3]);
+    }
+}
+
 // Capture the real #13 resource words before deciding how to route it.
 // Its shader reloads descriptors through s12; synthetic bindings alone do
 // not establish what the running game has placed in that memory.
@@ -246,6 +349,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     for (const auto& plan : plans) {
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
+        TraceSceneInputs(plan);
         TraceWriter41Inputs(plan);
         if (rendered < kMaxPasses && fl::gpu::RenderTitleShadow(renderer, plan, titleShadowPage)) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),

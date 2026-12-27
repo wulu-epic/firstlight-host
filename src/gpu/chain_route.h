@@ -35,6 +35,12 @@ enum class ChainPassClass {
     kLdrCopy,       // the LDR display-chain copy (16da80000, G12-348):
                     // 17c9d00 -> 1799f00; samples the ud entry T# plus
                     // five table images and dereferences two V#s
+    kSceneComposite, // the title scene compositor (16dab0500, G12-528):
+                    // the fullscreen pass that composes the scene -
+                    // 11 table-reloaded images (incl. the 17a1f00
+                    // coverage and the shadow-compare map), 5 samplers
+                    // (the s8 inline reloaded at dword 439), and scalar
+                    // V#s; exports MRT0 (the display page) + MRT1
     kUiDraw,        // the generic UI content pass (G12-349f): an
                     // unrouted program whose ud T# names a live chain
                     // target - fullscreen triangle, no blend yet
@@ -83,6 +89,9 @@ constexpr uint64_t kLdrCopyPs = 0x16da80000ull;
 constexpr uint64_t kLdrCombinePs = 0x16da8c000ull;
 constexpr uint64_t kDisplayWriterPsA = 0x16da88700ull;
 constexpr uint64_t kDisplayWriterPsB = 0x16da91000ull;
+// The title scene compositor (G12-528): exports MRT0/MRT1/MRT2; the
+// display writer consumes its MRT0 (1799f00).
+constexpr uint64_t kSceneCompositePs = 0x16dab0500ull;
 constexpr uint64_t kTitleHalfResGuestPage = 0x17d9c00;
 // The guest reuses this page for a full-resolution BGRA display pass.
 constexpr uint64_t kTitleHalfResHostPage = uint64_t{1} << 32 | kTitleHalfResGuestPage;
