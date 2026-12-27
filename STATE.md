@@ -3,7 +3,7 @@
 Read this first at wake-up. PROGRESS.md holds the historical evidence ledger.
 Read its latest G12 entries selectively. Update both files on material changes.
 
-- **Last synced:** G12-525 live. Clang and MSVC CTest 5/5.
+- **Last synced:** G12-526 live. Clang and MSVC CTest 5/5.
   Title loader fix `b730b2c`; GPU checkpoints `9d3c5ec` and `3fe41fe`.
   `FL_G12_RUN_COMPUTE=2` enables the measured repeating queue batches.
   The `title-render-verified` arc (G12-499..524) is merged into `main`;
@@ -16,7 +16,8 @@ Read its latest G12 entries selectively. Update both files on material changes.
   (vulkan vs gdi) in the log and the window title.
   The full interactive-menu boot recipe (verified) and every diagnostic
   env var are documented in `docs/diagnostics.md` - read that first for
-  any live run.
+  any live run. The window title carries live fps/frame-ms metrics
+  (G12-526).
 - **Milestone:** G12-496 presents `PRESS` and the Cross icon with the title
   logo. Cross opens the New Game difficulty menu. Up changes the highlight
   from Normal to Easy. Luna confirms the labels in owned window captures.

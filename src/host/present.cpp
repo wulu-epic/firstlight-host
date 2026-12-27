@@ -1,6 +1,7 @@
 #include "present.h"
 
 #include "present_internal.h"
+#include "present_metrics.h"
 #include "present_producer.h"
 
 #include "../hle/fios2_completion.h"
@@ -16,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -43,11 +45,29 @@ HWND g_hwnd = nullptr;
 std::atomic<PresentProducer> g_producer{PresentProducer::kEngine};
 constexpr unsigned kMsgApplyTitle = WM_APP + 1;
 
+// G12-526: rolling fps for the title. Fed per presented frame under
+// g_mtx; the composed metrics string refreshes at most once per second
+// and rides the same WM_APP+1 title update as the producer tag.
+FpsMeter g_fps;
+uint64_t g_lastTitleMs = 0;
+char g_titleMetrics[40] = {};
+
 void ApplyTitle() {
     if (g_hwnd == nullptr) return;
-    char title[128];
+    char title[160];
+    char metrics[48] = "";
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        metrics[0] = '\0';
+        if (g_titleMetrics[0]) {
+            std::snprintf(metrics, sizeof metrics, " - %s",
+                          g_titleMetrics);
+        }
+    }
     ComposeWindowTitle(title, sizeof title, g_producer.load(),
                        present_internal::VulkanAlive() ? "vulkan" : "gdi");
+    std::snprintf(title + std::strlen(title),
+                  sizeof title - std::strlen(title), "%s", metrics);
     SetWindowTextA(g_hwnd, title);
 }
 
@@ -229,6 +249,7 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
     if (g_headless.load()) return;
     EnsureUiThread();
     EnsureWindowSizedFor(width, height);
+    bool titleDirty = false;
     {
         std::lock_guard<std::mutex> lk(g_mtx);
         g_width = width;
@@ -237,8 +258,24 @@ void PresentFrame(const void* bgraPixels, int width, int height) {
         g_frame.resize(bytes);
         std::memcpy(g_frame.data(), bgraPixels, bytes);
         ++g_seq;
+        const uint64_t nowMs = GetTickCount64();
+        g_fps.Tick(nowMs);
+        if (nowMs - g_lastTitleMs >= 1000) {
+            g_lastTitleMs = nowMs;
+            const FpsMeter::Metrics r = g_fps.Snapshot(nowMs);
+            if (r.fps > 0.0) {
+                std::snprintf(g_titleMetrics, sizeof g_titleMetrics,
+                              "%.1f fps, %.1f ms, %u frames", r.fps, r.avgMs,
+                              n);
+            } else {
+                g_titleMetrics[0] = '\0';  // stalled: drop stale numbers
+            }
+            titleDirty = true;
+        }
     }
     g_cv.notify_all();
+    if (titleDirty && g_hwnd != nullptr)
+        PostMessageA(g_hwnd, kMsgApplyTitle, 0, 0);
 }
 
 unsigned PresentedFrameCount() { return g_presented.load(); }

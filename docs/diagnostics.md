@@ -39,12 +39,14 @@ tools hash-check it and refuse a mismatch.
 What you should see, in order:
 
 1. The present window opens. Its title reads
-   `inFamous First Light (native port) - <producer> - <backend>`
-   (G12-525): `producer` is `host-splash` only if you opted into the
-   host pre-engine splash (`--host-splash` / `FL_HOST_SPLASH=1`,
-   default OFF), and `engine` once the game's own flip path owns the
-   frames. `backend` is `vulkan` normally, `gdi` when the swapchain
-   fell back (or `--present-gdi` forced it).
+   `inFamous First Light (native port) - <producer> - <backend> - <fps>,
+   <ms>, <frames>` (G12-525/526): `producer` is `host-splash` only if
+   you opted into the host pre-engine splash (`--host-splash` /
+   `FL_HOST_SPLASH=1`, default OFF), and `engine` once the game's own
+   flip path owns the frames. `backend` is `vulkan` normally, `gdi`
+   when the swapchain fell back (or `--present-gdi` forced it). The
+   metrics suffix is a rolling ~1 s window updated once a second; it
+   goes blank while present stalls.
 2. The engine's own splash video plays and renders (engine-decoded,
    through the Vulkan chain).
 3. The interactive title screen: `PRESS` plus the Cross icon and the

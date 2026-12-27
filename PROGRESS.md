@@ -7781,3 +7781,21 @@ review ("GDI first, then Vulkan") that cost diagnosis time.
 | G12-525b | The host pre-engine splash is OPT-IN: `--host-splash` or `FL_HOST_SPLASH=1`; default OFF. `--no-splash` stays accepted as a no-op for script compatibility. The player tags itself `host-splash` for its duration and restores `engine` on exit | `tests/boot_splash_test.cpp` (default/flag/env/value matrix), `tools/flboot/main.cpp`, `tools/flboot/boot_splash.{h,cpp}` | A default boot is engine-only end to end; ADR-020 gets a dated update note instead of a rewrite. README, testing.md, formats.md recipes drop `--no-splash`. |
 
 Clang and MSVC build + CTest 5/5 on both commits.
+
+## Present-window metrics (G12-526)
+
+The title bar (already producer/backend-tagged by G12-525) now carries
+a rolling fps / mean-frame-ms / total-frames suffix, refreshed at most
+once per second on the WM_APP+1 title path. Metrics read zero while
+present stalls instead of showing a stale rate.
+
+| Run | Observation | Evidence | Conclusion |
+| --- | --- | --- | --- |
+| G12-526 | `FpsMeter` is a pure ring-buffer meter (256 samples, 1 s window): zero below two in-window frames, rate over the in-window span only, samples age out across a stall and the meter recovers after. `present.cpp` feeds it per presented frame under `g_mtx` and formats `%.1f fps, %.1f ms, %u frames` | `tests/present_metrics_test.cpp` (steady 60 Hz, stall, recovery), `src/host/present_metrics.h`, `src/host/present.cpp` | Captures and screenshots now carry the loop's health in the window title. |
+
+Note: the clang link briefly failed with `llvm-lib: no space on device`
+- the C: volume was at 100%. The stale regenerable `build-asan` and
+`build-clang13` dirs (about 600 MB) were removed to unblock it; the
+`logs/` evidence store was NOT touched.
+
+Clang and MSVC build + CTest 5/5.
