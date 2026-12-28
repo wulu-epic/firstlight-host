@@ -307,6 +307,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x1b4: state_.psInputAddress = v; break;
                 case 0x1e0: state_.blendControl = v; break;
                 case 0x1e1: state_.blendControl1 = v; break;
+                case 0x1e3: state_.blendControl3 = v; break;
                 case 0x200: state_.depthControl = v; break;
                 case 0x318:
                     state_.mrtBasePage = v;
@@ -328,6 +329,10 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x32a: state_.color1.view = v; break;
                 case 0x32b: state_.color1.info = v; break;
                 case 0x32c: state_.color1.attrib = v; break;
+                case 0x336: state_.sceneColorPages[0] = v; break;
+                case 0x345: state_.sceneColorPages[1] = v; break;
+                case 0x349: state_.color3Info = v; break;
+                case 0x354: state_.sceneColorPages[2] = v; break;
                 default: break;
                 }
             }

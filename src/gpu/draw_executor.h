@@ -55,7 +55,7 @@ struct DrawPlan {
     uint32_t indirectStartInstanceSgpr = 0;
     uint32_t userDataPs[16] = {};  // SH rel 0x0C..0x1B at draw time
     uint32_t userDataVs[16] = {};  // SH rel 0x4C..0x5B at draw time
-    uint32_t psInputControl[6] = {};  // CTX rel 0x191..0x196
+    uint32_t psInputControl[8] = {};  // CTX rel 0x191..0x198
     uint32_t psInputControlMask = 0;
     uint32_t psInputAddress = 0;    // SPI_PS_INPUT_ADDR
     uint32_t sampledSurfacePage = 0;  // ud_PS_0 (the T# base, page form)
@@ -65,6 +65,9 @@ struct DrawPlan {
     ColorBufferLayout color0;        // CTX rel 0x319..0x31d
     uint32_t mrt1BasePage = 0;        // CTX rel 0x327 (CB_COLOR1_BASE)
     ColorBufferLayout color1;        // CTX rel 0x328..0x32c
+    uint32_t sceneColorPages[3] = {};  // CB_COLOR2_BASE through CB_COLOR4_BASE
+    uint32_t color3Info = 0;
+    uint32_t blendControl3 = 0;
     uint32_t colorTargetMask = 0;    // CTX rel 0x08e (CB_TARGET_MASK)
     uint32_t colorExportTarget = 0;  // Selected output for an isolated host draw
     uint32_t blendControl1 = 0;     // CTX rel 0x1e1

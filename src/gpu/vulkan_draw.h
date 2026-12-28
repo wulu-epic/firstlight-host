@@ -150,6 +150,7 @@ class VulkanDrawRenderer {
   bool EnsureVbuf(const DrawPlan& plan, bool allowSynthetic);
   bool UploadVertexTexels(const void* source, size_t bytes, bool trace);
   bool EnsureVbufRing(size_t bytes);
+  void DestroyVertexBuffers();
   // Chain-quad variant (G12-498): stage the texels into this pass's
   // ring region; the copy is recorded into the pass's own command
   // buffer by RecordVbufRegionCopy. Returns the per-pass view.
@@ -192,7 +193,8 @@ class VulkanDrawRenderer {
   VkQueryPool quadCoverageQuery_ = VK_NULL_HANDLE;
   unsigned quadCoverageSamples_ = 0;
   VkDeviceMemory vbufMem_ = VK_NULL_HANDLE;
-  VkBufferView vbufView_ = VK_NULL_HANDLE;
+  VkBufferView vbufView_ = VK_NULL_HANDLE;  // Borrowed by descriptor writes.
+  VkBufferView singleVbufView_ = VK_NULL_HANDLE;
   // G12-498 vbuf region ring: batched chain passes re-upload their
   // vertex texels every pass, so each pass gets its own region (and
   // buffer view) inside one device buffer + one persistent staging

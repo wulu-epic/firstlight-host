@@ -32,8 +32,8 @@ struct ComputeResult {
 
 struct VertexExports {
     std::array<uint32_t, 4> position{};
-    std::array<std::array<uint32_t, 4>, 6> parameters{};
-    uint8_t written = 0;
+    std::array<std::array<uint32_t, 4>, 8> parameters{};
+    uint16_t written = 0;
 };
 
 // Executes one wave64 workgroup at a time and commits only a completed dispatch.
@@ -47,7 +47,7 @@ ComputeResult ExecuteGcnVertex(std::span<const uint32_t> code,
 using VertexTexel = std::array<uint32_t, 4>;
 std::vector<VertexTexel> ExpandQuadExports(std::span<const VertexExports> vertices);
 std::vector<VertexTexel> PackIndexedExports(std::span<const VertexExports> vertices,
-                                          std::span<const uint32_t> indices, uint8_t requiredOutputs,
+                                          std::span<const uint32_t> indices, uint16_t requiredOutputs,
                                           unsigned parameterCount = 5);
 
 }  // namespace fl::shaders

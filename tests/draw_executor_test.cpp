@@ -88,6 +88,7 @@ TEST(draw_executor_snapshots_pixel_input_linkage_per_draw) {
     SetContext(cb, 0x191, {2, 0, 4, 0x401});
     DrawIndexAuto(cb, 4);
     SetContext(cb, 0x194, {0x402});
+    SetContext(cb, 0x197, {6, 7});
     DrawIndexAuto(cb, 4);
     Pm4Recorder recorder;
     FrameExecutor executor;
@@ -98,6 +99,9 @@ TEST(draw_executor_snapshots_pixel_input_linkage_per_draw) {
     CHECK_EQ(executor.plans()[0].psInputControl[1], 0u);
     CHECK_EQ(executor.plans()[0].psInputControl[3], 0x401u);
     CHECK_EQ(executor.plans()[1].psInputControl[3], 0x402u);
+    CHECK_EQ(executor.plans()[1].psInputControlMask, 0xcfu);
+    CHECK_EQ(executor.plans()[1].psInputControl[6], 6u);
+    CHECK_EQ(executor.plans()[1].psInputControl[7], 7u);
 }
 
 TEST(compute_dispatch_snapshots_partial_register_writes_in_packet_order) {
@@ -329,6 +333,29 @@ TEST(draw_executor_snapshots_the_secondary_color_target) {
     CHECK_EQ(second.mrt1BasePage, 0u);
     CHECK_EQ(second.color1.width, 0u);
     CHECK_EQ(second.colorTargetMask, 0xfu);
+}
+
+TEST(draw_executor_snapshots_scene_color2_through_color4) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x336, {0x12300});
+    SetContext(cb, 0x345, {0x23400});
+    SetContext(cb, 0x349, {0x8828});
+    SetContext(cb, 0x1e3, {0x40000504});
+    SetContext(cb, 0x354, {0x34500});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x345, {0});
+    DrawIndexAuto(cb, 3);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    CHECK_EQ(exec.plans()[0].sceneColorPages[0], 0x12300u);
+    CHECK_EQ(exec.plans()[0].sceneColorPages[1], 0x23400u);
+    CHECK_EQ(exec.plans()[0].sceneColorPages[2], 0x34500u);
+    CHECK_EQ(exec.plans()[0].color3Info, 0x8828u);
+    CHECK_EQ(exec.plans()[0].blendControl3, 0x40000504u);
+    CHECK_EQ(exec.plans()[1].sceneColorPages[1], 0u);
+    CHECK_EQ(exec.plans()[1].sceneColorPages[2], 0x34500u);
 }
 
 TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {

@@ -54,8 +54,8 @@ What you should see, in order:
 4. The New Game difficulty menu: the labels `New Game`, `Easy`,
    `Normal`, `Expert` render with clean glyph shapes (G12-499). Up/Down
    move the highlight (G12-496); the backdrop behind the labels is
-   still near-black with grain (G12-524) - the fullscreen scene writer
-   route is the open gap, not a launch failure.
+   grainy at PRESS X and nearly black after Cross in G12-529. The 3D
+   scene remains absent while the indexed scene routes are incomplete.
 
 Without the six flags the boot may still run, but UI draws and compute
 producers stay dormant and the screen can end black behind the prompt -
@@ -94,6 +94,12 @@ code checks for the exact character `1`.
 | `FL_HOST_SPLASH` | `tools/flboot/boot_splash.cpp` | Opt-in to the HOST pre-engine splash player (`=1`). Default OFF since G12-525 - the engine's own splash is the default path. |
 
 ### GPU / GNM chain (Phase 3, `FL_G12_*`)
+
+`FL_DIAG_TITLE_HALFRES` logs bounded per-channel readbacks around the
+half-res title writer, gather and post passes. Readbacks synchronize the
+GPU, so leave it off for performance measurement. `FL_DIAG_TITLE_SCENE_PLANS`
+logs the bounded draw census before the title renderer's filters and
+probes vertex fetch for the measured 30,060-index scene draw.
 
 | Flag | Read site | Effect |
 | --- | --- | --- |

@@ -151,6 +151,7 @@ add_library(fl_host STATIC
   src/gpu/ui_indexed.cpp
   src/gpu/ui_glyph.cpp
   src/gpu/title_mrt1.cpp
+  src/gpu/title_depth.cpp
   src/gpu/ui_quad_prepare.cpp
   src/gpu/ui_quad_submit.cpp
   src/shaders/gcn_compute.cpp
@@ -178,6 +179,7 @@ add_library(fl_host STATIC
   src/gpu/present_scale.cpp
   src/hle/libgnm_stream_record.cpp
   src/hle/libgnm_chain_exec.cpp
+  src/hle/title_scene_trace.cpp
 )
 # Optional video backend: vendored LGPL ffmpeg (docs/third-party.md).  The
 # pure parts of fl::media build and test without it; when present, the

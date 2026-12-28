@@ -19,6 +19,7 @@
 #include "libgnm_queue.h"
 #include "libgnm_shblob.h"
 #include "libvideodec.h"
+#include "title_scene_trace.h"
 
 namespace fl::hle {
 
@@ -371,6 +372,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
                         void* flipBuf) {
     fl::diag::ScopedPhase chainTimer(fl::diag::kPhaseChainPasses);
+    TraceTitleScenePlans(plans);
     // The in-engine UI phase's plan lists carry 40-50 chain passes
     // (the LDR display chain's fill/combine/root/writer sequence plus
     // the engine's own composites); a 32-pass cap broke before the
@@ -381,6 +383,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     bool sawHdrFilter = false;
     bool drewTitleMrt1 = false;
     bool drewTitleDepth = false;
+    bool drewTitleSceneColor = false;
     uint32_t titleShadowPage = 0;
     struct RenderedTrace { unsigned cls; uint64_t source; uint64_t target; uint64_t ps; };
     RenderedTrace renderedTrace[kMaxPasses]{};
@@ -394,7 +397,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                          0, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(renderer, plan, drewTitleMrt1, drewTitleDepth)) {
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(
+                renderer, plan, drewTitleMrt1, drewTitleDepth, drewTitleSceneColor)) {
             drewTitleMrt1 = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
@@ -576,23 +580,27 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                 std::span<const uint32_t, 8>(entry, 8));
                         if (!img || img->width == 0 || img->height == 0)
                             continue;
-                        const bool isR32 = img->dataFormat == 4;
+                        const auto format = fl::gpu::ProduceVkFormat(img->dataFormat, img->numberFormat);
+                        const size_t pixelBytes = fl::gpu::ReadbackPixelBytes(format, true);
+                        if (!pixelBytes) continue;
                         const size_t px =
                             size_t{img->width} * img->height;
-                        std::vector<uint32_t> pixels(px);
-                        const size_t bytes = px * 4;
+                        std::vector<uint8_t> pixels(px * pixelBytes);
                         const bool rb = renderer.ChainReadback(
-                            img->baseAddress >> 8, pixels.data(), bytes,
-                            img->width, img->height, isR32);
+                            img->baseAddress >> 8, pixels.data(), pixels.size(),
+                            img->width, img->height, true);
                         size_t nonzero = 0;
-                        for (uint32_t v : pixels) nonzero += v != 0;
+                        for (size_t offset = 0; rb && offset < pixels.size(); offset += pixelBytes) {
+                            const auto pixel = std::span(pixels).subspan(offset, pixelBytes);
+                            nonzero += std::ranges::any_of(pixel, [](uint8_t value) { return value != 0; });
+                        }
                         FL_LOG("[g12-scene-rb] d%u slot%u page=%llx %ux%u "
                                "fmt=%u rb=%d nonzero=%zu/%zu",
                                sceneDraw, off,
                                static_cast<unsigned long long>(
                                    img->baseAddress),
                                img->width, img->height, img->dataFormat,
-                               rb ? 1 : 0, nonzero, pixels.size());
+                               rb ? 1 : 0, nonzero, px);
                     }
                 }
             }
@@ -917,8 +925,50 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             continue;
         }
         route.uvAddr = uvAddr;
+        static const bool traceTitle = std::getenv("FL_DIAG_TITLE_HALFRES") != nullptr;
+        static unsigned halfResWrites = 0;
+        static unsigned halfResGathers = 0;
+        static unsigned halfResPosts = 0;
+        const bool halfResWriter = traceTitle && fl::gpu::IsTitleHalfResWriter(plan);
+        const bool halfResGather = traceTitle && route.inputPage == fl::gpu::kTitleHalfResHostPage &&
+            plan.mrtBasePage == 0x17a1e80;
+        const bool halfResPost = traceTitle && route.inputPage == fl::gpu::kTitleHalfResHostPage &&
+            plan.psProgramAddress == fl::gpu::kTitleHdrPostPs;
+        const unsigned titleDraw = halfResWriter ? ++halfResWrites : halfResGather ? ++halfResGathers :
+            halfResPost ? ++halfResPosts : 0;
+        const bool traceDraw = titleDraw == 1 || titleDraw == 2 || titleDraw == 5 || titleDraw == 90;
+        const char* titleStage = halfResWriter ? "writer" : halfResGather ? "gather" : "post";
+        if (traceDraw) {
+            FL_LOG("[title-halfres] %s draw=%u ps=%llx input=%llx output=%x", titleStage, titleDraw,
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   static_cast<unsigned long long>(route.inputPage), plan.mrtBasePage);
+            if (halfResWriter) {
+                TraceTitleHalfResImage(renderer, "writer-input", route.inputPage, 1920, 1080, 2, titleDraw);
+                const auto* ud = plan.userDataPs;
+                const uint64_t table = ud[12] | (uint64_t{ud[13]} << 32);
+                if (ReadableRange(table, 8 * sizeof(uint32_t))) {
+                    const auto material = fl::gpu::DecodeGnmImageDescriptor(
+                        std::span<const uint32_t, 8>(reinterpret_cast<const uint32_t*>(table), 8));
+                    if (material) {
+                        FL_LOG("[title-halfres] material draw=%u page=%llx %ux%u fmt=%u num=%u",
+                               titleDraw, static_cast<unsigned long long>(material->baseAddress >> 8),
+                               material->width, material->height, material->dataFormat, material->numberFormat);
+                    }
+                }
+            } else {
+                TraceTitleHalfResImage(renderer, "consumer-input", route.inputPage, 960, 540, 4, titleDraw);
+            }
+        }
         const auto outcome = renderer.TryRenderChainPass(plan, route);
         using ChainPassResult = fl::gpu::VulkanDrawRenderer::ChainPassResult;
+        if (traceDraw) {
+            FL_LOG("[title-halfres] %s draw=%u result=%u", titleStage, titleDraw, static_cast<unsigned>(outcome));
+            if (outcome == ChainPassResult::kRendered) {
+                const auto output = halfResWriter ? fl::gpu::kTitleHalfResHostPage : plan.mrtBasePage;
+                TraceTitleHalfResImage(renderer, "output", output, plan.color0.width, plan.color0.height,
+                                       halfResGather ? 2 : 4, titleDraw);
+            }
+        }
         if (outcome == ChainPassResult::kDeferredInputs) continue;
         if (outcome == ChainPassResult::kUnsupportedShader &&
             (route.cls == fl::gpu::ChainPassClass::kUiDraw ||

@@ -284,23 +284,7 @@ void VulkanDrawRenderer::Shutdown() {
     if (scalarMap_ != nullptr) rt_.vkUnmapMemory(device_, scalarMem_);
     rt_.vkFreeMemory(device_, scalarMem_, nullptr);
   }
-  if (vbufView_ != VK_NULL_HANDLE)
-    rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
-  for (VkBufferView& v : vbufViews_) {
-    if (v != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, v, nullptr);
-    v = VK_NULL_HANDLE;
-  }
-  if (vbufStageBuf_ != VK_NULL_HANDLE)
-    rt_.vkDestroyBuffer(device_, vbufStageBuf_, nullptr);
-  if (vbufStageMem_ != VK_NULL_HANDLE) {
-    if (vbufStageMap_ != nullptr) rt_.vkUnmapMemory(device_, vbufStageMem_);
-    rt_.vkFreeMemory(device_, vbufStageMem_, nullptr);
-  }
-  vbufStageBuf_ = VK_NULL_HANDLE;
-  vbufStageMem_ = VK_NULL_HANDLE;
-  vbufStageMap_ = nullptr;
-  if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
-  if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
+  DestroyVertexBuffers();
   if (vsMod_ != VK_NULL_HANDLE)
     rt_.vkDestroyShaderModule(device_, vsMod_, nullptr);
   if (psMod_ != VK_NULL_HANDLE)

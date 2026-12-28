@@ -10,6 +10,7 @@
 #include <span>
 
 #include "gpu/chain_route.h"
+#include "gpu/compute_dispatch.h"
 
 namespace {
 
@@ -630,4 +631,25 @@ TEST(chain_route_scene_compositor_admits_the_producer_shape) {
     plan.userDataPs[0] = 0x01846000;
     plan.userDataPs[12] = 0;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+}
+
+TEST(title_world_shadow_admits_only_the_measured_depth_mesh) {
+    DrawPlan plan{};
+    plan.kind = fl::gpu::DrawKind::Indexed;
+    plan.vsProgramAddress = 0x15c688b00ull;
+    plan.psProgramAddress = 0x15c68e400ull;
+    plan.primitiveType = 4;
+    plan.vertexCount = 30060;
+    plan.maxIndexCount = plan.vertexCount;
+    plan.depthReadPage = plan.depthWritePage = 0x1846000;
+    plan.depthInfo = 0xa0000003;
+    plan.depthControl = 0x66;
+    CHECK(fl::gpu::IsTitleWorldShadowDraw(plan));
+    plan.depthReadPage = plan.depthWritePage = 0x1841f00;
+    CHECK(fl::gpu::IsTitleWorldShadowDraw(plan));
+    plan.depthReadPage = plan.depthWritePage = 0x1800f00;
+    CHECK(!fl::gpu::IsTitleWorldShadowDraw(plan));
+    plan.depthReadPage = plan.depthWritePage = 0x1846000;
+    plan.colorTargetMask = 7;
+    CHECK(!fl::gpu::IsTitleWorldShadowDraw(plan));
 }

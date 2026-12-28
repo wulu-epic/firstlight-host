@@ -53,8 +53,9 @@ bool SubmitUiQuadDraw(VulkanDrawRenderer& renderer, const DrawPlan& plan, UiQuad
 bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 void TraceIndexedUi(const DrawPlan& plan);
 bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor,
-                     bool& depthWritten);
+                     bool& depthWritten, bool& sceneColorWritten);
 bool RenderTitleDepthCopy(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+bool IsTitleWorldShadowDraw(const DrawPlan& plan);
 bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint32_t& previousPage);
 std::vector<uint8_t> DetileBcAtlas(std::span<const uint8_t> tiled, uint32_t width,
                                    uint32_t height, uint32_t blockSize);

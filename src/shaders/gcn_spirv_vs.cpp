@@ -247,7 +247,7 @@ bool TranslateVsToSpirv(const GcnInst* insts, uint32_t count,
 
 void QuadExportVertexModule(uint32_t flatParameterMask, std::vector<uint32_t>* out,
                             uint32_t parameterCount) {
-    std::array<uint32_t, 7> exports{};
+    std::array<uint32_t, 9> exports{};
     if (parameterCount >= exports.size()) {
         out->clear();
         return;

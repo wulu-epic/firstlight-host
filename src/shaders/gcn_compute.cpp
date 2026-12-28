@@ -131,7 +131,8 @@ namespace {
 
 bool CaptureExport(const GcnInst& i, const compute::Wave& wave, std::span<VertexExports> vertices) {
     const bool position = i.expTarget == 12;
-    if (i.expCompressed || (!position && (i.expTarget < 32 || i.expTarget > 37))) return false;
+    if (i.expCompressed || (!position && (i.expTarget < 32 || i.expTarget >= 32 + VertexExports{}.parameters.size())))
+        return false;
     const uint32_t sources = uint32_t(i.hex >> 32);
     for (uint64_t active = wave.Exec(); active; active &= active - 1) {
         const unsigned lane = std::countr_zero(active);
@@ -272,7 +273,7 @@ std::vector<VertexTexel> ExpandQuadExports(std::span<const VertexExports> vertic
 }
 
 std::vector<VertexTexel> PackIndexedExports(std::span<const VertexExports> vertices,
-                                          std::span<const uint32_t> indices, uint8_t requiredOutputs,
+                                          std::span<const uint32_t> indices, uint16_t requiredOutputs,
                                           unsigned parameterCount) {
     if (parameterCount > VertexExports{}.parameters.size()) return {};
     std::vector<VertexTexel> texels;

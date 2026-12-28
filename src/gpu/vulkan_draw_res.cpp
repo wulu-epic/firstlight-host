@@ -278,15 +278,9 @@ bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bo
   fl::diag::ScopedPhase vbufTimer(fl::diag::kPhaseVbufUpload);
   // This path drives the shared command buffer itself (reset+begin
   // below) - the open chain batch must go first (G12-498).
-  FlushChainBatch();
-  if (bytes > vbufCapacity_ || vbufView_ == VK_NULL_HANDLE) {
-    if (vbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
-    if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
-    if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
-    vbufView_ = VK_NULL_HANDLE;
-    vbuf_ = VK_NULL_HANDLE;
-    vbufMem_ = VK_NULL_HANDLE;
-    vbufCapacity_ = 0;
+  if (!FlushChainBatch()) return false;
+  if (bytes > vbufCapacity_ || singleVbufView_ == VK_NULL_HANDLE) {
+    DestroyVertexBuffers();
     const size_t capacity = (std::max)(size_t{65536}, (bytes + 15) & ~size_t{15});
     if (!AllocBuffer(capacity,
                      VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
@@ -298,12 +292,13 @@ bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bo
     bvi.buffer = vbuf_;
     bvi.format = VK_FORMAT_R32G32B32A32_SFLOAT;
     bvi.range = capacity;
-    if (rt_.vkCreateBufferView(device_, &bvi, nullptr, &vbufView_) !=
+    if (rt_.vkCreateBufferView(device_, &bvi, nullptr, &singleVbufView_) !=
         VK_SUCCESS) {
       return false;
     }
     vbufCapacity_ = capacity;
   }
+  vbufView_ = singleVbufView_;
   // Fill through a scratch staging upload on the command buffer.
   void* map = nullptr;
   VkBuffer tmp = VK_NULL_HANDLE;
@@ -357,29 +352,19 @@ bool VulkanDrawRenderer::UploadVertexTexels(const void* source, size_t bytes, bo
   return result.result == VK_SUCCESS;
 }
 
-// G12-498: ensure the vbuf ring + persistent stage hold one region of
-// |regionBytes| per ring slot. Rebuilt when a pass needs more space.
-bool VulkanDrawRenderer::EnsureVbufRing(size_t bytes) {
-  const size_t regionBytes = (std::max)(size_t{65536}, (bytes + 15) & ~size_t{15});
-  if (vbufRegionBytes_ >= regionBytes && vbuf_ != VK_NULL_HANDLE) return true;
-  // The rebuild destroys buffers/views that the open batch's recorded
-  // commands (and its in-flight predecessors) still reference - the
-  // queue must drain first or the device is lost (measured: VUID
-  // vkCmdCopyBuffer-commandBuffer-recording, then VK_ERROR_DEVICE_LOST,
-  // G12-498).
-  FlushChainBatch();
-  const size_t total = regionBytes * kVbufRing;
+void VulkanDrawRenderer::DestroyVertexBuffers() {
+  vbufView_ = VK_NULL_HANDLE;
+  if (singleVbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, singleVbufView_, nullptr);
+  singleVbufView_ = VK_NULL_HANDLE;
   for (VkBufferView& v : vbufViews_) {
     if (v != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, v, nullptr);
     v = VK_NULL_HANDLE;
   }
-  if (vbufView_ != VK_NULL_HANDLE) rt_.vkDestroyBufferView(device_, vbufView_, nullptr);
   if (vbuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbuf_, nullptr);
   if (vbufMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufMem_, nullptr);
   if (vbufStageMap_ != nullptr) rt_.vkUnmapMemory(device_, vbufStageMem_);
   if (vbufStageBuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, vbufStageBuf_, nullptr);
   if (vbufStageMem_ != VK_NULL_HANDLE) rt_.vkFreeMemory(device_, vbufStageMem_, nullptr);
-  vbufView_ = VK_NULL_HANDLE;
   vbuf_ = VK_NULL_HANDLE;
   vbufMem_ = VK_NULL_HANDLE;
   vbufStageBuf_ = VK_NULL_HANDLE;
@@ -387,6 +372,19 @@ bool VulkanDrawRenderer::EnsureVbufRing(size_t bytes) {
   vbufStageMap_ = nullptr;
   vbufCapacity_ = 0;
   vbufRegionBytes_ = 0;
+  vbufPendingOffset_ = 0;
+  vbufPendingBytes_ = 0;
+}
+
+// G12-498: ensure the vbuf ring + persistent stage hold one region of
+// |regionBytes| per ring slot. Rebuilt when a pass needs more space.
+bool VulkanDrawRenderer::EnsureVbufRing(size_t bytes) {
+  const size_t regionBytes = (std::max)(size_t{65536}, (bytes + 15) & ~size_t{15});
+  if (vbufRegionBytes_ >= regionBytes && vbuf_ != VK_NULL_HANDLE) return true;
+  // The ring's views can be referenced by recorded batch commands.
+  if (!FlushChainBatch()) return false;
+  DestroyVertexBuffers();
+  const size_t total = regionBytes * kVbufRing;
   if (!AllocBuffer(total,
                    VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,

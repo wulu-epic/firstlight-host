@@ -326,6 +326,21 @@ TEST(gcn_spirv_ps_prelude_and_structure) {
     CHECK(HasOpWord(m, 56));   // OpFunctionEnd
 }
 
+TEST(gcn_spirv_indexed_vertex_module_exports_eight_parameters) {
+    std::vector<uint32_t> module;
+    fl::shaders::QuadExportVertexModule(0, &module, 8);
+    CHECK(!module.empty());
+    uint32_t locations = 0;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const uint32_t opcode = module[i] & 0xffffu;
+        const uint32_t wordCount = module[i] >> 16;
+        CHECK(wordCount > 0 && i + wordCount <= module.size());
+        if (opcode == 71 && wordCount == 4 && module[i + 2] == 30)  // OpDecorate Location
+            locations |= 1u << module[i + 3];
+    }
+    CHECK_EQ(locations, 0xffu);
+}
+
 TEST(gcn_spirv_rejects_unimplemented_scalar_branches) {
     for (const uint32_t opcode : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u,
                                   23u, 24u, 25u, 26u}) {
@@ -1190,15 +1205,16 @@ TEST(gcn_spirv_ps_sine_converts_turns_to_radians) {
 }
 
 TEST(gcn_spirv_ps_only_emits_the_selected_color_export) {
-    const uint32_t code[] = {0xF800000Fu, 0, 0xF800181Fu, 0, 0xBF810000u};
+    const uint32_t code[] = {0xF800000Fu, 0, 0xF800001Fu, 0, 0xF800183Fu, 0, 0xBF810000u};
     GcnInst insts[64];
-    CHECK_EQ(DecodeAll(code, 5, insts), 2u);
+    CHECK_EQ(DecodeAll(code, 7, insts), 3u);
     CHECK_EQ(insts[1].expTarget, 1u);
+    CHECK_EQ(insts[2].expTarget, 3u);
     GcnSpirvIntr iface;
-    for (uint32_t target = 0; target <= 1; ++target) {
+    for (uint32_t target : {0u, 1u, 3u}) {
         iface.colorExportTarget = target;
         std::vector<uint32_t> module;
-        CHECK(TranslatePsToSpirv(insts, 2, iface, &module));
+        CHECK(TranslatePsToSpirv(insts, 3, iface, &module));
         uint32_t output = 0;
         uint32_t stores = 0;
         for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
@@ -1211,7 +1227,7 @@ TEST(gcn_spirv_ps_only_emits_the_selected_color_export) {
     }
     iface.colorExportTarget = 2;
     std::vector<uint32_t> module;
-    CHECK(!TranslatePsToSpirv(insts, 2, iface, &module));
+    CHECK(!TranslatePsToSpirv(insts, 3, iface, &module));
 }
 
 TEST(gcn_spirv_rejects_unknown_opcode) {
