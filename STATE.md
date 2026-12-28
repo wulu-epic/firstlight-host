@@ -59,8 +59,20 @@ flat noise artwork instead of the PS4's 3D scene. The live census
 ([g12-scene-rb]): the artwork layer ebd700 is 98.7% full; the scene
 layers are empty; the 659 kUiDraw passes render the half-res scene
 17d9c00 with correct geometry coverage but RGB=0 - the world-material
-texture bindings in the generic kUiDraw path are THE GAP. Fix those,
-then implement the compositor's 11-image binding plan and un-skip.
+texture bindings in the generic kUiDraw path are THE GAP. ROOT CAUSE (vulkan_draw_pipe.cpp): every known pass has a
+hand-derived PsResourceBinding map (SGPR -> image/sampler/scalar
+binding slots) in the pipe's interface table; the 25 scene shaders
+(16da91000, 16da88700, ...) have NO entries -> their material fetches
+go to unbound/black. The producer-shape passes carry a ud12:13
+descriptor TABLE (7 entries, same shape as the compositor); their
+ud0 names the previous chain target. THE ARC: census each scene
+shader's ISA (MIMG sites -> SGPR keys; S_BUFFER sites -> scalar
+bases; the epoch reloads), derive the binding maps, add them to the
+pipe table, extend the executor's kUiDraw upload path to stage the
+table pages, and verify each shader by its 17d9c00 readback
+(alpha-only black -> real RGB). Then the compositor's 11-image
+binding plan + un-skip. Start with ps=16da91000 (the first scene
+pass: input=1855900, table=e9e38000, 960x540).
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
 device fails its readiness check. G12-459's opt-in `FL_DIAG_AUDIO_READY=1`
