@@ -33,17 +33,27 @@ Read its latest G12 entries selectively. Update both files on material changes.
   Oracle comparison against real PS4 captures still pending.
 ## Current investigation
 
-THE FRUIT (the missing title backdrop) is now located: the title world
-loads completely (`world_title.xpps` streams 44.9 MiB, fh=14) but the
-game never starts RENDERING it - the loader's gate machinery never
-acknowledges the completed stream (the three gateReq structs park at
-result=0 step=0 and the +0x128 workload cell reads 0; the same gate
-family as the run3 New Game stall). The scene indexed draws that DO run
-are a small decorative object near the bottom-right (correct projection,
-z=9.999/w=530); the compositor `16dab0500` is fully routed and its
-resource table mapped, but its scene inputs stay empty because the
-world's passes never come. The gate is the one blocker behind the title
-backdrop AND the New Game progression.
+TWO FINDINGS THIS ARC:
+
+1. BLACK-SCREEN REGRESSION FIXED (run22): the kSceneComposite
+   classification un-skipped the 16dab0500 pass in the executor -
+   it rendered with empty inputs and wrote black over its MRT0,
+   the DISPLAY page 1799f00 (bisected: fd3a3d5 menu avg=47.1,
+   d496029 avg=10.1). The executor now skips kSceneComposite
+   (classified + traced, never rendered) until the 11-image
+   binding plan is implemented. Logo screen verified.
+
+2. THE LOADER GATE WAS NEVER PARKED: the three gateReq ops
+   complete early (steps to 9 pre-4s), the loader passes state
+   2->3->4 with the workload assigned (t~3.5s); the post-4s
+   step=0 rows are the RESET op table (PSARC-mount stubs at
+   0x80807d60, stride 0x290, empty URLs). regCount=1 = the splash
+   movie. The world streams (t~15-28s), its completion callback
+   FIRES (cb=0x212EA0 op=586), and the asset workload stages run
+   (s-work8/9/11) with ~60 more draws executing.
+
+The remaining question: the title FSM never advances past the
+intro-black even though the world streams and renders.
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
 device fails its readiness check. G12-459's opt-in `FL_DIAG_AUDIO_READY=1`
@@ -168,23 +178,24 @@ in the scalar count source that precedes the indirect argument store.
 
 ## Next actions
 
-1. THE GATE: why the loader pump never acknowledges the fully-streamed
-   `world_title.xpps` (gateReq result=0 step=0, the +0x128 workload
-   cell reads 0, pumpGate floats at 0.0666). What advances the
-   gateReq step machine (FUN_0009e6d0's caller chain), and what the
-   loader's state-2 exit needs beyond FUN_0009e9a0==1. Clearing this
-   gate should start the world's render passes - the missing backdrop
-   AND unblock the New Game progression (run3's parked gates).
-2. Then the compositor end-to-end (route + 11-image census are done;
-   see the G12-528 compositor-route ledger row). Its VS still needs
-   the translator's second scalar base (s0).
+1. THE TITLE FSM: why the state never advances past the intro-black
+   even though the world streams and renders (the s-title-state probe
+   FUN_005c9510 never fired in runs 16/17 - check whether the probe
+   threshold hid it, then what the FSM waits for). The PS4 shows the
+   menu by ~15s; we sit on black.
+2. Then the compositor end-to-end: the executor skips kSceneComposite
+   (fail-closed) until the 11-image binding plan is implemented in
+   the job (the census in tests/scene_census_test.cpp pins the map;
+   the VS still needs the translator's second scalar base s0).
 3. Menu furniture: the highlighted NEW GAME underline and the bottom
    `CONFIRM/BACK` hint bar (both visible in the PS4 captures).
 4. The intro-narration subtitles: white engine-drawn text over the
    splash video (the PS4 boot shows them; our path is untested).
-5. A flaky scene-probe single-step crash surfaced once (run15,
-   g=0x5c9c21) after a poller cadence change - pre-existing race,
-   unreproduced at the default cadence; leave unless it recurs.
+5. The New Game selection gate (G12-528 run3): after Cross on a
+   difficulty, three `[loaderwatch]` gate requests park at phase=0
+   result=0 step=0 for the whole session - the SAME reset-op-table
+   shape as the boot gate's post-4s rows; re-examine with the new
+   understanding before digging.
 
 ## Retrieval map
 
