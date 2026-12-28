@@ -2,6 +2,7 @@
 
 #include "base/fl_timer.h"
 #include "base/log.h"
+#include "gpu/compute_dispatch.h"
 
 #include <atomic>
 #include <cstdlib>
@@ -57,6 +58,13 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     static const bool traceTarget = std::getenv("FL_DIAG_GPU_TARGET") != nullptr;
     if (traceTarget) {
         computeTrace_.Packet(packet);
+        // G12-543: the graphics queue carries the menu's analyzer
+        // computes (the queue-walk hook only covers the writer/management
+        // rings). Build the dispatch plan here and run it.
+        if (fl::gpu::UiComputeExecutionEnabled()) {
+            if (const auto plan = computeDispatch_.Packet(packet))
+                RunUiComputeProgram(*plan);
+        }
         if (packet.type == 3 && (packet.opcode == 0x25 || packet.opcode == 0x2c ||
                                 packet.opcode == 0x30 || packet.opcode == 0x35 ||
                                 packet.opcode == 0x38 || packet.opcode == 0x9c)) {

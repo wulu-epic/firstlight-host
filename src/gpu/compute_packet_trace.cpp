@@ -130,7 +130,17 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
     const bool run = UiComputeExecutionEnabled();
     if ((!enabled && !run) || !words || count > 0x40000) return;
     static thread_local ComputeQueueCursor cursors[2];
-    const size_t firstNew = UiComputeContinuousReplay() ? cursors[management].Update(words, count) : 0;
+    // G12-543: the ring is REUSED memory - the game rewrites it every
+    // frame (the menu's analyzer computes dispatch long after boot).
+    // The cursor's consumed-extent law saw the same submit extent and
+    // skipped every walk after the first, so the analyzers never ran
+    // and the display writers' weight cbuffers stayed zero. With
+    // execution enabled, walk every submit; the sequence gates inside
+    // the replay path keep the boot-computes honest.
+    const size_t firstNew = run ? 0
+                                : (UiComputeContinuousReplay()
+                                       ? cursors[management].Update(words, count)
+                                       : 0);
     if (count == 0 || (!enabled && firstNew == count)) return;
     class TraceSink final : public ICommandSink {
     public:
@@ -191,14 +201,21 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
                     }
                 }
             }
-            if (nested_ || packet.opcode != 0x3f || packet.count < 3) return;
+            // G12-543: the game nests its dispatch lists deeper than one
+            // indirect buffer; the single-level walk never reached the
+            // analyzer computes. Recurse (bounded) instead.
+            if (packet.opcode != 0x3f || packet.count < 3 || nestedDepth_ >= 6) return;
             const uint64_t ib = packet.dwords[0] | (uint64_t{packet.dwords[1] & 0xffu} << 32);
             const uint32_t size = packet.dwords[2] & 0xffffu;
             if (!size || !fl::hle::ReadableRange(ib, size * sizeof(uint32_t))) return;
+            const bool prevFresh = nestedFresh_;
             nested_ = true;
             nestedFresh_ = fresh;
+            ++nestedDepth_;
             Pm4DecodeBuffer(reinterpret_cast<const uint32_t*>(ib), size, *this);
-            nested_ = false;
+            --nestedDepth_;
+            nestedFresh_ = prevFresh;
+            if (nestedDepth_ == 0) nested_ = false;
         }
 
     private:
@@ -209,6 +226,7 @@ void TraceUiComputeQueue(const uint32_t* words, size_t count, bool management) {
         const uint32_t* firstNew_;
         bool nested_ = false;
         bool nestedFresh_ = false;
+        unsigned nestedDepth_ = 0;
     } sink(enabled, run, words + firstNew);
     Pm4DecodeBuffer(words, count, sink);
 }

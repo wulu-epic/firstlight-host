@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <utility>
 
 #include "../base/log.h"
@@ -37,6 +38,40 @@ void LogPacket(const char* tag, size_t idx, const fl::gpu::Pm4Recorder::Record& 
 void RecordIntoGlobal(const fl::gpu::Pm4Recorder::Record& r) {
     g_streamRecorder.Packet({r.header, r.opcode, r.type, r.payload.data(),
                              static_cast<uint32_t>(r.payload.size())});
+}
+
+// G12-543: execute WRITE_DATA (0x37) packets. The game uploads its
+// constant buffers through them; skipping them left the display
+// writer's scalar constants (c8f3b800-class pages) all-zero, which
+// zeroed the scene layer's opacity and kept the title/menu background
+// black. GCN PM4 WRITE_DATA payload: d0 = ctrl with bit 8 = 64-bit
+// address, bit 20 = src select (0 = data follows inline), then the
+// address (1-2 dwords), then the data dwords. The writes land in
+// engine-visible memory at record time, in stream order.
+void ExecuteWriteData(const fl::gpu::Pm4Recorder::Record& r) {
+    if (r.opcode != 0x37 || r.type != 3 || r.payload.size() < 3) return;
+    const uint32_t ctrl = r.payload[0];
+    if (((ctrl >> 20) & 1u) != 0) return;  // non-inline source: unobserved
+    const bool addr64 = ((ctrl >> 8) & 1u) != 0;
+    const size_t addrWords = addr64 ? 2u : 1u;
+    if (r.payload.size() < 1 + addrWords + 1) return;
+    uint64_t dst = r.payload[1];
+    if (addr64) dst |= static_cast<uint64_t>(r.payload[2]) << 32;
+    const size_t dataWords = r.payload.size() - 1 - addrWords;
+    const size_t bytes = dataWords * 4;
+    if (!fl::hle::ReadableRange(dst, bytes)) {
+        static unsigned badLogged = 0;
+        if (badLogged++ < 8)
+            FL_LOG("[g5-wd] skip unreadable dst=%llx bytes=%zu",
+                   static_cast<unsigned long long>(dst), bytes);
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(dst),
+                r.payload.data() + 1 + addrWords, bytes);
+    static unsigned okLogged = 0;
+    if (okLogged++ < 12)
+        FL_LOG("[g5-wd] write dst=%llx n=%zu ctrl=%08x",
+               static_cast<unsigned long long>(dst), dataWords, ctrl);
 }
 
 // G3 (tiling-question census): scan each packet's payload for dwords in
@@ -252,6 +287,7 @@ void RecordGnmStream(
             DumpPgmHit(r);
         }
         DumpRtAndWrites(r);
+        ExecuteWriteData(r);
     }
     if (novel && callNo < kLogCallCap) {
         for (size_t k = 0; k < frameRec.records().size(); ++k) {

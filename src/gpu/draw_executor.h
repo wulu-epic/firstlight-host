@@ -116,6 +116,7 @@ class FrameExecutor : public ICommandSink {
     bool expectColorExtent_ = false;
     bool expectColor1Extent_ = false;
     ComputePacketTrace computeTrace_;
+    ComputeRegisterState computeDispatch_;
     std::vector<DrawPlan> plans_;
 };
 

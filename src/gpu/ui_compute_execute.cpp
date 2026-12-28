@@ -75,6 +75,40 @@ static bool CopyGdsCount(uint64_t address) {
 }
 
 void RunUiComputeProgram(const ComputeDispatchPlan& plan) {
+    // TEMP G12-543: prove this function runs at all.
+    {
+        static unsigned ruLogged = 0;
+        if (ruLogged++ < 2000)
+            FL_LOG("[compute-ru] cs=%llx groups=%u,%u,%u",
+                   static_cast<unsigned long long>(plan.programAddress),
+                   plan.groups[0], plan.groups[1], plan.groups[2]);
+    }
+    // G12-543: the menu's adaptive-analyzer computes (16dabc200 reads a
+    // luminance texture and stores the 4-record weight cbuffers the
+    // display writers consume; 16dadc800 emits the large parameter
+    // block). Neither was in the measured replay set, so the writers'
+    // scalar constants stayed zero and the composite stayed black. Run
+    // them through the general GCN compute emulator on every dispatch.
+    {
+        static const std::array<uint64_t, 2> kAnalyzerPrograms{
+            0x16dabc200ull, 0x16dadc800ull};
+        if (std::find(kAnalyzerPrograms.begin(), kAnalyzerPrograms.end(),
+                      plan.programAddress) != kAnalyzerPrograms.end()) {
+            static const bool runAnalyzers =
+                UiComputeExecutionEnabled();
+            if (runAnalyzers) {
+                if (GuestShader(plan.programAddress).empty()) {
+                    static unsigned emptyLogged = 0;
+                    if (emptyLogged++ < 4)
+                        FL_LOG("[g12-compute-exec] analyzer cs=%llx code EMPTY",
+                               static_cast<unsigned long long>(plan.programAddress));
+                } else {
+                    ExecuteProgram(plan);
+                }
+            }
+            return;
+        }
+    }
     const auto candidate = std::find(kPrograms.begin(), kPrograms.end(), plan.programAddress);
     const auto index = static_cast<size_t>(candidate - kPrograms.begin());
     const bool continuous = UiComputeContinuousReplay();

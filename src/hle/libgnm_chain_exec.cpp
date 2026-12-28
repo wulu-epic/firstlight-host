@@ -1,6 +1,7 @@
 #include "libgnm_chain_exec.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -989,6 +990,34 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 const auto output = halfResWriter ? fl::gpu::kTitleHalfResHostPage : plan.mrtBasePage;
                 TraceTitleHalfResImage(renderer, "output", output, plan.color0.width, plan.color0.height,
                                        halfResGather ? 2 : 4, titleDraw);
+            }
+        }
+        if (outcome == ChainPassResult::kRendered) {
+            // TEMP G12-543: one-shot verdict on the scene-to-LDR filter's
+            // output (16da8ae00 -> 185ff80) at a late draw, plus the
+            // display writer's and the published scene's state.
+            static unsigned filterDump = 0;
+            if (plan.psProgramAddress == 0x16da8ae00ull && ++filterDump == 40) {
+                std::vector<uint16_t> px(size_t{plan.color0.width} * plan.color0.height * 2);
+                if (renderer.ChainReadback(plan.mrtBasePage, px.data(), px.size() * 2,
+                                           plan.color0.width, plan.color0.height, true)) {
+                    size_t nz = 0, nan = 0;
+                    for (uint16_t v : px) {
+                        const uint16_t mag = v & 0x7fff;
+                        if ((mag & 0x7c00u) == 0x7c00u) nan += (mag & 0x3ffu) != 0;
+                        else nz += mag != 0;
+                    }
+                    if (FILE* f = std::fopen("logs/scene_185ff80.raw", "wb")) {
+                        std::fwrite(px.data(), 2, px.size(), f);
+                        std::fclose(f);
+                    }
+                    FL_LOG("[scene-filter] output=%llx %ux%u nonzero=%zu nan=%zu total=%zu",
+                           static_cast<unsigned long long>(plan.mrtBasePage),
+                           plan.color0.width, plan.color0.height, nz, nan, px.size());
+                } else {
+                    FL_LOG("[scene-filter] readback failed output=%llx",
+                           static_cast<unsigned long long>(plan.mrtBasePage));
+                }
             }
         }
         if (outcome == ChainPassResult::kDeferredInputs) continue;

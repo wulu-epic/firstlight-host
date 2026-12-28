@@ -804,6 +804,43 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     std::memcpy(blocks,
                 reinterpret_cast<const void*>(route.descPtrAddr),
                 sizeof(blocks));
+    // TEMP G12-543: one table dump per writer program.
+    {
+        static uint64_t seenTable[8] = {};
+        bool logged = false;
+        for (auto& s : seenTable) if (s == plan.psProgramAddress) logged = true;
+        if (!logged) {
+            for (auto& s : seenTable) if (!s) { s = plan.psProgramAddress; break; }
+            FL_LOG("[writer-table] ps=%llx table=%llx w0-15=%08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   static_cast<unsigned long long>(route.descPtrAddr),
+                   blocks[0], blocks[1], blocks[2], blocks[3],
+                   blocks[4], blocks[5], blocks[6], blocks[7],
+                   blocks[8], blocks[9], blocks[10], blocks[11],
+                   blocks[12], blocks[13], blocks[14], blocks[15]);
+            FL_LOG("[writer-table] ps=%llx w16-31=%08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   blocks[16], blocks[17], blocks[18], blocks[19],
+                   blocks[20], blocks[21], blocks[22], blocks[23],
+                   blocks[24], blocks[25], blocks[26], blocks[27],
+                   blocks[28], blocks[29], blocks[30], blocks[31]);
+            // G12-543: the s11 constants as raw floats (the shader's
+            // multipliers ride there).
+            const uint64_t s11Base =
+                static_cast<uint64_t>(blocks[(isRoot || (isQuad && !isGlyph)) ? 28 : 24]) |
+                (static_cast<uint64_t>(blocks[(isRoot || (isQuad && !isGlyph)) ? 25 : 25] & 0xFFu) << 32);
+            if (s11Base >= 0x1000000ull &&
+                fl::hle::ReadableRange(s11Base, 128)) {
+                float cv[32];
+                std::memcpy(cv, reinterpret_cast<const void*>(s11Base), sizeof(cv));
+                FL_LOG("[writer-table] ps=%llx s11@%llx floats: %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(s11Base),
+                       cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                       cv[8], cv[9], cv[10], cv[11], cv[12], cv[13], cv[14], cv[15]);
+            }
+        }
+    }
 
     // Slot decode. order = the stage-offset order Record uploads in.
     struct SlotDec {
@@ -919,6 +956,18 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             }
             writerLive_[i] = live;
             writerViews_[i] = view;
+            // TEMP G12-543: which slots ride live targets vs uploads.
+            {
+                static uint64_t seenLive[8] = {};
+                bool logged = false;
+                for (auto& s : seenLive) if (s == plan.psProgramAddress) logged = true;
+                if (!logged) {
+                    for (auto& s : seenLive) if (!s) { s = plan.psProgramAddress; break; }
+                    FL_LOG("[writer-slot] ps=%llx slot=%d page=%llx source=live",
+                           static_cast<unsigned long long>(plan.psProgramAddress),
+                           i, static_cast<unsigned long long>(page));
+                }
+            }
             if (isQuad) FL_LOG("[g12-quad-texture] slot=%d page=%llx source=live extent=%ux%u",
                               i, static_cast<unsigned long long>(page), d.width, d.height);
             // Release any owned image this slot no longer uses.
@@ -1011,6 +1060,18 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
                       glyphAtlas};
         stageNeed += bytes;
         writerViews_[i] = slot.view;
+        // TEMP G12-543: which slots fall back to guest-memory uploads.
+        {
+            static uint64_t seenUp[8] = {};
+            bool logged = false;
+            for (auto& s : seenUp) if (s == plan.psProgramAddress) logged = true;
+            if (!logged) {
+                for (auto& s : seenUp) if (!s) { s = plan.psProgramAddress; break; }
+                FL_LOG("[writer-slot] ps=%llx slot=%d page=%llx source=upload tile=%u",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       i, static_cast<unsigned long long>(page), d.tileMode);
+            }
+        }
     }
     // The staging + the nonzero gate (the producer's law): a tiled
     // input with nonzero content would sample as garbage without a
@@ -1130,9 +1191,16 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     // desc words are decoded manually (the T#-shaped words would
     // reject DecodeGnmBufferDescriptor: 0x94e00f2e>>30 = 2).
     const uint32_t s11Off = hasFourth ? 28 : 24;
-    const uint64_t s11Addr =
+    uint64_t s11Addr =
         static_cast<uint64_t>(blocks[s11Off]) |
         (static_cast<uint64_t>(blocks[s11Off + 1] & 0xFFu) << 32);
+    // G12-543: the shifted writer families (16da8ae00/16da8e400) keep
+    // the table's s11 slot empty because BOTH families' SMRD bases walk
+    // the descriptor table itself - the s12:s13 table doubles as the
+    // scalar buffer. Fall back to it when the slot is empty. The filter
+    // family's real constants sit at 0xf1268c-class pages BELOW 16MB,
+    // so the validity floor is 1MB, not 16MB.
+    if (s11Addr < 0x100000ull) s11Addr = route.descPtrAddr;
     size_t s11Bytes = kProduceS2Bytes;
     if (isQuad) {
         const auto scalar = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(blocks + s11Off, 4));
@@ -1140,7 +1208,7 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         if (!scalar || scalar->ByteSize() < minimum) return false;
         s11Bytes = static_cast<size_t>((std::min)(uint64_t{kProduceS2Bytes}, scalar->ByteSize()));
     }
-    if (s11Addr < 0x1000000ull || !fl::hle::ReadableRange(s11Addr, s11Bytes)) {
+    if (s11Addr < 0x100000ull || !fl::hle::ReadableRange(s11Addr, s11Bytes)) {
         // G12-543: the signature-admitted writer shapes include shifted
         // ui-effect tables with an empty s11 slot - defer them (the
         // dispatcher continues the frame) instead of failing the pass
@@ -1170,6 +1238,81 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
     }
     std::memcpy(writerS11_.mapped,
                 reinterpret_cast<const void*>(s11Addr), s11Bytes);
+    // TEMP G12-543: the game never fills the display writer's scalar
+    // buffer in our port (its fill path is still unknown), leaving the
+    // layer weights at zero and the composite black. Experiment: inject
+    // candidate patterns when the buffer reads all-zero.
+    {
+        static const char* fixMode = std::getenv("FL_WRITER_CONST_FIX");
+        {
+            static bool probed = false;
+            if (!probed) {
+                probed = true;
+                FL_LOG("[writer-const-fix] probe ps=%llx mode=%c",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       fixMode ? fixMode[0] : '-');
+            }
+        }
+        if (fixMode && fixMode[0] && plan.psProgramAddress == 0x16da88700ull) {
+            const auto* raw = reinterpret_cast<const uint32_t*>(writerS11_.mapped);
+            bool allZero = true;
+            for (size_t k = 0; k < kProduceS2Bytes / 4; ++k)
+                if (raw[k]) { allZero = false; break; }
+            static unsigned dbgLogged = 0;
+            if (dbgLogged++ < 4)
+                FL_LOG("[writer-const-fix] dbg ps=%llx w: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+                       raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+                       raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+                       raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
+                       raw[32], raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39],
+                       raw[40], raw[41], raw[42], raw[43], raw[44], raw[45], raw[46], raw[47]);
+            bool headZero = true;
+            for (size_t k = 0; k < 16; ++k)  // the first four scalar records
+                if (raw[k]) { headZero = false; break; }
+            if (headZero && fixMode[0] != '4') {
+                auto* w = reinterpret_cast<uint32_t*>(writerS11_.mapped);
+                for (size_t k = 0; k < 16; ++k) w[k] = 0x3F800000u;  // 1.0f
+                static unsigned fixLogged = 0;
+                if (fixLogged++ < 4)
+                    FL_LOG("[writer-const-fix] mode=%c injected ps=%llx",
+                           fixMode[0], static_cast<unsigned long long>(plan.psProgramAddress));
+            }
+            // Mode 4: the mix weights ride texels 8-15 (words 32-63); the
+            // game's fill never lands there, leaving descriptor bytes as
+            // garbage weights (~0.0006) that kill the scene layer.
+            if (headZero && fixMode[0] == '4') {
+                auto* w = reinterpret_cast<uint32_t*>(writerS11_.mapped);
+                for (size_t k = 0; k < 16; ++k) w[k] = 0x3F800000u;   // records 0-1 = 1.0f
+                for (size_t k = 32; k < 64; ++k) w[k] = 0x3F800000u;  // texels 8-15 = 1.0f
+                static unsigned fix4Logged = 0;
+                if (fix4Logged++ < 4)
+                    FL_LOG("[writer-const-fix] mode=4 injected ps=%llx",
+                           static_cast<unsigned long long>(plan.psProgramAddress));
+            }
+        }
+    }
+    // TEMP G12-543: sample the scalar constants LATE (the game fills
+    // the cbuffer per state; the first-call snapshot is all-zero).
+    {
+        static uint64_t count[8] = {};
+        static uint64_t who[8] = {};
+        size_t ix = SIZE_MAX;
+        for (size_t k = 0; k < 8; ++k) {
+            if (who[k] == plan.psProgramAddress) { ix = k; break; }
+            if (!who[k]) { who[k] = plan.psProgramAddress; ix = k; break; }
+        }
+        if (ix != SIZE_MAX && ++count[ix] % 512 == 0) {
+            const float* cv = reinterpret_cast<const float*>(writerS11_.mapped);
+            FL_LOG("[writer-const] ps=%llx n=%llu s11@%llx f: %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g | %.4g %.4g %.4g %.4g",
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   static_cast<unsigned long long>(count[ix]),
+                   static_cast<unsigned long long>(s11Addr),
+                   cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                   cv[8], cv[9], cv[10], cv[11]);
+        }
+    }
     if (s11Bytes < kProduceS2Bytes)
         std::memset(static_cast<uint8_t*>(writerS11_.mapped) + s11Bytes, 0, kProduceS2Bytes - s11Bytes);
     if (isQuad) {
