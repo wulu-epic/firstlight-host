@@ -551,8 +551,54 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         // over its MRT0, which is the display page 1799f00 (the run20/21
         // black-screen regression, bisected to d496029). Fail closed
         // until the 11-image binding plan is implemented in the job.
-        if (route.cls == fl::gpu::ChainPassClass::kUnknown ||
-            route.cls == fl::gpu::ChainPassClass::kSceneComposite) continue;
+        //
+        // G12-528 input census: the head-byte probe lies for GPU-tiled
+        // surfaces (the R32F page works yet reads 0 linearly), so at
+        // compositor draws 1 and 256 read the full-res inputs back
+        // through the tiling-aware ChainReadback - the real verdict on
+        // whether the scene producers fill them.
+        if (route.cls == fl::gpu::ChainPassClass::kSceneComposite) {
+            static unsigned sceneCensus = 0;
+            const unsigned sceneDraw = ++sceneCensus;
+            if (sceneDraw == 1 || sceneDraw == 256) {
+                const auto* su = plan.userDataPs;
+                const uint64_t sceneTable =
+                    su[12] | (uint64_t{su[13]} << 32);
+                if (fl::hle::ReadableRange(sceneTable, 80 * 4)) {
+                    for (unsigned off : {32u, 40u, 48u, 56u, 64u, 72u}) {
+                        uint32_t entry[8];
+                        std::memcpy(entry,
+                                    reinterpret_cast<const void*>(
+                                        sceneTable + off * 4),
+                                    sizeof entry);
+                        const auto img =
+                            fl::gpu::DecodeGnmImageDescriptor(
+                                std::span<const uint32_t, 8>(entry, 8));
+                        if (!img || img->width == 0 || img->height == 0)
+                            continue;
+                        const bool isR32 = img->dataFormat == 4;
+                        const size_t px =
+                            size_t{img->width} * img->height;
+                        std::vector<uint32_t> pixels(px);
+                        const size_t bytes = px * 4;
+                        const bool rb = renderer.ChainReadback(
+                            img->baseAddress >> 8, pixels.data(), bytes,
+                            img->width, img->height, isR32);
+                        size_t nonzero = 0;
+                        for (uint32_t v : pixels) nonzero += v != 0;
+                        FL_LOG("[g12-scene-rb] d%u slot%u page=%llx %ux%u "
+                               "fmt=%u rb=%d nonzero=%zu/%zu",
+                               sceneDraw, off,
+                               static_cast<unsigned long long>(
+                                   img->baseAddress),
+                               img->width, img->height, img->dataFormat,
+                               rb ? 1 : 0, nonzero, pixels.size());
+                    }
+                }
+            }
+            continue;
+        }
+        if (route.cls == fl::gpu::ChainPassClass::kUnknown) continue;
         // kUiDraw serves either a live chain target or a guest
         // texture (the executor's texture fallback); only a failure
         // inside the render fails closed. G12-349k: env-gated - the
@@ -1036,6 +1082,20 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                            rawUi)) {
                     size_t nonzero = 0;
                     for (uint16_t v : pixels) nonzero += v != 0;
+                    // G12-528: one-shot raw dump of the half-res scene
+                    // target (960x540 RGBA16F, stable fnv across 646
+                    // readbacks) - the visual verdict on whether the
+                    // world's scene renders into it.
+                    if (plan.mrtBasePage == 0x17d9c00ull && draw % 200 == 0) {
+                        FILE* df = nullptr;
+                        if (fopen_s(&df, "logs/scene_17d9c00.raw", "wb") == 0 &&
+                            df) {
+                            std::fwrite(pixels.data(), 2, pixels.size(), df);
+                            std::fclose(df);
+                            FL_LOG("[g12-scene-dump] wrote "
+                                   "logs/scene_17d9c00.raw");
+                        }
+                    }
                     uint64_t hash = 1469598103934665603ull;
                     const auto* bytes =
                         reinterpret_cast<const uint8_t*>(pixels.data());
