@@ -52,8 +52,15 @@ TWO FINDINGS THIS ARC:
    FIRES (cb=0x212EA0 op=586), and the asset workload stages run
    (s-work8/9/11) with ~60 more draws executing.
 
-The remaining question: the title FSM never advances past the
-intro-black even though the world streams and renders.
+UPDATE (run30): the "intro-black" was just the PRESS-X screen - the
+FSM advances fine. The menu renders correctly (logo, neon title,
+difficulty list, verified by capture). ONLY the background is the
+flat noise artwork instead of the PS4's 3D scene. The live census
+([g12-scene-rb]): the artwork layer ebd700 is 98.7% full; the scene
+layers are empty; the 659 kUiDraw passes render the half-res scene
+17d9c00 with correct geometry coverage but RGB=0 - the world-material
+texture bindings in the generic kUiDraw path are THE GAP. Fix those,
+then implement the compositor's 11-image binding plan and un-skip.
 
 G12-458 locates the splash abort in `FUN_002fde50`: the movie's audio
 device fails its readiness check. G12-459's opt-in `FL_DIAG_AUDIO_READY=1`
