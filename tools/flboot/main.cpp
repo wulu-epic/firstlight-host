@@ -445,10 +445,21 @@ int main(int argc, char** argv) {
                         reqs[k] + bias + 0x58), 4);
                     std::fprintf(stderr,
                         "fl: [loaderwatch] t=%d.%02ds gateReq[%d]=%llx "
-                        "result=%d step=%d inFreePool=%d poolDepth=%d\n",
+                        "result=%d step=%d inFreePool=%d poolDepth=%d "
+                        "url='%.78s' c4=%02x/%02x\n",
                         i / 20, (i % 20) * 5, k,
                         static_cast<unsigned long long>(reqs[k]),
-                        res, step, inPool[k] ? 1 : 0, poolDepth);
+                        res, step, inPool[k] ? 1 : 0, poolDepth,
+                        reinterpret_cast<const char*>(reqs[k] + bias + 0xf1),
+                        [&]{ uint8_t c4 = 0, inner = 0;
+                            std::memcpy(&c4, reinterpret_cast<void*>(
+                                reqs[k] + bias + 0xc4), 1);
+                            std::memcpy(&inner, reinterpret_cast<void*>(
+                                reqs[k] + bias + 0x60 + 0x4e), 1);
+                            return c4; }(),
+                        [&]{ uint8_t v = 0; std::memcpy(&v,
+                            reinterpret_cast<void*>(reqs[k] + bias + 0x60 + 0x4e), 1);
+                            return v; }());
                 }
                 std::fprintf(stderr,
                     "fl: [loaderwatch] t=%d.%02ds freePool head=%llx "

@@ -545,7 +545,14 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                        plan.userDataPs[8], plan.userDataPs[9], plan.userDataPs[10], plan.userDataPs[11]);
             }
         }
-        if (route.cls == fl::gpu::ChainPassClass::kUnknown) continue;
+        // G12-528: kSceneComposite is classified (the tracer + the census
+        // stay live) but NOT rendered - the executor's producer-shape
+        // predicates would build its pipeline and write empty-input black
+        // over its MRT0, which is the display page 1799f00 (the run20/21
+        // black-screen regression, bisected to d496029). Fail closed
+        // until the 11-image binding plan is implemented in the job.
+        if (route.cls == fl::gpu::ChainPassClass::kUnknown ||
+            route.cls == fl::gpu::ChainPassClass::kSceneComposite) continue;
         // kUiDraw serves either a live chain target or a guest
         // texture (the executor's texture fallback); only a failure
         // inside the render fails closed. G12-349k: env-gated - the

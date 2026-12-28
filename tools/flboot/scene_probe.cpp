@@ -474,6 +474,11 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                     ReadU32(c->Rsi + 0x58, &s58);
                     ReadU32(c->Rsi + 0x54, &s54);
                 }
+                // G12-528: the caller's return address (at function entry
+                // [rsp] holds it) - separates the pending-slot pump
+                // (FUN_005356f0) from the fios2-state pumps (0x39xxxx).
+                uint64_t retAddr = 0;
+                ReadU64(c->Rsp, &retAddr);
                 char path[80] = {0};
                 if (c->Rcx != 0 && c->Rcx < 0x00007FFFFFFFFFFFull) {
                     for (int k = 0; k < 64; k += 8) {
@@ -488,11 +493,13 @@ LONG WINAPI ProbeFilter(EXCEPTION_POINTERS* ex) {
                 }
                 std::fprintf(stderr,
                              "fl: [probe %s] #%d rdi=0x%llx rsi=0x%llx rdx=0x%llx "
-                             "rcx=0x%llx r8=0x%llx obj58=0x%x obj54=0x%x path='%s'\n",
+                             "rcx=0x%llx r8=0x%llx obj58=0x%x obj54=0x%x "
+                             "ret=0x%llx path='%s'\n",
                              p.name, p.sampleHits,
                              (unsigned long long)c->Rdi, (unsigned long long)c->Rsi,
                              (unsigned long long)c->Rdx, (unsigned long long)c->Rcx,
-                             (unsigned long long)c->R8, s58, s54, path);
+                             (unsigned long long)c->R8, s58, s54,
+                             (unsigned long long)retAddr, path);
             }
             // G12-216: the s-mv18 discriminator - WHICH guard of the
             // state-0x18 handler bailed before the FUN_00376d60 call?
@@ -1697,6 +1704,12 @@ void PlantSceneProbes(uint64_t loadBias) {
         {"s-pumpabort 002f9bda", 0x2f9bdaull},
     };
     g_probeBias = loadBias;
+    // G12-528: FL_PROBE_OFF=1 skips ALL probe planting - the single-step
+    // machinery races the boot-time completion path (run15 g=0x5c9c21,
+    // run18 g=0x9f86c) and is not needed for loaderwatch-only sessions.
+    if (std::getenv("FL_PROBE_OFF") != nullptr) {
+        return;
+    }
     g_forceAudioReady =
         std::getenv("FL_DIAG_AUDIO_READY") != nullptr;
     g_traceMovieAudio = g_forceAudioReady || std::getenv("FL_DIAG_MOVIE_AUDIO") != nullptr;
