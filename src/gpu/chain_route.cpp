@@ -165,9 +165,34 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.descPtrAddr = descPtr;
         return route;
     }
-    if ((plan.psProgramAddress == kLdrCombinePs ||
-         plan.psProgramAddress == kDisplayWriterPsA ||
-         plan.psProgramAddress == kDisplayWriterPsB) && !IsTitleHalfResWriter(plan)) {
+    // G12-543: the engine's shader allocation order shifts per boot
+    // (the scene-to-LDR filter landed on 16da8ae00 this boot while
+    // kDisplayWriterPsB held the half-res writer). Admit unknown
+    // addresses by the measured inline-sampler signature + the BGRA8
+    // attachment instead of the address list; the checks below keep
+    // the admission honest.
+    const bool displayWriterAddress =
+        plan.psProgramAddress == kLdrCombinePs ||
+        plan.psProgramAddress == kDisplayWriterPsA ||
+        plan.psProgramAddress == kDisplayWriterPsB;
+    const bool displayWriterSampler =
+        ud[8] == 0x892 && ud[9] == 0xfff000 &&
+        (ud[10] == 0x05000000 || ud[10] == 0x05500000 ||
+         ud[10] == 0x06500000) && ud[11] == 0;
+    const bool displayWriterBgra8 =
+        ((plan.color0.info >> 2) & 31u) == 10 &&
+        ((plan.color0.info >> 8) & 7u) == 0;
+    const uint64_t displayWriterDescPtr = ud[12] | (uint64_t{ud[13]} << 32);
+    // Unknown addresses need the full writer shape (the atlas
+    // program's display triangle carries the same sampler signature
+    // but no table pointer - it must fall through to its own gate).
+    const bool displayWriterCandidate =
+        displayWriterAddress ||
+        (displayWriterSampler && displayWriterBgra8 &&
+         !IsTitleHalfResWriter(plan) && plan.vertexCount == 3 &&
+         plan.kind == DrawKind::Auto && displayWriterDescPtr >= 0x1000000ull);
+    if (displayWriterCandidate && !IsTitleHalfResWriter(plan) &&
+        plan.vertexCount == 3 && plan.kind == DrawKind::Auto) {
         // The LDR display writers (G12-331): a producer-shape pass
         // whose descriptor table rides s12:s13. The measured inline
         // sampler signature (892/fff000/<lod>/0) gates the class -
@@ -176,8 +201,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         // admission honest.
         // The same guest address can hold a half-resolution HDR shader.
         // The display writer requires a BGRA8 output attachment.
-        if (plan.psProgramAddress != kLdrCombinePs &&
-            (((plan.color0.info >> 2) & 31u) != 10 || ((plan.color0.info >> 8) & 7u) != 0))
+        if (displayWriterAddress && plan.psProgramAddress != kLdrCombinePs &&
+            !displayWriterBgra8)
             return route;
         const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
         const uint64_t descPtr = ud[12] | (uint64_t{ud[13]} << 32);

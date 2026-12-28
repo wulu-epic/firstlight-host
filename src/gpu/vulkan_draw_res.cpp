@@ -59,13 +59,13 @@ uint32_t VulkanDrawRenderer::FindMem(uint32_t typeBits,
 bool VulkanDrawRenderer::AllocImage(uint32_t w, uint32_t h, VkFormat format,
                                     uint32_t usage,
                                     VkImage* img, VkDeviceMemory* mem,
-                                    VkImageCreateFlags flags) {
+                                    VkImageCreateFlags flags, uint32_t mipLevels) {
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ii.imageType = VK_IMAGE_TYPE_2D;
   ii.flags = flags;
   ii.format = format;
   ii.extent = {w, h, 1};
-  ii.mipLevels = 1;
+  ii.mipLevels = mipLevels;
   ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;

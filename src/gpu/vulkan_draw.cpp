@@ -28,6 +28,8 @@ void VulkanDrawRenderer::WorkerLoop() {
       job_.ok = UploadChainOnGpu();
     } else if (job_.kind == InputKind::ChainFlush) {
       job_.ok = FlushChainBatch();
+    } else if (job_.kind == InputKind::ScenePublish) {
+      job_.ok = PublishSceneTargetsOnGpu();
     } else {
       job_.ok = RenderPlanOnGpu(job_.plan, job_.vsAddr, job_.psAddr,
                                 job_.kind, job_.pixels, job_.width,

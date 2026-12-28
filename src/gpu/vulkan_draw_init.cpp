@@ -269,6 +269,7 @@ void VulkanDrawRenderer::Shutdown() {
   passCache_.clear();
   pass_ = VK_NULL_HANDLE;
   loadPass_ = VK_NULL_HANDLE;
+  DestroySceneInputs();
   if (playout_ != VK_NULL_HANDLE)
     rt_.vkDestroyPipelineLayout(device_, playout_, nullptr);
   // Destroying the pool releases its descriptor set.

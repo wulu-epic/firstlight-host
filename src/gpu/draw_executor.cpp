@@ -330,6 +330,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x32b: state_.color1.info = v; break;
                 case 0x32c: state_.color1.attrib = v; break;
                 case 0x336: state_.sceneColorPages[0] = v; break;
+                case 0x33a: state_.color2Info = v; break;
                 case 0x345: state_.sceneColorPages[1] = v; break;
                 case 0x349: state_.color3Info = v; break;
                 case 0x354: state_.sceneColorPages[2] = v; break;

@@ -46,6 +46,7 @@ enum class ChainPassClass {
                     // target - fullscreen triangle, no blend yet
     kUiQuad,        // indirect GFX7 quad list, expanded to Vulkan triangles
     kDepthGeometry, // indexed depth-only triangles with an R32 host attachment
+    kSceneGeometry, // indexed title-world material draw
 };
 
 struct ChainRoute {

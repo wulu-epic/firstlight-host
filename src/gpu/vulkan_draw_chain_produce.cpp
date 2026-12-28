@@ -1141,6 +1141,11 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
         s11Bytes = static_cast<size_t>((std::min)(uint64_t{kProduceS2Bytes}, scalar->ByteSize()));
     }
     if (s11Addr < 0x1000000ull || !fl::hle::ReadableRange(s11Addr, s11Bytes)) {
+        // G12-543: the signature-admitted writer shapes include shifted
+        // ui-effect tables with an empty s11 slot - defer them (the
+        // dispatcher continues the frame) instead of failing the pass
+        // and stalling the display chain at this writer.
+        job_.deferredInputs = true;
         job_.failureStage = "writer s11 range";
         return false;
     }

@@ -33,11 +33,13 @@ std::optional<GnmImageFormatInfo> DescribeGnmImageFormat(
     uint32_t dataFormat, uint32_t numberFormat) {
     if (numberFormat != 0) return std::nullopt;
     switch (dataFormat) {
-        case 35:
+        case 35:  // BC1
+        case 38:  // BC4
             return GnmImageFormatInfo{.blockWidth = 4,
                                       .blockHeight = 4,
                                       .bytesPerBlock = 8};
-        case 37:
+        case 37:  // BC3
+        case 39:  // BC5
             return GnmImageFormatInfo{.blockWidth = 4,
                                       .blockHeight = 4,
                                       .bytesPerBlock = 16};

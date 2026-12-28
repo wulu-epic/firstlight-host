@@ -27,6 +27,7 @@
 #include "gpu/compute_dispatch.h"
 #include "gpu/draw_executor.h"
 #include "gpu/draw_topology.h"
+#include "gpu/title_scene_material.h"
 #include "gpu/vulkan_loader.h"
 
 namespace fl::gpu {
@@ -106,6 +107,8 @@ class VulkanDrawRenderer {
   // (and the display writeback carries it).
   bool ChainUploadTarget(uint64_t page, int w, int h, const void* bgra,
                          size_t bytes);
+  bool PublishSceneTargets(const std::array<uint64_t, 3>& previous,
+                           const std::array<uint64_t, 3>& rendered);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
                      uint32_t w = 1920, uint32_t h = 1080, bool rawR32 = false);
@@ -140,7 +143,7 @@ class VulkanDrawRenderer {
   void DestroyObjSet(MainObjSet& s);
   bool CreateColorRenderPass(VkFormat format, bool preserve, VkRenderPass* out);
   enum class InputKind { Movie, Scalar, Sampled, Chain, ChainRead,
-                         ChainUpload, ChainFlush };
+                         ChainUpload, ChainFlush, ScenePublish };
   bool BuildPipeline(uint64_t vsAddr, uint64_t psAddr, InputKind kind,
                      uint32_t vsRsrc1 = 0, uint32_t psRsrc1 = 0);
   bool UpdateScalarBuffer(const DrawPlan& plan);
@@ -159,7 +162,7 @@ class VulkanDrawRenderer {
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
-                  VkDeviceMemory* mem, VkImageCreateFlags flags = 0);
+                  VkDeviceMemory* mem, VkImageCreateFlags flags = 0, uint32_t mipLevels = 1);
   bool AllocBuffer(size_t bytes, uint32_t usage, VkBuffer* buf,
                    VkDeviceMemory* mem, void** map,
                    VkMemoryPropertyFlags preferred = 0);
@@ -300,6 +303,8 @@ class VulkanDrawRenderer {
     uint64_t chainTargetPage = 0;
     size_t outBytes = 0;
     bool rawR32 = false;
+    std::array<uint64_t, 3> previousScenePages{};
+    std::array<uint64_t, 3> renderedScenePages{};
     bool unsupportedShader = false;
     bool deferredInputs = false;
     const char* failureStage = nullptr;  // diagnostic-only chain failure tag
@@ -342,6 +347,39 @@ class VulkanDrawRenderer {
   // inputView != null binds it as the PS image (binding 0) instead of
   // the Y plane view (pass-to-pass / BC-texture sampling).
   bool EnsureChainInputs(const ChainRoute& route, VkImageView inputView);
+  bool EnsureSceneLayout();
+  bool EnsureSceneInputs(const SceneMaterial& material, const ChainTarget& output);
+  void RecordSceneInputs();
+  bool PublishSceneTargetsOnGpu();
+  void CopySceneTarget(ChainTarget& source, ChainTarget& destination);
+  void DestroySceneInputs();
+  struct SceneTexture {
+    GnmImageDescriptor descriptor{};
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    std::vector<VkBufferImageCopy> upload;
+    bool valid = false;
+  };
+  struct SceneBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkBufferView view = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+  };
+  bool UpdateSceneScalar(SceneBuffer& slot, const SceneScalarSource& source);
+  bool EnsureSceneTexture(SceneTexture& slot, const GnmImageDescriptor& image, size_t& stageOffset);
+  void DestroySceneTexture(SceneTexture& slot);
+  SceneTexture sceneTextures_[2][kSceneImageBindings];
+  SceneBuffer sceneScalars_[kSceneScalarBindings];
+  SceneBuffer sceneVertexScalar_;
+  std::array<ChainTarget*, kSceneImageBindings> sceneLive_{};
+  std::array<VkSampler, kSceneSamplerBindings> sceneSamplers_{};
+  std::array<std::array<uint32_t, 4>, kSceneSamplerBindings> sceneSamplerWords_{};
+  VkDescriptorSetLayout sceneDsl_ = VK_NULL_HANDLE;
+  VkDescriptorPool scenePool_ = VK_NULL_HANDLE;
+  VkDescriptorSet sceneSet_ = VK_NULL_HANDLE;
+  VkPipelineLayout sceneLayout_ = VK_NULL_HANDLE;
   bool BindChainDescriptorTable(std::span<const uint32_t> descriptors);
   bool EnsureTransparentBorderSampler();
   // The UI frame consumes more than 32 distinct pages once the display

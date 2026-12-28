@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -37,12 +38,14 @@ struct UiQuadProbe {
     uint32_t dword;
     std::vector<uint32_t> pixelModule;
 };
+struct SceneMaterial;
 struct UiQuadDraw {
     std::vector<std::array<uint32_t, 4>> texels;
     std::vector<uint32_t> vertexModule;
     std::vector<uint32_t> pixelModule;
     std::vector<UiQuadProbe> probes;
     std::vector<uint8_t> linearTexture;
+    std::shared_ptr<const SceneMaterial> sceneMaterial;
 };
 UiQuadDraw PrepareUiQuadDraw(const DrawPlan& plan, std::span<const uint32_t, 4> args);
 bool IsUiGlyphDraw(const DrawPlan& plan);
@@ -54,6 +57,9 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 void TraceIndexedUi(const DrawPlan& plan);
 bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor,
                      bool& depthWritten, bool& sceneColorWritten);
+bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
+                         bool loadMrt1, bool& loadMrt3);
+bool RenderTitleCompositor(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleDepthCopy(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool IsTitleWorldShadowDraw(const DrawPlan& plan);
 bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint32_t& previousPage);

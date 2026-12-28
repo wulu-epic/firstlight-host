@@ -174,12 +174,11 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
     FL_LOG("[g12-scene] draw=%u entry-page=%x mrt=%x mrt1=%x table=%llx",
            draw, plan.sampledSurfacePage, plan.mrtBasePage,
            plan.mrt1BasePage, static_cast<unsigned long long>(ptr));
+    const auto* vu = plan.userDataVs;
     FL_LOG("[g12-scene] vsud=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
-           u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7]);
+           vu[0], vu[1], vu[2], vu[3], vu[4], vu[5], vu[6], vu[7]);
     {
-        // The VS's S_BUFFER base-0 V#: the guest reinterprets the ud0
-        // T# word0 as a buffer base (G12-484's S_BUFFER from s0).
-        const uint64_t vsBase = static_cast<uint64_t>(u[0]) << 8;
+        const uint64_t vsBase = vu[0] | (uint64_t{vu[1] & 0xffu} << 32);
         if (ReadableRange(vsBase, 256)) {
             const auto* p = reinterpret_cast<const uint8_t*>(vsBase);
             size_t nonzero = 0;
@@ -199,7 +198,7 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
         using fl::gpu::DecodeGnmBufferDescriptor;
         for (unsigned vi = 0; vi < 2; ++vi) {
             const auto v = DecodeGnmBufferDescriptor(
-                std::span<const uint32_t, 4>(u + vi * 4, 4));
+                std::span<const uint32_t, 4>(vu + vi * 4, 4));
             if (!v) {
                 FL_LOG("[g12-scene] vsv%u decode-failed", vi);
                 continue;
@@ -209,13 +208,13 @@ void TraceSceneInputs(const fl::gpu::DrawPlan& plan) {
                    static_cast<size_t>(v->ByteSize()));
         }
     }
-    if (!ReadableRange(ptr, 96 * 4)) {
+    if (!ReadableRange(ptr, 112 * 4)) {
         FL_LOG("[g12-scene] table=%llx unreadable", static_cast<unsigned long long>(ptr));
         return;
     }
-    uint32_t table[96]{};
+    uint32_t table[112]{};
     std::memcpy(table, reinterpret_cast<const void*>(ptr), sizeof(table));
-    for (unsigned base = 0; base < 96; base += 8) {
+    for (unsigned base = 0; base < 112; base += 8) {
         FL_LOG("[g12-scene] +%02u %08x %08x %08x %08x %08x %08x %08x %08x",
                base, table[base], table[base + 1], table[base + 2],
                table[base + 3], table[base + 4], table[base + 5],
@@ -392,13 +391,23 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         TraceMenu13Inputs(plan);
         TraceSceneInputs(plan);
         TraceWriter41Inputs(plan);
+        // TEMP G12-543: who fills the R8 mask surface ebb00000?
+        if (plan.mrtBasePage == 0xebb000 || plan.depthWritePage == 0xebb000 ||
+            plan.mrt1BasePage == 0xebb000)
+            FL_LOG("[mask-writer] draw ps=%llx mrt=%llx mrt1=%llx depth=%llx kind=%d verts=%u",
+                   static_cast<unsigned long long>(plan.psProgramAddress),
+                   static_cast<unsigned long long>(plan.mrtBasePage),
+                   static_cast<unsigned long long>(plan.mrt1BasePage),
+                   static_cast<unsigned long long>(plan.depthWritePage),
+                   static_cast<int>(plan.kind), plan.vertexCount);
         if (rendered < kMaxPasses && fl::gpu::RenderTitleShadow(renderer, plan, titleShadowPage)) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),
                                          0, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleMrt1(
-                renderer, plan, drewTitleMrt1, drewTitleDepth, drewTitleSceneColor)) {
+        if (rendered < kMaxPasses && (fl::gpu::RenderLargeTitleMesh(
+                renderer, plan, drewTitleMrt1, drewTitleSceneColor) || fl::gpu::RenderTitleMrt1(
+                renderer, plan, drewTitleMrt1, drewTitleDepth, drewTitleSceneColor))) {
             drewTitleMrt1 = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
@@ -603,6 +612,11 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                rb ? 1 : 0, nonzero, px);
                     }
                 }
+            }
+            if (fl::gpu::RenderTitleCompositor(renderer, plan)) {
+                lastTarget = plan.mrtBasePage;
+                renderedTrace[rendered++] = {static_cast<unsigned>(route.cls), route.inputPage,
+                                             plan.mrtBasePage, plan.psProgramAddress};
             }
             continue;
         }
@@ -959,6 +973,14 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 TraceTitleHalfResImage(renderer, "consumer-input", route.inputPage, 960, 540, 4, titleDraw);
             }
         }
+        // TEMP G12-543 discriminator: the hdr-post composites the menu
+        // text OVER the scene but currently emits black (its half-res
+        // input's RGB is zero), erasing the published scene from the
+        // display page. Suppress it to let the scene through while the
+        // post's input chain is fixed.
+        static const bool suppressHdrPost =
+            std::getenv("FL_SUPPRESS_HDR_POST") != nullptr;
+        if (suppressHdrPost && plan.psProgramAddress == fl::gpu::kTitleHdrPostPs) continue;
         const auto outcome = renderer.TryRenderChainPass(plan, route);
         using ChainPassResult = fl::gpu::VulkanDrawRenderer::ChainPassResult;
         if (traceDraw) {
@@ -1107,9 +1129,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 !std::exchange(hdrPostRead[plan.mrtBasePage == 0x184b100], true);
             static bool bloomRead = false;
             const bool bloom = fl::gpu::IsTitleHdrBloom(plan) && !std::exchange(bloomRead, true);
-            if (draw == 1 || pageFirst || r16Prefilter || hdrPost || bloom || (AtlasRouteTraceEnabled() &&
-                              (draw == 4 || draw == 16 || draw == 64 ||
-                               draw == 512 || draw == 2048)) ||
+            if (draw == 1 || pageFirst || r16Prefilter || hdrPost || bloom ||
+                (plan.psProgramAddress == 0x16da8ae00ull &&
+                 (draw == 10 || draw == 30 || draw == 100)) ||
+                (AtlasRouteTraceEnabled() &&
+                  (draw == 4 || draw == 16 || draw == 64 ||
+                   draw == 512 || draw == 2048)) ||
                 (route.cls == fl::gpu::ChainPassClass::kComposite &&
                  (draw == 512 || draw == 4096 || draw == 16384))) {
                 FL_LOG("[g12-produce] census cls=%u draw=%u",

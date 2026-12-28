@@ -20,6 +20,7 @@ struct GnmImageDescriptor {
     uint32_t baseLevel;
     uint32_t lastLevel;
     std::array<uint32_t, 4> destinationSelect;
+    bool operator==(const GnmImageDescriptor&) const = default;
 };
 
 struct GnmImageFormatInfo {

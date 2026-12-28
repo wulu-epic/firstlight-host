@@ -137,7 +137,8 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
     job_.kind = InputKind::Chain;
     job_.width = plan.color0.width;
     job_.height = plan.color0.height;
-    job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage : plan.mrtBasePage;
+    job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage :
+        (job_.quad.sceneMaterial && job_.quad.sceneMaterial->fullscreen) ? route.targetPage : plan.mrtBasePage;
     job_.route = route;
   }
   if (PostJob()) return ChainPassResult::kRendered;
@@ -225,6 +226,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   const int w = job_.width;
   const int h = job_.height;
   const auto& route = job_.route;
+  const bool scene = job_.quad.sceneMaterial != nullptr;
   job_.failureStage = nullptr;
   // G12-498 batched chain rendering: the pass records into the open
   // command buffer and the submit happens at the next staging/read
@@ -237,6 +239,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       route.cls == ChainPassClass::kProduce ||
       route.cls == ChainPassClass::kDisplayWriter ||
       route.cls == ChainPassClass::kLdrCopy;
+  if (scene && (!FlushChainBatch() || !EnsureSceneLayout())) return false;
   if (uploadHeavy) FlushChainBatch();
   dsetCursor_ = (dsetCursor_ + 1) % kDsetRing;
   dset_ = dsets_[dsetCursor_];
@@ -366,11 +369,26 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail(chainCount_ >= kChainTargets ? "chain target pool full"
                                              : "chain target creation");
   }
+  if (scene && !EnsureSceneInputs(*job_.quad.sceneMaterial, *target))
+    return fail("scene material inputs");
   const bool hdrBlend = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBlend(job_.plan);
   const bool hdrBloom = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBloom(job_.plan);
-  const bool preserveColor = target->valid && (route.loadPreviousColor || hdrBlend || hdrBloom ||
+  auto* scenePrevious = scene && job_.quad.sceneMaterial->fullscreen ? FindChainTarget(route.inputPage) : nullptr;
+  if (scenePrevious && (!scenePrevious->valid || scenePrevious == target || scenePrevious->w != w ||
+                        scenePrevious->h != h || scenePrevious->format != targetFormat))
+    return fail("scene feedback target");
+  const bool preserveColor = scenePrevious || (target->valid && (route.loadPreviousColor || hdrBlend || hdrBloom ||
       ((route.cls == ChainPassClass::kUiDraw || prepared) &&
-       targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30))));
+       targetFormat == VK_FORMAT_B8G8R8A8_UNORM && (job_.plan.blendControl & (1u << 30)))));
+  if (scene) {
+    FL_LOG("[scene-render] out=%llx in=%llx w=%d h=%d fmt=%d valid=%d layout=%d prev=%llx prevValid=%d preserve=%d",
+           static_cast<unsigned long long>(job_.chainTargetPage),
+           static_cast<unsigned long long>(route.inputPage), w, h,
+           static_cast<int>(targetFormat), target->valid ? 1 : 0,
+           static_cast<int>(target->layout),
+           static_cast<unsigned long long>(scenePrevious ? scenePrevious->page : 0),
+           scenePrevious && scenePrevious->valid ? 1 : 0, preserveColor ? 1 : 0);
+  }
   if (preserveColor && !EnsureLoadRenderPass()) return fail("ui blend render pass");
   // The PS image input (binding 0): the pass-to-pass input target's
   // view, the atlas BC texture's view, or the Y plane (default).
@@ -606,15 +624,22 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     const uint64_t tableAddr = ud[12] | (uint64_t{ud[13]} << 32);
     if (!fl::hle::ReadableRange(tableAddr, sizeof(materialTable))) return fail("HDR table range");
     std::memcpy(materialTable.data(), reinterpret_cast<const void*>(tableAddr), sizeof(materialTable));
-    const auto texture = DecodeGnmImageDescriptor(std::span(materialTable).first<8>());
+    auto texture = DecodeGnmImageDescriptor(std::span(materialTable).first<8>());
     const auto scalar = DecodeGnmBufferDescriptor(std::span(materialTable).subspan<12, 4>());
     const size_t scalarBytes = (hdrBloom ? 8 : hdrBlend ? 3 : 25) * sizeof(uint32_t);
     const uint32_t samplerMode = hdrBlend ? 0x05000000 : 0x06500000;
     if (!texture && std::ranges::all_of(std::span(materialTable).first<8>(), [](uint32_t word) {
         return word == 0;
     })) {
-      job_.deferredInputs = true;
-      return fail("HDR material texture pending");
+      // G12-543: the half-res writer binds its texture INLINE in ud0..7
+      // when the table's texture slot is still zero. Substituting the
+      // inline descriptor un-sticks the deferred pass (the game only
+      // populates the table's sampler + scalar words for this draw).
+      if (!fl::gpu::InlineMaterialTexture(ud, std::span(materialTable).first<8>())) {
+        job_.deferredInputs = true;
+        return fail("HDR material texture pending");
+      }
+      texture = DecodeGnmImageDescriptor(std::span(materialTable).first<8>());
     }
     if (!texture || !scalar || scalar->ByteSize() < scalarBytes ||
         materialTable[8] != 0x892 || materialTable[9] != 0xfff000 ||
@@ -627,7 +652,13 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     inputRoute.scalarBytes = scalarBytes;
     combineSecond = hdrBloom ? nullptr : FindChainTarget(texture->baseAddress >> 8);
     const auto materialFormat = hdrBlend ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32_SFLOAT;
-    if (combineSecond && combineSecond->valid && combineSecond->format == materialFormat &&
+    const auto secondaryFormatDecoded = ProduceVkFormat(texture->dataFormat, texture->numberFormat);
+    // G12-543: the half-res writer's secondary (1855900, RG16F) is a
+    // chain-target surface the produce path rendered - its content never
+    // lives in guest memory, so the R32 fallback below would fail it.
+    // The target's own view format is authoritative for this path.
+    if (combineSecond && combineSecond->valid &&
+        (halfResWriter || combineSecond->format == secondaryFormatDecoded) &&
         combineSecond->w == static_cast<int>(texture->width) &&
         combineSecond->h == static_cast<int>(texture->height)) {
       materialTexture = combineSecond->view;
@@ -1304,6 +1335,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The staged vertex texels' copy rides the pass's own command
   // buffer; the barrier orders it before the draw's vertex reads.
   RecordVbufRegionCopy();
+  if (scenePrevious) {
+    FL_LOG("[scene-render] copy src=%llx(srcLayout=%d) dst=%llx(dstLayout=%d)",
+           static_cast<unsigned long long>(scenePrevious->page),
+           static_cast<int>(scenePrevious->layout),
+           static_cast<unsigned long long>(target->page), static_cast<int>(target->layout));
+    CopySceneTarget(*scenePrevious, *target);
+  }
+  if (scene) RecordSceneInputs();
   // The video-present plane uploads: the Y plane into its R8 image,
   // the UV plane into its R8G8 image. The stage buffer holds Y at 0
   // and UV right after (the stage is w*h*4 = 8.3MB; both fit).
@@ -1514,12 +1553,14 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   for (int i = 0; i < 8; ++i) {
     std::memcpy(&push[8 + i], &job_.plan.userDataVs[i], 4);
   }
-  rt_.vkCmdPushConstants(cmd_, playout_,
+  const auto activeLayout = scene ? sceneLayout_ : playout_;
+  rt_.vkCmdPushConstants(cmd_, activeLayout,
                          VK_SHADER_STAGE_VERTEX_BIT |
                              VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, kPushBytes, push);
+  const VkDescriptorSet activeSets[] = {dset_, sceneSet_};
   rt_.vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              playout_, 0, 1, &dset_, 0, nullptr);
+                              activeLayout, 0, scene ? 2 : 1, activeSets, 0, nullptr);
   // G12-191 probe B (env-gated, revert with the arc): record the
   // whole pass WITHOUT the draw - a live device loss here names the
   // recording/barrier state as the killer; a green run names the
@@ -1543,6 +1584,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   // The render pass's finalLayout (the transfer source the readback
   // copies from).
   target->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  if (scene && !FlushChainBatch()) return fail("flush scene draw");
   // Census: did this pass record staging uploads? A batched submission
   // cannot overlap two passes whose uploads share stageMap_, so the
   // batch must flush before and after upload-carrying passes.

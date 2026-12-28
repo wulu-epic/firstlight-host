@@ -152,6 +152,11 @@ add_library(fl_host STATIC
   src/gpu/ui_glyph.cpp
   src/gpu/title_mrt1.cpp
   src/gpu/title_depth.cpp
+  src/gpu/title_scene_material.cpp
+  src/gpu/title_scene_mesh.cpp
+  src/gpu/title_scene_composite.cpp
+  src/gpu/vulkan_draw_scene.cpp
+  src/gpu/vulkan_draw_scene_feedback.cpp
   src/gpu/ui_quad_prepare.cpp
   src/gpu/ui_quad_submit.cpp
   src/shaders/gcn_compute.cpp

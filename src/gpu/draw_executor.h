@@ -66,6 +66,7 @@ struct DrawPlan {
     uint32_t mrt1BasePage = 0;        // CTX rel 0x327 (CB_COLOR1_BASE)
     ColorBufferLayout color1;        // CTX rel 0x328..0x32c
     uint32_t sceneColorPages[3] = {};  // CB_COLOR2_BASE through CB_COLOR4_BASE
+    uint32_t color2Info = 0;
     uint32_t color3Info = 0;
     uint32_t blendControl3 = 0;
     uint32_t colorTargetMask = 0;    // CTX rel 0x08e (CB_TARGET_MASK)

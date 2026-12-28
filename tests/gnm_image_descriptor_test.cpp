@@ -1,4 +1,5 @@
 #include "gpu/gnm_image_descriptor.h"
+#include "gpu/title_scene_material.h"
 
 #include "test_harness.h"
 
@@ -122,4 +123,54 @@ TEST(gnm_buffer_descriptor_decodes_address_and_bounds) {
     CHECK_EQ(fl::gpu::DecodeGnmBufferDescriptor(raw)->ByteSize(), 37u);
     const uint32_t image[] = {0x24680000, 0, 37, 0x94000000};
     CHECK(!fl::gpu::DecodeGnmBufferDescriptor(image));
+}
+TEST(scene_bc_mips_detile_padded_tail) {
+    const fl::gpu::GnmImageDescriptor desc{
+        .width = 64, .height = 32, .depth = 1, .pitch = 64,
+        .dataFormat = 39, .type = 9, .tileMode = 13, .lastLevel = 6,
+    };
+    const auto mips = fl::gpu::SceneBcMips(desc);
+    CHECK_EQ(mips.size(), 7u);
+    CHECK_EQ(mips[0].sourceBytes, 2048u);
+    CHECK_EQ(mips[1].sourceOffset, 2048u);
+    CHECK_EQ(mips[1].sourceBytes, 1024u);
+    CHECK_EQ(mips[1].linearBytes, 512u);
+    CHECK_EQ(mips.back().linearBytes, 16u);
+    std::vector<uint8_t> source(mips[1].sourceBytes);
+    source[3 * 16] = 73;
+    std::vector<uint8_t> output(mips[1].linearBytes);
+    CHECK(fl::gpu::DetileSceneBcMip(mips[1], 16, source, output));
+    CHECK_EQ(output[(8 + 1) * 16], 73u);
+    CHECK(!fl::gpu::DetileSceneBcMip(mips[1], 16, std::span(source).first(16), output));
+}
+TEST(scene_linear_rows_copy_strided_pitch) {
+    std::vector<uint8_t> source(12 * 3, 0);
+    source[12 + 3] = 91;
+    std::vector<uint8_t> dest(8 * 3);
+    CHECK(fl::gpu::CopyLinearSceneRows(dest, source, 8, 3, 12));
+    CHECK_EQ(dest[8 + 3], 91u);
+    CHECK_EQ(dest[2 * 8 + 7], 0u);
+    CHECK(!fl::gpu::CopyLinearSceneRows(dest, std::span(source).first(12 * 2), 8, 3, 12));
+    CHECK(!fl::gpu::CopyLinearSceneRows({}, source, 8, 3, 12));
+    CHECK(!fl::gpu::CopyLinearSceneRows(dest, source, 8, 3, 4));
+}
+TEST(scene_inline_material_texture_substitutes_user_data) {
+    // G12-543: the half-res writer's inline texture descriptor (the
+    // observed ud0..7 words) must decode and copy over the empty
+    // table slot; junk user data must be rejected.
+    std::array<uint32_t, 16> ud{};
+    ud[0] = 0x01855900;
+    ud[1] = 0x1c500000;
+    ud[2] = 0x710dc77f;
+    ud[3] = 0x94e0022c;
+    ud[4] = 0x00efe000;
+    std::array<uint32_t, 8> out{};
+    CHECK(fl::gpu::InlineMaterialTexture(ud, out));
+    CHECK_EQ(out[0], 0x01855900u);
+    CHECK_EQ(out[4], 0x00efe000u);
+    const auto image = fl::gpu::DecodeGnmImageDescriptor(out);
+    CHECK(image.has_value());
+    CHECK_EQ(image->type, 9u);
+    std::array<uint32_t, 16> zero{};
+    CHECK(!fl::gpu::InlineMaterialTexture(zero, out));
 }

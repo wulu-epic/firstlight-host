@@ -68,8 +68,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       (hdrBlend || job_.route.accumulateDepth || ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
                     passFormat_ == VK_FORMAT_B8G8R8A8_UNORM))
           ? job_.plan.blendControl : 0;
-  const auto blend = DecodeGnmUiBlend(blendControl);
+  auto blend = DecodeGnmUiBlend(blendControl);
   if (!blend) return false;
+  if (const auto& scene = job_.quad.sceneMaterial; scene && scene->fullscreen)
+    blend->colorWriteMask = 0xf;  // TEMP G12-543 discriminator: alpha on for the coverage census
   const auto* titleDepth = psAddr == 0x16da85100ull ? FindChainTarget(0xeb2000) : nullptr;
   const bool managedCompare = titleDepth && titleDepth->valid && titleDepth->format == VK_FORMAT_R32_SFLOAT;
   const uint64_t variant = prepared
@@ -470,7 +472,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   pi.pMultisampleState = &ms;
   pi.pColorBlendState = &cb;
   pi.pDynamicState = &dyn;
-  pi.layout = playout_;
+  pi.layout = job_.quad.sceneMaterial ? sceneLayout_ : playout_;
   pi.renderPass = pass_;
   if (rt_.vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr,
                                     &pipe_) != VK_SUCCESS) {

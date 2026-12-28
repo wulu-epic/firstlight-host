@@ -1,0 +1,58 @@
+#pragma once
+
+#include "gpu/gnm_image_descriptor.h"
+
+#include <array>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace fl::gpu {
+
+inline constexpr unsigned kSceneImageBindings = 12;
+inline constexpr unsigned kSceneSamplerStart = kSceneImageBindings;
+inline constexpr unsigned kSceneSamplerBindings = 5;
+inline constexpr unsigned kSceneScalarStart = kSceneSamplerStart + kSceneSamplerBindings;
+inline constexpr unsigned kSceneScalarBindings = 5;
+
+struct SceneScalarSource {
+    uint64_t address = 0;
+    size_t bytes = 0;
+};
+
+struct SceneMaterial {
+    std::vector<GnmImageDescriptor> images;
+    std::vector<std::array<uint32_t, 4>> samplers;
+    std::vector<SceneScalarSource> scalars;
+    SceneScalarSource vertexScalar;
+    bool fullscreen = false;
+};
+
+struct SceneMip {
+    uint32_t width;
+    uint32_t height;
+    size_t sourceOffset;
+    size_t sourceBytes;
+    size_t linearBytes;
+};
+
+std::vector<SceneMip> SceneBcMips(const GnmImageDescriptor& image);
+bool DetileSceneBcMip(const SceneMip& mip, uint32_t blockBytes,
+                      std::span<const uint8_t> source, std::span<uint8_t> dest);
+bool CopyLinearSceneRows(std::span<uint8_t> dest, std::span<const uint8_t> source,
+                         uint32_t width, uint32_t height, uint32_t pitch);
+std::optional<SceneMaterial> DecodeLargeSceneMaterial(std::span<const uint32_t, 16> userData,
+                                                     std::span<const uint32_t, 96> table);
+std::optional<SceneMaterial> DecodeTitleCompositor(std::span<const uint32_t, 16> userData,
+                                                  std::span<const uint32_t, 112> table);
+
+// G12-543: the half-res display writer binds its texture INLINE in the
+// PS user data (ud0..7) when the s12:s13 table's texture slot is still
+// zero (the game's driver only populated the sampler + scalar words of
+// the table). Returns the first 8 user-data words when they decode to
+// a valid 2D image descriptor, so the caller can substitute them for
+// the empty table slot instead of deferring the pass forever.
+bool InlineMaterialTexture(std::span<const uint32_t, 16> userData,
+                           std::span<uint32_t, 8> textureWordsOut);
+
+}  // namespace fl::gpu

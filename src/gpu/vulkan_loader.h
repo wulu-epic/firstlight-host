@@ -87,6 +87,7 @@ namespace fl::gpu {
   X(vkDestroyImageView)           \
   X(vkCmdPipelineBarrier)         \
   X(vkCmdCopyBufferToImage)       \
+  X(vkCmdCopyImage)               \
   X(vkCmdClearColorImage)         \
   X(vkCreateShaderModule)         \
   X(vkDestroyShaderModule)        \
