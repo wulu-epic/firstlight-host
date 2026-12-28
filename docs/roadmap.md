@@ -3,29 +3,30 @@
 Each phase is its own plan document in `docs/plans/` (written when the phase
 starts) and produces working, testable software on its own.
 
-**Current status (2026-12-14, G12-215):** Phase 3 remains in progress.
-**THE MAIN MENU IS NOT VISIBLE ON SCREEN: every presented frame after the
-splash video is opaque black** (screenshot-verified, G12-199). What runs:
-the #11 shader's loop structure was the live
-device-loss trigger (G12-196 sampling exonerated; G12-198 the body-once
-peel executes the draw without loss) and the menu process sustains its draw
-loop and flips rc=0 continuously. The fill -> composite -> flip display
-route is measured working end to end (G12-202: the composite draws into the
-presented buffer; the chain readback lands in the flip buffer), and the
-movie quad joins the chain as a routed pass (G12-206: ChainUploadTarget).
-The splash VIDEO now plays end to end and renders on screen - 348 decoded
-frames land in the presented buffer (G12-210; the "stalls after ~9 AUs"
-claim was a log-cap artifact, G12-208) - but the CONTENT still ends black:
-the movie never COMPLETES because the splash's audio-track request never
-registers (the video request needs its counterpart marker; G12-213). The
-audio's real bytes now resolve through the new PSARC archive mounts
-(G12-214), yet the audio-request creation path never executes (G12-215,
-zero probe hits) - the gate sits upstream in the engine's sound graph
-(the named blocker). The canary child now mirrors the live
-validation shape 100% VUID-clean and the rsrc1 VGPR pin is plumbed end to
-end (G12-194, G12-200). Remaining gaps: the audio-request registration
-gate (next door), #14's synthetic `{12 -> 2}` scalar binding, #22
-packed-half edges. See `STATE.md` and PROGRESS.md's G12-190..215 rows.
+**Current status (2026-12-28, G12-542):** Phase 3 remains in progress.
+**THE INTERACTIVE TITLE IS LIVE.** The splash video plays end to end
+through the engine's own chain (348 frames on screen, G12-210) with real
+paced audio through the audio-out seam (G12-477..479; the earlier
+sound-graph abort chain was G12-456..458's named cause). The archive
+unmount completes on the Fios worker and the title world streams
+(G12-482..483). After the splash the game reaches the PRESS X prompt and
+the difficulty menu: the neon logo and all four difficulty labels are
+visible and readable, and the D-pad moves the highlight (G12-496..499;
+menu verified G12-528 run30). Last verified build + test: G12-541
+(clang and MSVC CTest 5/5). Against the user-supplied PS4 captures the
+remaining visual gap is the title's 3D scene - our build shows grain
+where the PS4 renders the Seattle backdrop - plus the missing highlighted
+New Game underline and the confirm/back hint bar. The active
+investigation (Path A, G12-528..542) is reviving the scene-composite
+chain: three small indexed meshes replay into MRT1/MRT3/depth (~5,014
+px, G12-540..542), the 30,060-index draw's shaders translate (8 exports;
+19,591-word PS validated offline), and the open work is staging that
+draw's material table, textures and mip chains live, then implementing
+the fullscreen compositor `16dab0500`'s 11-image binding route (skipped
+in the executor since G12-528 run22). Performance tuning is parked
+(tier-2 batching measured, G12-527). Remaining translator gaps: #14's
+synthetic `{12 -> 2}` scalar binding, #22 packed-half edges. See
+`STATE.md` and PROGRESS.md's G12-480..542 rows.
 
 ## Phase 1 - Loader + stub runtime scaffold ✅ code complete (2026-11-29)
 
