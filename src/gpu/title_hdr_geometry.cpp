@@ -66,6 +66,18 @@ void TraceTitleBackdropSample(VulkanDrawRenderer& renderer, DrawPlan plan, const
     }
 }
 
+static void CaptureTitleHdrStage(VulkanDrawRenderer& renderer, const DrawPlan& plan,
+                                 const std::filesystem::path& directory, unsigned stage) {
+    std::vector<uint16_t> rgba(size_t{plan.color0.width} * plan.color0.height * 4);
+    const size_t bytes = rgba.size() * sizeof(rgba.front());
+    if (!renderer.ChainReadback(plan.mrtBasePage, rgba.data(), bytes, plan.color0.width, plan.color0.height))
+        return;
+    std::ofstream file(directory / ("hdr_stage_" + std::to_string(stage) + ".rgba16f"), std::ios::binary);
+    file.write(reinterpret_cast<const char*>(rgba.data()), bytes);
+    FL_LOG("[title-hdr-stage] stage=%u input=%x raster=%x clip=%x",
+           stage, plan.sampledSurfacePage, plan.rasterModeControl, plan.clipControl);
+}
+
 bool RenderTitleHdrGeometry(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     if (plan.vsProgramAddress != 0x15c687700ull || plan.psProgramAddress != 0x15c68b700ull ||
         plan.kind != DrawKind::Indexed || plan.indexType != 0 || plan.vertexCount != 120 ||
@@ -125,7 +137,14 @@ bool RenderTitleHdrGeometry(VulkanDrawRenderer& renderer, const DrawPlan& plan) 
     route.cls = ChainPassClass::kSceneGeometry;
     route.targetPage = plan.mrtBasePage;
     route.loadPreviousColor = true;
+    static unsigned capturedStages = 0;
+    const char* capture = std::getenv("FL_DIAG_TITLE_HDR_STAGES");
+    std::error_code error;
+    const bool captureThis = capture && capturedStages < 3 &&
+        std::filesystem::exists(std::filesystem::path(capture) / "arm", error);
+    if (captureThis && capturedStages == 0) CaptureTitleHdrStage(renderer, plan, capture, 0);
     if (!renderer.RenderChainPass(plan, route, std::move(draw))) return false;
+    if (captureThis) CaptureTitleHdrStage(renderer, plan, capture, ++capturedStages);
     static bool measured = false;
     if (!std::exchange(measured, true)) {
         std::vector<uint16_t> rgba(size_t{plan.color0.width} * plan.color0.height * 4);

@@ -4,14 +4,14 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 
 ## Current state
 
-- Base is `main` at `c104ea4`. Clang CTest 5/5 at G12-633.
+- Scene fixes are in `fix/title-background` from `main` at `5c5e742`.
 - The game reaches PRESS X and the difficulty menu. Cross is Enter via
   `PostMessage` to the owned game window. Up changes Normal to Easy.
   G12-594 shows the neon logo, readable difficulty labels and
   CONFIRM/BACK hints. Luna confirmed the owned window and lit flip.
-- G12-633 shows the Seattle skyline and Space Needle in the live
-  difficulty menu. Luna confirms a diagonal sky seam and a dark
-  foreground wedge. The characters and New Game underline remain absent.
+- G12-636 retains the skyline and clears the hard sky seam by honoring
+  cloud back-face culling. Luna confirms the foreground wedge and
+  characters remain unresolved. The New Game underline remains absent.
 - The performance work is parked. G12-527 measured the existing tier-2
   chain path. G12-528 corrected referenced image view lifetime; no
   render or timing tuning is part of the current scene investigation.
@@ -140,10 +140,12 @@ Scene color geometry:
    `15ffbdc00`. G12-631 identifies its d200 MRT5 target as the main
    HDR page `17c9d00`. G12-632 replays the export, writes RGB to
    1,845,510 pixels, and shows the city in `difficulty_15.png`.
-3. Trace the remaining sky seam and the missing foreground using
-   same-frame HDR and depth. G12-626 shows the backdrop adds constant
-   depth to empty pixels while preserving the original geometry depths.
-   The two mask slices and the character silhouettes remain open.
+3. G12-634 brackets the cloud passes on one difficulty frame. The
+   wedge precedes all three draws, and the upper-right seam first
+   appears in cloud draw 2 (input `15cfd74`). G12-636 honors the
+   captured raster state. G12-634 lights 124,294 of 228,568 wedge
+   geometry pixels. G12-637 broader culling leaves the wedge unchanged.
+   G12-638 logs guest workgroups and buffers. Actor draw identity is open.
 
 See `docs/diagnostics.md` for flags and
 `F:/firstlight-title-validation/logs` for live evidence.

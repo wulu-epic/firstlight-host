@@ -81,10 +81,13 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const uint64_t variant = prepared
       ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size())
       : static_cast<uint64_t>(managedCompare);
+  // The native cloud geometry carries PA_SU_SC_MODE_CNTL.
+  const uint32_t rasterFacing = prepared && psAddr == 0x15c68b700ull
+      ? job_.plan.rasterModeControl & 7u : 0;
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
       job_.plan.colorExportTarget, blendControl, variant,
-      static_cast<uint32_t>(passFormat_), blend->colorWriteMask);
+      static_cast<uint32_t>(passFormat_), blend->colorWriteMask, rasterFacing);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   // G12-451: multi-slot cache. Cached pipelines reference their creation
   // render pass (per-format passCache_); the cache is cleared only at
@@ -452,7 +455,9 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   VkPipelineRasterizationStateCreateInfo rs{
       VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
   rs.polygonMode = VK_POLYGON_MODE_FILL;
-  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.cullMode = ((rasterFacing & 1u) ? VK_CULL_MODE_FRONT_BIT : 0) |
+                ((rasterFacing & 2u) ? VK_CULL_MODE_BACK_BIT : 0);
+  rs.frontFace = (rasterFacing & 4u) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
   rs.lineWidth = 1.0f;
   VkPipelineMultisampleStateCreateInfo ms{
       VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};

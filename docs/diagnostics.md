@@ -100,6 +100,9 @@ half-res title writer, gather and post passes. Readbacks synchronize the
 GPU, so leave it off for performance measurement. `FL_DIAG_TITLE_SCENE_PLANS`
 logs the bounded draw census before the title renderer's filters and
 probes vertex fetch for indexed scene color draws.
+`FL_DIAG_TITLE_HDR_STAGES` takes a capture directory containing an
+`arm` file. It saves one frame's 16-bit float RGBA before and after
+each native cloud draw and logs the guest raster and clip controls.
 `FL_DIAG_TITLE_BACKDROP_MESH=1` enables readbacks for the 12-index BC6H
 backdrop draw. With a title lighting capture, it saves MRT3
 before lighting as `lighting_gbuffer_c3.bgra` (1920 x 1080).

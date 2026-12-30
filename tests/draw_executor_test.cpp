@@ -366,6 +366,22 @@ TEST(draw_executor_snapshots_scene_color2_through_color5) {
     CHECK_EQ(exec.plans()[1].color5BasePage, 0u);
 }
 
+TEST(draw_executor_snapshots_guest_raster_facing_and_clip_control) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x204, {0x1080000, 0x242});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x205, {0x1});
+    DrawIndexAuto(cb, 3);
+    FrameExecutor exec;
+    Pm4Recorder rec;
+    Run(cb, exec, rec);
+    CHECK_EQ(exec.plans().size(), 2u);
+    CHECK_EQ(exec.plans()[0].clipControl, 0x1080000u);
+    CHECK_EQ(exec.plans()[0].rasterModeControl, 0x242u);
+    CHECK_EQ(exec.plans()[1].clipControl, 0x1080000u);
+    CHECK_EQ(exec.plans()[1].rasterModeControl, 0x1u);
+}
+
 TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {
     std::vector<uint32_t> cb{Type3Header(2, 0x79), 0x241, 0, 4};
     SetContext(cb, 0x1e0, {0x40000504});

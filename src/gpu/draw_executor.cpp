@@ -315,6 +315,8 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x012: state_.depthReadPage = v; break;
                 case 0x014: state_.depthWritePage = v; break;
                 case 0x08e: state_.colorTargetMask = v; break;
+                case 0x204: state_.clipControl = v; break;
+                case 0x205: state_.rasterModeControl = v; break;
                 case 0x1b4: state_.psInputAddress = v; break;
                 case 0x1e0: state_.blendControl = v; break;
                 case 0x1e1: state_.blendControl1 = v; break;

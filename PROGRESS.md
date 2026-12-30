@@ -8292,3 +8292,26 @@ unset. The 12-index and 462-index families both submit MRT5 to
 17c9d00. The default difficulty capture is
 g12_633_window/difficulty_15.png. Clang CTest passes 5/5, including
 CB_COLOR5 snapshot and V_LOG_F32 absolute-source coverage.
+
+### G12-634 seam and foreground isolation
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| Sky seam added by later cloud HDR draws | Three indexed HDR passes follow skyline C5 | Seam could already be in the skyline raster | Save HDR before and after those draws | Find first pass with seam | One run |
+| Foreground is unlit or absent | Geometry depths survive, lighting is still opt-in | No actor silhouettes identified | Compare geometry depth and HDR across native lighting | See whether the wedge gains RGB | One run |
+
+| Run | Evidence | Status |
+| --- | --- | --- |
+| G12-633 | Default menu shows skyline with sky seam and black wedge. | Baseline. Inspect same-frame HDR stages in G12-634. |
+
+| G12-634 | Stage 0 HDR has the wedge and a continuous sky. Draw 1 adds a lower-left fog edge. Draw 2 from 15cfd74 introduces the diagonal upper-right seam. Draw 3 preserves it. Captures: g12_634_window/hdr_stage_0..3.rgba16f. | FACT. Snapshot guest raster and clip control on the implicated cloud draws. |
+
+| G12-635 | All three HDR cloud draws capture PA_SU_SC_MODE_CNTL=0x242 and PA_CL_CLIP_CNTL=0x1080000. The raster low bits request back-face culling. The host uses VK_CULL_MODE_NONE. | FACT. G12-636 compares the native facing control with the uncullled baseline. |
+| G12-634 lighting | Native lighting reaches HDR and the exact lit flip. Of 228,568 black stage-0 pixels with geometry depth beyond the skyline, 124,294 gain HDR RGB. Luna sees no recognizable actor. | FACT. The wedge persists after lighting; determine missing foreground material or geometry coverage. |
+
+| G12-636 | Replays the cloud PA_SU_SC_MODE_CNTL facing bits and includes them in the Vulkan pipeline identity. Stage 1 changed coverage drops from 359,492 to 249,955 pixels. Luna confirms the hard upper-right seam is gone in the difficulty capture and the cloud deck remains. | FIX VERIFIED for the sky seam. CTest 5/5. Wedge and characters remain open. |
+
+| G12-637 | An experiment applied captured face culling to every indexed scene draw. Final foreground depth coverage at the 684-index draw is still 228,568 pixels. Luna sees the same wedge and no actors. | Broader culling does not resolve the foreground. Retain the cloud-only fix. |
+| G12-634 character check | Depth, C0 and HDR previews isolate a slab, arches and smaller fragments in x=1088..1920, y=706..1080. Luna cannot identify either character. G12-633 shows successful opens and reads for heroine.xpps and brent.xpps, which do not establish actor mesh submission. | Inventory the unhandled compute and compare its actual output consumers with the draw packets. |
+
+| G12-638 | Queue trace captures 15c663600, 15c662700, 15c676a00 and 15c66de00 with one 64-lane workgroup and shared buffer descriptors. The zero-count 16dab7f00 HDR draw is still present. No direct match to a character vertex draw has been established. | FACT. Follow the output buffers into their actual draw consumers before admitting new compute replay. |

@@ -110,7 +110,7 @@ void TraceTitleScenePlans(const std::vector<fl::gpu::DrawPlan>& plans) {
         if (seen.size() == 384 || std::ranges::find(seen, key) != seen.end()) continue;
         seen.push_back(key);
         FL_LOG("[title-scene-plan] batch=%u kind=%u count=%u prim=%x mask=%x vs=%llx ps=%llx "
-               "c0=%x/%x c1=%x/%x c2=%x/%x c3=%x/%x c4=%x/%x c5=%x/%x depth=%x input=%x",
+               "c0=%x/%x c1=%x/%x c2=%x/%x c3=%x/%x c4=%x/%x c5=%x/%x depth=%x input=%x raster=%x clip=%x",
                batch, static_cast<unsigned>(plan.kind), plan.vertexCount, plan.primitiveType,
                plan.colorTargetMask, static_cast<unsigned long long>(plan.vsProgramAddress),
                static_cast<unsigned long long>(plan.psProgramAddress),
@@ -118,7 +118,7 @@ void TraceTitleScenePlans(const std::vector<fl::gpu::DrawPlan>& plans) {
                plan.sceneColorPages[0], plan.color2Info, plan.sceneColorPages[1], plan.color3Info,
                plan.sceneColorPages[2], plan.color4Info,
                plan.color5BasePage, plan.color5Info,
-               plan.depthWritePage, plan.sampledSurfacePage);
+               plan.depthWritePage, plan.sampledSurfacePage, plan.rasterModeControl, plan.clipControl);
         const bool colorMesh = plan.mrtBasePage == 0x1799f00 &&
             plan.kind == gpu::DrawKind::Indexed && (plan.colorTargetMask & 0xf) != 0;
         const bool depthMesh = plan.vsProgramAddress == 0x15c688b00ull &&

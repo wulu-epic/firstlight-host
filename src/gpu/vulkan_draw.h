@@ -264,6 +264,7 @@ class VulkanDrawRenderer {
       mix(k.shaderVariant);
       mix(k.passFormat);
       mix(k.colorWriteMask);
+      mix(k.rasterFacing);
       return static_cast<size_t>(h);
     }
   };
