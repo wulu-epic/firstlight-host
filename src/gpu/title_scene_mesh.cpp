@@ -3,11 +3,14 @@
 #include "gpu/compute_dispatch.h"
 
 #include <algorithm>
+#include <set>
 #include <cstdlib>
 #include <utility>
 
+#include "base/fl_timer.h"
 #include "base/log.h"
 #include "gpu/title_mesh_indices.h"
+#include "gpu/vertex_memo.h"
 #include "gpu/vulkan_draw.h"
 #include "hle/libgnm_shblob.h"
 
@@ -18,6 +21,27 @@ namespace {
 
 constexpr uint64_t kWorldVs = 0x15c665400;
 constexpr uint64_t kWorldPs = 0x15c673e00;
+
+// The world-mesh replay's memo site (vertex_memo.h).
+constexpr uint64_t kVtxMemoWorldMesh = 1;
+
+// The replay's identity: every plan word the replay or the material
+// decode consumes that is not covered by the recorded read set.
+std::vector<uint32_t> WorldMeshMemoIdentity(const DrawPlan& plan) {
+    std::vector<uint32_t> identity;
+    identity.reserve(40);
+    for (const uint32_t word : plan.userDataVs) identity.push_back(word);
+    for (const uint32_t word : plan.userDataPs) identity.push_back(word);
+    identity.push_back(static_cast<uint32_t>(plan.indexAddress));
+    identity.push_back(static_cast<uint32_t>(plan.indexAddress >> 32));
+    identity.push_back(plan.vertexCount);
+    identity.push_back(plan.maxIndexCount);
+    identity.push_back(static_cast<uint32_t>(plan.vsProgramAddress));
+    identity.push_back(static_cast<uint32_t>(plan.vsProgramAddress >> 32));
+    identity.push_back(static_cast<uint32_t>(plan.psProgramAddress));
+    identity.push_back(static_cast<uint32_t>(plan.psProgramAddress >> 32));
+    return identity;
+}
 
 bool IsTitleBackdropMesh(const DrawPlan& plan) {
     return plan.vsProgramAddress == 0x160792900ull && plan.psProgramAddress == 0x15ffbdc00ull &&
@@ -274,67 +298,153 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     for (unsigned i = 0; i < inputCount; ++i)
         if (plan.psInputControl[i] !=
             (backdrop && i == 6 ? 0x406u : projected ? projectedInputs[i] : (baked || indexedLayer) && i == 3 ? 0x423u : i)) return false;
+    // Vertex replay memoization (vertex_memo.h): the interpreter
+    // re-runs the same shader on the same guest inputs every flip -
+    // the measured dominant sustained cost (~116 ms/flip). The
+    // identity covers the plan words above; the recorded read set
+    // covers every guest byte the replay touches (the decode reads
+    // are part of the run). The frame's ~25 distinct mesh draws each
+    // reuse LAST frame's run of the same draw.
     GuestComputeMemory memory;
-    std::optional<SceneMaterial> decoded;
-    if (world) {
-        const uint64_t tableAddress = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
-        std::array<uint32_t, 96> table{};
-        if (!memory.Read(tableAddress, table)) return false;
-        decoded = DecodeLargeSceneMaterial(plan.userDataPs, table);
-    } else if (backdrop) {
-        decoded = DecodeTitleBackdropMaterial(plan, memory);
-    } else if (indexedLayer) {
-        decoded = DecodeTitleIndexedLayer(plan, memory);
-    } else if (projected || baked || detail || multi) {
-        const auto ud = std::span(plan.userDataPs);
-        const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
-        std::array<uint32_t, 88> table{};
-        const auto words = std::span(table).first(multi ? 88 : 60);
-        if (!memory.Read(address, words)) return false;
-        const auto kind = multi ? TitleIndexedMaterial::MultiTexture : detail ? TitleIndexedMaterial::Detail :
-            baked ? TitleIndexedMaterial::Baked : TitleIndexedMaterial::Projected;
-        decoded = DecodeIndexedTitleMaterial(ud, words, kind);
-    } else {
-        decoded = DecodeLayeredTitleMaterial(plan, memory);
-    }
-    if (!decoded) {
-        static bool logged[2]{};
-        if (!std::exchange(logged[world], true))
-            FL_LOG("[title-world-mesh] ps=%llx rejected material table",
-                   static_cast<unsigned long long>(plan.psProgramAddress));
-        return false;
-    }
-    const auto indices = ReadTitleIndices(plan, memory);
-    if (indices.empty()) return false;
-    const auto vertexCount = *std::ranges::max_element(indices) + 1;
-    if (vertexCount > 8192) {
-        static bool logged[2]{};
-        if (!std::exchange(logged[world], true))
-            FL_LOG("[title-world-mesh] ps=%llx rejected %u vertices",
-                   static_cast<unsigned long long>(plan.psProgramAddress), vertexCount);
-        return false;
-    }
-    const auto fetch = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
-    const auto program = InlineUiVertexFetch(GuestShader(plan.vsProgramAddress), fetch, memory, true);
-    if (program.empty()) return false;
-    std::vector<shaders::VertexExports> vertices(vertexCount);
-    const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
-    if (result.failure) {
-        static bool logged[8]{};
-        const unsigned mesh = indexedLayer ? 7 : multi ? 6 : detail ? 5 : baked ? 4 : projected ? 3 : world ? 0u :
-            (plan.vertexCount == 1101 ? 1u : 2u);
-        if (!std::exchange(logged[mesh], true))
-            FL_LOG("[title-world-mesh] vs=%llx vertex rejected d=%u reason=%s",
-                   static_cast<unsigned long long>(plan.vsProgramAddress), result.dword, result.failure);
-        return false;
-    }
-    const uint32_t parameters = (baked || indexedLayer) ? 4 : projected ? 6 : (world || multi || backdrop) ? 8 : 7;
+    const auto meshShader = [&] {
+        fl::diag::ScopedPhase t(fl::diag::kPhaseMeshShader);
+        auto code = GuestShader(plan.vsProgramAddress);
+        return code;
+    };
+    const auto meshCode = meshShader();
+    const auto memoIdentity = WorldMeshMemoIdentity(plan);
+    auto* memo = meshCode.empty()
+        ? nullptr
+        : [&] {
+            fl::diag::ScopedPhase t(fl::diag::kPhaseMeshLookup);
+            return LookupVertexMemo(kVtxMemoWorldMesh, meshCode, memoIdentity, memory);
+        }();
     UiQuadDraw draw;
-    draw.texels = shaders::PackIndexedExports(vertices, indices, (1u << (parameters + 1)) - 1, parameters);
-    if (draw.texels.empty()) return false;
-    shaders::QuadExportVertexModule(backdrop ? 1u << 6 : (baked || indexedLayer) ? 1u << 3 : projected ? 0x38u : 0,
-                                   &draw.vertexModule, parameters);
-    draw.sceneMaterial = std::make_shared<SceneMaterial>(std::move(*decoded));
+    if (memo == nullptr) {
+        // The full replay, recorded. Every early return here is a
+        // rejected replay - nothing is stored and the caller fails
+        // closed exactly as before.
+        fl::diag::ScopedPhase replayTimer(fl::diag::kPhaseMeshReplay);
+        std::vector<GuestReadRecord> records;
+        memory.readRecord = &records;
+        std::optional<SceneMaterial> decoded;
+        if (world) {
+            const uint64_t tableAddress = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
+            std::array<uint32_t, 96> table{};
+            if (!memory.Read(tableAddress, table)) return false;
+            decoded = DecodeLargeSceneMaterial(plan.userDataPs, table);
+        } else if (backdrop) {
+            decoded = DecodeTitleBackdropMaterial(plan, memory);
+        } else if (indexedLayer) {
+            decoded = DecodeTitleIndexedLayer(plan, memory);
+        } else if (projected || baked || detail || multi) {
+            const auto ud = std::span(plan.userDataPs);
+            const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
+            std::array<uint32_t, 88> table{};
+            const auto words = std::span(table).first(multi ? 88 : 60);
+            if (!memory.Read(address, words)) return false;
+            const auto kind = multi ? TitleIndexedMaterial::MultiTexture : detail ? TitleIndexedMaterial::Detail :
+                baked ? TitleIndexedMaterial::Baked : TitleIndexedMaterial::Projected;
+            decoded = DecodeIndexedTitleMaterial(ud, words, kind);
+        } else {
+            decoded = DecodeLayeredTitleMaterial(plan, memory);
+        }
+        if (!decoded) {
+            static bool logged[2]{};
+            if (!std::exchange(logged[world], true))
+                FL_LOG("[title-world-mesh] ps=%llx rejected material table",
+                       static_cast<unsigned long long>(plan.psProgramAddress));
+            return false;
+        }
+        const auto indices = ReadTitleIndices(plan, memory);
+        if (indices.empty()) return false;
+        const auto vertexCount = *std::ranges::max_element(indices) + 1;
+        if (vertexCount > 8192) {
+            static bool logged[2]{};
+            if (!std::exchange(logged[world], true))
+                FL_LOG("[title-world-mesh] ps=%llx rejected %u vertices",
+                       static_cast<unsigned long long>(plan.psProgramAddress), vertexCount);
+            return false;
+        }
+        const auto fetch = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
+        const auto program = InlineUiVertexFetch(GuestShader(plan.vsProgramAddress), fetch, memory, true);
+        if (program.empty()) return false;
+        // TEMP drift probe: two consecutive frames of one mesh shape -
+        // do the descriptor ADDRESSES drift while the table CONTENT
+        // stays identical? (memo viability question)
+        {
+            static uint64_t lastVs = 0; static uint64_t lastTableAddr = 0;
+            static std::array<uint32_t, 96> lastTable{};
+            const uint64_t tableAddress = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
+            if (world && plan.vsProgramAddress == lastVs && tableAddress != lastTableAddr) {
+                std::array<uint32_t, 96> table{};
+                if (memory.Read(tableAddress, table)) {
+                    size_t diff = 0;
+                    for (unsigned i = 0; i < 96; ++i) diff += table[i] != lastTable[i];
+                    FL_LOG("[memo-drift] vs=%llx tableAddr %llx -> %llx contentDiff=%u/96",
+                           static_cast<unsigned long long>(plan.vsProgramAddress),
+                           static_cast<unsigned long long>(lastTableAddr),
+                           static_cast<unsigned long long>(tableAddress), static_cast<unsigned>(diff));
+                    lastTable = table;
+                    lastTableAddr = tableAddress;
+                }
+            } else if (world && lastVs != plan.vsProgramAddress) {
+                lastVs = plan.vsProgramAddress;
+                lastTableAddr = tableAddress;
+                std::array<uint32_t, 96> table{};
+                if (memory.Read(tableAddress, table)) lastTable = table;
+            }
+        }
+        std::vector<shaders::VertexExports> vertices(vertexCount);
+        const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
+        if (result.failure) {
+            static bool logged[8]{};
+            const unsigned mesh = indexedLayer ? 7 : multi ? 6 : detail ? 5 : baked ? 4 : projected ? 3 : world ? 0u :
+                (plan.vertexCount == 1101 ? 1u : 2u);
+            if (!std::exchange(logged[mesh], true))
+                FL_LOG("[title-world-mesh] vs=%llx vertex rejected d=%u reason=%s",
+                       static_cast<unsigned long long>(plan.vsProgramAddress), result.dword, result.failure);
+            return false;
+        }
+        const uint32_t parameters = (baked || indexedLayer) ? 4 : projected ? 6 : (world || multi || backdrop) ? 8 : 7;
+        draw.texels = shaders::PackIndexedExports(vertices, indices, (1u << (parameters + 1)) - 1, parameters);
+        if (draw.texels.empty()) return false;
+        shaders::QuadExportVertexModule(backdrop ? 1u << 6 : (baked || indexedLayer) ? 1u << 3 : projected ? 0x38u : 0,
+                                       &draw.vertexModule, parameters);
+        draw.sceneMaterial = std::make_shared<SceneMaterial>(std::move(*decoded));
+        // Publish the run's outcome (the texels copy lands once per
+        // input change; the reuse path moves them out and back).
+        memory.readRecord = nullptr;
+        // TEMP: dump the recorded read set once per mesh shape (the
+        // remap design's evidence - which ranges must be re-based).
+        {
+            static std::set<uint64_t> loggedShapes;
+            const auto shapeKey = plan.vsProgramAddress ^ (plan.vertexCount << 3);
+            if (loggedShapes.insert(shapeKey).second && records.size() <= 4000) {
+                for (const auto& r : records) {
+                    FL_LOG("[memo-reads] vs=%llx vc=%u reads=%zu addr=%llx words=%zu head=%08x",
+                           static_cast<unsigned long long>(plan.vsProgramAddress), plan.vertexCount,
+                           records.size(), static_cast<unsigned long long>(r.address),
+                           r.data.size(), r.data.empty() ? 0 : r.data[0]);
+                }
+            }
+        }
+        VertexMemoResult stored;
+        stored.texels = draw.texels;
+        stored.vertexModule = draw.vertexModule;
+        stored.material = draw.sceneMaterial;
+        StoreVertexMemo(kVtxMemoWorldMesh, meshCode, memoIdentity,
+                        std::move(records), std::move(stored));
+    } else {
+        // Copy-out (not move-out): RenderWorldExport runs six times per
+        // draw and can early-return on failure - a moved-out entry
+        // would stay empty and poison every later frame's reuse. The
+        // copy costs ~50us for the largest mesh; the replay it replaces
+        // is ~8 ms.
+        draw.texels = memo->result.texels;
+        draw.vertexModule = memo->result.vertexModule;
+        draw.sceneMaterial = memo->result.material;
+    }
     const bool writesDepth = plan.depthReadPage == 0xeb2000 && plan.depthWritePage == 0xeb2000 &&
         plan.depthInfo == 0xa0000003u && plan.depthControl == 0x767 &&
         plan.depthRenderControl == 0 && plan.depthClear == 0;

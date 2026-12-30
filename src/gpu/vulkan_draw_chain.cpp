@@ -349,14 +349,20 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
               route.cls == ChainPassClass::kHdrCombine ||
               route.cls == ChainPassClass::kHdrFilter
           ? VK_FORMAT_R16G16B16A16_SFLOAT : kChainFormat;
-  if (!EnsureObjects(w, h, targetFormat)) return fail("ensure render objects");
+  {
+    fl::diag::ScopedPhase ensureTimer(fl::diag::kPhaseChainEnsure);
+    if (!EnsureObjects(w, h, targetFormat)) return fail("ensure render objects");
+  }
   // ADR-023: the first pipeline compile runs in the canary child; a
   // failed verdict keeps the chain dormant (the flip stays the
   // counter executor's).
   if (!PipelineCanaryOk()) return fail("pipeline canary");
-  if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain,
-                     job_.plan.vsRsrc1, job_.plan.psRsrc1)) {
-    return fail("build pipeline");
+  {
+    fl::diag::ScopedPhase pipeTimer(fl::diag::kPhaseChainPipe);
+    if (!BuildPipeline(job_.vsAddr, job_.psAddr, InputKind::Chain,
+                       job_.plan.vsRsrc1, job_.plan.psRsrc1)) {
+      return fail("build pipeline");
+    }
   }
   const bool quad = route.cls == ChainPassClass::kUiQuad;
   const bool prepared = !job_.quad.texels.empty();
@@ -372,13 +378,17 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   } else if (!EnsureVbuf(job_.plan, false)) {
     return fail("vertex buffer");
   }
-  auto* target = EnsureChainTarget(job_.chainTargetPage, w, h, targetFormat);
-  if (target == nullptr) {
-    return fail(chainCount_ >= kChainTargets ? "chain target pool full"
-                                             : "chain target creation");
+  ChainTarget* target = nullptr;
+  {
+    fl::diag::ScopedPhase ensureTimer(fl::diag::kPhaseChainEnsure);
+    target = EnsureChainTarget(job_.chainTargetPage, w, h, targetFormat);
+    if (target == nullptr) {
+      return fail(chainCount_ >= kChainTargets ? "chain target pool full"
+                                               : "chain target creation");
+    }
+    if (scene && !EnsureSceneInputs(*job_.quad.sceneMaterial, *target))
+      return fail("scene material inputs");
   }
-  if (scene && !EnsureSceneInputs(*job_.quad.sceneMaterial, *target))
-    return fail("scene material inputs");
   const bool hdrBlend = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBlend(job_.plan);
   const bool hdrBloom = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBloom(job_.plan);
   auto* scenePrevious = scene && (job_.quad.sceneMaterial->fullscreen || route.cls == ChainPassClass::kSceneComposite)

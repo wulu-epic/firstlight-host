@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "gpu/vertex_memo.h"
+
 #include "hle/libgnm_queue.h"
 
 #ifdef _WIN32
@@ -44,6 +46,37 @@ bool GuestComputeMemory::Read(uint64_t address, std::span<uint32_t> words) {
         return false;
     }
     std::memcpy(words.data(), reinterpret_cast<const void*>(address), words.size_bytes());
+    // Record AFTER the copy: the record must carry the bytes as read,
+    // not the caller's (possibly uninitialized) buffer state. Gap
+    // tolerance: a read landing within 256 bytes of the previous
+    // record extends it - with the hole's TRUE bytes copied from guest
+    // memory (zero-filled holes would never verify: any nonzero real
+    // byte makes the unit permanently stale and the mesh re-stores
+    // every frame). An unmapped hole is not merged across.
+    if (readRecord != nullptr && !words.empty()) {
+        constexpr uint64_t kRecordGapBytes = 256;
+        if (!readRecord->empty()) {
+            auto& last = readRecord->back();
+            const uint64_t end = last.address + last.data.size() * 4;
+            const uint64_t gapBytes = address - end;
+            bool extended = false;
+            if (address >= end && gapBytes <= kRecordGapBytes &&
+                gapBytes % 4 == 0 &&
+                (gapBytes == 0 || MappedGuestRange(end, gapBytes, false))) {
+                    last.data.resize(last.data.size() + gapBytes / 4);
+                    std::memcpy(last.data.data() + last.data.size() - gapBytes / 4,
+                                reinterpret_cast<const void*>(end), gapBytes);
+                    last.data.insert(last.data.end(), words.begin(), words.end());
+                    extended = true;
+            }
+            if (!extended) {
+                readRecord->push_back(
+                    {address, {words.begin(), words.end()}});
+            }
+        } else {
+            readRecord->push_back({address, {words.begin(), words.end()}});
+        }
+    }
     return true;
 }
 

@@ -375,6 +375,13 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         std::span<const fl::gpu::OrderedLightingDispatch> lightingDispatches,
                         void* flipBuf) {
     fl::diag::ScopedPhase chainTimer(fl::diag::kPhaseChainPasses);
+    // TEMP perf probe (revert with the arc): per-helper time buckets in
+    // the route cascade - the fltimer phase report splits which helper
+    // costs the per-plan main-thread time.
+    const auto timed = [](int id, auto&& fn) -> decltype(fn()) {
+        fl::diag::ScopedPhase t(id);
+        return fn();
+    };
     TraceTitleScenePlans(plans);
     // The in-engine UI phase's plan lists carry 40-50 chain passes
     // (the LDR display chain's fill/combine/root/writer sequence plus
@@ -414,6 +421,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     for (; drawIndex < plans.size(); ++drawIndex) {
         runLighting();
         const auto& plan = plans[drawIndex];
+        {
+        fl::diag::ScopedPhase routeTimer(fl::diag::kPhaseChainSetup);
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceSceneInputs(plan);
@@ -427,48 +436,60 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                    static_cast<unsigned long long>(plan.mrt1BasePage),
                    static_cast<unsigned long long>(plan.depthWritePage),
                    static_cast<int>(plan.kind), plan.vertexCount);
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleShadow(renderer, plan, titleShadowPage)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpShadow,
+                [&] { return fl::gpu::RenderTitleShadow(renderer, plan, titleShadowPage); })) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),
                                          0, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleMaskDepth(renderer, plan)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpMask,
+                [&] { return fl::gpu::RenderTitleMaskDepth(renderer, plan); })) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),
                                          plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleDecal(renderer, plan)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpDecal,
+                [&] { return fl::gpu::RenderTitleDecal(renderer, plan); })) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kSceneComposite),
                                          plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && (fl::gpu::RenderLargeTitleMesh(
-                renderer, plan, drewTitleColor, drewTitleDepth) || fl::gpu::RenderTitleMrt1(
-                renderer, plan, drewTitleColor[1], drewTitleDepth, drewTitleColor[3]))) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpLarge, [&] {
+                const bool large = fl::gpu::RenderLargeTitleMesh(
+                    renderer, plan, drewTitleColor, drewTitleDepth);
+                if (large) return true;
+                fl::diag::ScopedPhase mrt1Timer(fl::diag::kPhaseHlpMrt1);
+                return fl::gpu::RenderTitleMrt1(
+                    renderer, plan, drewTitleColor[1], drewTitleDepth, drewTitleColor[3]);
+            })) {
             drewTitleColor[1] = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleDepthCopy(renderer, plan)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpDcopy,
+                [&] { return fl::gpu::RenderTitleDepthCopy(renderer, plan); })) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kUiDraw),
                                          plan.sampledSurfacePage, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleHdrGeometry(renderer, plan)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpHdr,
+                [&] { return fl::gpu::RenderTitleHdrGeometry(renderer, plan); })) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kSceneGeometry),
                                          plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
             continue;
         }
         if (AtlasRouteTraceEnabled()) fl::gpu::TraceIndexedUi(plan);
-        if (rendered < kMaxPasses && fl::gpu::RenderIndexedUi(renderer, plan)) {
+        if (rendered < kMaxPasses && timed(fl::diag::kPhaseChainHlpIdx,
+                [&] { return fl::gpu::RenderIndexedUi(renderer, plan); })) {
             drewTitleArt = true;
             lastTarget = plan.mrtBasePage;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, lastTarget, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::UiComputeExecutionEnabled() && fl::gpu::IsUiGlyphDraw(plan)) {
+        if (rendered < kMaxPasses && fl::gpu::UiComputeExecutionEnabled() &&
+                timed(fl::diag::kPhaseChainHlpGlyph, [&] { return fl::gpu::IsUiGlyphDraw(plan); })) {
             auto glyphs = fl::gpu::PrepareUiGlyphDraw(plan);
             if (!glyphs.texels.empty() && fl::gpu::SubmitUiQuadDraw(renderer, plan, std::move(glyphs))) {
                 lastTarget = plan.mrtBasePage;
@@ -678,7 +699,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                     }
                 }
             }
-            if (fl::gpu::RenderTitleCompositor(renderer, plan)) {
+            if (timed(fl::diag::kPhaseChainHlpComp,
+                    [&] { return fl::gpu::RenderTitleCompositor(renderer, plan); })) {
                 lastTarget = plan.mrtBasePage;
                 renderedTrace[rendered++] = {static_cast<unsigned>(route.cls), route.inputPage,
                                              plan.mrtBasePage, plan.psProgramAddress};
@@ -1330,6 +1352,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             }
             break;
         }
+        }
     }
     if (drawIndex == plans.size()) runLighting();
     static unsigned filterDisplayLogs = 0;
@@ -1351,6 +1374,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         renderer.FlushChainBatchAsync();
         return;
     }
+    {
+    fl::diag::ScopedPhase copyTimer(fl::diag::kPhaseChainCmds);
     std::vector<uint32_t> frame(1920 * 1080);
     if (!renderer.ChainReadback(lastTarget, frame.data(), frame.size() * 4)) {
         if (traceFilterDisplay) {
@@ -1403,6 +1428,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                static_cast<unsigned long long>(lastTarget), nonblack);
     }
     std::memcpy(flipBuf, frame.data(), frame.size() * 4);
+    }
 }
 
 }  // namespace fl::hle

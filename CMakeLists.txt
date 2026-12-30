@@ -148,6 +148,7 @@ add_library(fl_host STATIC
   src/gpu/compute_dispatch.cpp
   src/gpu/ui_compute_execute.cpp
   src/gpu/ui_compute_guest.cpp
+  src/gpu/vertex_memo.cpp
   src/gpu/ui_indexed.cpp
   src/gpu/ui_glyph.cpp
   src/gpu/title_mrt1.cpp
@@ -300,6 +301,7 @@ add_executable(fl_tests
   tests/gpu_pm4_decode_test.cpp
   tests/draw_executor_test.cpp
   tests/gcn_compute_test.cpp
+  tests/vertex_memo_test.cpp
   tests/chain_route_test.cpp
   tests/menu11_resources_test.cpp
   tests/gnm_image_descriptor_test.cpp
