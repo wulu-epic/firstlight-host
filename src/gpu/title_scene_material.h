@@ -14,6 +14,7 @@ inline constexpr unsigned kSceneSamplerStart = kSceneImageBindings;
 inline constexpr unsigned kSceneSamplerBindings = 5;
 inline constexpr unsigned kSceneScalarStart = kSceneSamplerStart + kSceneSamplerBindings;
 inline constexpr unsigned kSceneScalarBindings = 5;
+inline constexpr unsigned kSceneDepthBinding = kSceneScalarStart + kSceneScalarBindings;
 
 struct SceneScalarSource {
     uint64_t address = 0;
@@ -26,6 +27,7 @@ struct SceneMaterial {
     std::vector<SceneScalarSource> scalars;
     SceneScalarSource vertexScalar;
     bool fullscreen = false;
+    uint32_t screenDepthPage = 0;
 };
 
 struct SceneMip {
@@ -41,6 +43,9 @@ bool DetileSceneBcMip(const SceneMip& mip, uint32_t blockBytes,
                       std::span<const uint8_t> source, std::span<uint8_t> dest);
 bool CopyLinearSceneRows(std::span<uint8_t> dest, std::span<const uint8_t> source,
                          uint32_t width, uint32_t height, uint32_t pitch);
+enum class TitleIndexedMaterial { Projected, Baked, Detail, MultiTexture };
+std::optional<SceneMaterial> DecodeIndexedTitleMaterial(
+    std::span<const uint32_t, 16> ud, std::span<const uint32_t> table, TitleIndexedMaterial kind);
 std::optional<SceneMaterial> DecodeLargeSceneMaterial(std::span<const uint32_t, 16> userData,
                                                      std::span<const uint32_t, 96> table);
 std::optional<SceneMaterial> DecodeTitleCompositor(std::span<const uint32_t, 16> userData,

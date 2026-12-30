@@ -335,15 +335,19 @@ TEST(draw_executor_snapshots_the_secondary_color_target) {
     CHECK_EQ(second.colorTargetMask, 0xfu);
 }
 
-TEST(draw_executor_snapshots_scene_color2_through_color4) {
+TEST(draw_executor_snapshots_scene_color2_through_color5) {
     std::vector<uint32_t> cb;
     SetContext(cb, 0x336, {0x12300});
     SetContext(cb, 0x345, {0x23400});
     SetContext(cb, 0x349, {0x8828});
     SetContext(cb, 0x1e3, {0x40000504});
     SetContext(cb, 0x354, {0x34500});
+    SetContext(cb, 0x363, {0x45600});
+    SetContext(cb, 0x367, {0x40f30});
+    SetContext(cb, 0x1e5, {0x40000101});
     DrawIndexAuto(cb, 3);
     SetContext(cb, 0x345, {0});
+    SetContext(cb, 0x363, {0});
     DrawIndexAuto(cb, 3);
     FrameExecutor exec;
     Pm4Recorder rec;
@@ -352,10 +356,14 @@ TEST(draw_executor_snapshots_scene_color2_through_color4) {
     CHECK_EQ(exec.plans()[0].sceneColorPages[0], 0x12300u);
     CHECK_EQ(exec.plans()[0].sceneColorPages[1], 0x23400u);
     CHECK_EQ(exec.plans()[0].sceneColorPages[2], 0x34500u);
+    CHECK_EQ(exec.plans()[0].color5BasePage, 0x45600u);
+    CHECK_EQ(exec.plans()[0].color5Info, 0x40f30u);
+    CHECK_EQ(exec.plans()[0].blendControl5, 0x40000101u);
     CHECK_EQ(exec.plans()[0].color3Info, 0x8828u);
     CHECK_EQ(exec.plans()[0].blendControl3, 0x40000504u);
     CHECK_EQ(exec.plans()[1].sceneColorPages[1], 0u);
     CHECK_EQ(exec.plans()[1].sceneColorPages[2], 0x34500u);
+    CHECK_EQ(exec.plans()[1].color5BasePage, 0u);
 }
 
 TEST(draw_executor_preserves_draw_topology_and_blend_across_rebinds) {

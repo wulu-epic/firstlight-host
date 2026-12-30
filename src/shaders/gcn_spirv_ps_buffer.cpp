@@ -9,16 +9,21 @@ bool GcnSpirvCtx::EmitRawBufferLoad(const GcnInst& inst) {
     const uint32_t start = inst.bufOffset / 4;
     const uint32_t dest = inst.src[1].code;
     const uint32_t group = inst.src[2].code;
+    const uint32_t words = psRawStride * psRawRecords;
     if (!psRawBuffer || opcode < 12 || opcode > 15 || !inst.bufIdxen || inst.bufOffen ||
         (inst.hex & 0x8000) || inst.bufOffset % 4 || inst.src[3].field != OperandField::ConstZero ||
-        group >= 32 || !(psRawSgprMask & (1u << group)) || start + count > psRawStride ||
+        group >= 32 || !(psRawSgprMask & (1u << group)) ||
+        start + count > (psRawLinearOffsets ? words : psRawStride) ||
         dest + count > vRegCount) return false;
 
     bool ok = true;
     const uint32_t record = SrcU32(inst, 0, &ok);
     if (!ok) return false;
     const uint32_t zero = w.ConstU32(tU32, 0);
-    const uint32_t bounds[] = {record, w.ConstU32(tU32, psRawRecords)};
+    // The instruction's byte offset is applied after the indexed stride.
+    // A load can cross a record boundary while staying inside the V#.
+    const uint32_t recordLimit = (words - start - count) / psRawStride + 1;
+    const uint32_t bounds[] = {record, w.ConstU32(tU32, recordLimit)};
     const uint32_t inBounds = w.EmitOp(tBool, kOpULessThan, bounds, 2);
     const uint32_t selectRecord[] = {inBounds, record, zero};
     const uint32_t safeRecord = w.EmitOp(tU32, kOpSelect, selectRecord, 3);

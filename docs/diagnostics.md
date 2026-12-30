@@ -99,7 +99,13 @@ code checks for the exact character `1`.
 half-res title writer, gather and post passes. Readbacks synchronize the
 GPU, so leave it off for performance measurement. `FL_DIAG_TITLE_SCENE_PLANS`
 logs the bounded draw census before the title renderer's filters and
-probes vertex fetch for the measured 30,060-index scene draw.
+probes vertex fetch for indexed scene color draws.
+`FL_DIAG_TITLE_BACKDROP_MESH=1` enables readbacks for the 12-index BC6H
+backdrop draw. With a title lighting capture, it saves MRT3
+before lighting as `lighting_gbuffer_c3.bgra` (1920 x 1080).
+The first replay also saves `backdrop_d119.rgba16f` and
+`backdrop_d120.rgba16f` to that directory. These hold texture
+coordinates and sampled RGB, respectively, at the original image sample.
 
 | Flag | Read site | Effect |
 | --- | --- | --- |

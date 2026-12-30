@@ -60,6 +60,12 @@ TEST(gcn_spirv_ps_raw_buffer_load_requires_a_matching_bounded_descriptor) {
     CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module));
     iface.rawBuffer = {10, 5, 7, 1u << 2};
     CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module)); // offset plus four words exceeds a record
+    iface.rawBuffer.linearOffsets = true;
+    CHECK(TranslatePsToSpirv(&inst, 1, iface, &module)); // same request fits the linear V#
+    iface.rawBuffer.records = 1;
+    CHECK(!TranslatePsToSpirv(&inst, 1, iface, &module)); // shorter V# cannot hold the request
+    iface.rawBuffer.records = 7;
+    iface.rawBuffer.linearOffsets = false;
     iface.rawBuffer.strideDwords = 8;
     CHECK(TranslatePsToSpirv(&inst, 1, iface, &module));
     CHECK(HasOpWord(module, 95));  // OpImageFetch
@@ -77,6 +83,22 @@ TEST(gcn_spirv_ps_round_to_nearest_even_emits_glsl_roundeven) {
             roundEven = true;
     }
     CHECK(roundEven);
+}
+
+TEST(gcn_spirv_ps_log_uses_the_absolute_source_modifier) {
+    const uint32_t code[] = {0xd34e010e, 0x0000010e}; // v_log_f32 v14, |v14|
+    const auto inst = DecodeInstruction(code, 2);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t absolute = 0;
+    bool logOfAbsolute = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        if ((module[i] & 0xffff) != 12 || (module[i] >> 16) != 6) continue;
+        if (module[i + 4] == 4) absolute = module[i + 2]; // GLSL FAbs
+        if (module[i + 4] == 30 && absolute && module[i + 5] == absolute)
+            logOfAbsolute = true;
+    }
+    CHECK(logOfAbsolute);
 }
 
 TEST(gcn_spirv_ps_med3_preserves_the_clamp_modifier) {
@@ -359,7 +381,7 @@ TEST(gcn_spirv_ps_gamma_triple) {
     // with the literal); v_exp_f32 v0, v0 (VOP1 37).
     const uint32_t kMulWord = (8u << 25) | (0u << 17) | (0u << 9) | 255u;
     static const uint32_t code[] = {
-        0xD34E0100u, 0x00000100u,               // v_log_f32 v0, v0
+        0xD34E0000u, 0x00000100u,               // v_log_f32 v0, v0
         kMulWord, 0x3ED55555u,                  // v_mul_f32 v0, K, v0
         0x7E004B00u,                            // v_exp_f32 v0, v0
         0xBF810000u,                            // s_endpgm
@@ -1280,6 +1302,8 @@ TEST(gcn_spirv_ps_vop3_cmp_lt_to_vcc) {
     inst.hex = (1ull << 9) | (1ull << 62);
     CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
     inst.hex = 1ull << 8;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    inst.hex = 1ull << 63;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
     inst.hex = 0;
     inst.dst[0].code = 4;
@@ -2327,6 +2351,10 @@ TEST(gcn_spirv_ps_flow_vop3_compare_updates_scalar_vcc) {
         if (op == 62 && module[i + 2] == activeMask && activeMask) stored = true;
     }
     CHECK(stored);
+    insts[0].src[0] = {OperandField::VectorGpr, 3};
+    insts[0].src[1] = {OperandField::ConstZero, 128};
+    insts[0].hex = 1ull << 61;
+    CHECK(TranslatePsToSpirv(insts, 4, GcnSpirvIntr{}, &module));
 }
 
 TEST(gcn_spirv_ps_cmpx_masks_compare_with_existing_exec) {

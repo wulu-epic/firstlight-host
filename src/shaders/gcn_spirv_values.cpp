@@ -318,18 +318,20 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
     switch (enc) {
     case static_cast<uint32_t>(InstEncoding::VOP2):
         switch (op) {
-        case 37: {  // v_add_i32: unsigned sum and carry in VCC
+        case 37:
+        case 38: {  // v_add_i32/v_sub_i32: integer result and carry/borrow in VCC
+            const bool subtract = op == 38;
             if (inst.encoding != InstEncoding::VOP2 ||
-                (inst.src[0].field != OperandField::SignedConstIntPos &&
+                (!subtract && inst.src[0].field != OperandField::SignedConstIntPos &&
                  inst.src[0].field != OperandField::SignedConstIntNeg) ||
                 inst.src[1].field != OperandField::VectorGpr ||
                 inst.src[1].code >= vRegCount || inst.dst[0].code >= vRegCount) return false;
             const uint32_t a = SrcU32(inst, 0, &ok);
             const uint32_t b = SrcU32(inst, 1, &ok);
             if (!ok) return false;
-            const uint32_t add[] = {a, b};
-            const uint32_t sum = w.EmitOp(tU32, kOpIAdd, add, 2);
-            const uint32_t compare[] = {sum, a};
+            const uint32_t args[] = {a, b};
+            const uint32_t result = w.EmitOp(tU32, subtract ? kOpISub : kOpIAdd, args, 2);
+            const uint32_t compare[] = {subtract ? a : result, subtract ? b : a};
             const uint32_t carry = w.EmitOp(tBool, kOpULessThan, compare, 2);
             if (hasFlow) {
                 const uint32_t ones = w.ConstU32(tU32, 0xFFFFFFFFu);
@@ -340,7 +342,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             } else {
                 w.OpStore(vccVar, carry);
             }
-            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &sum, 1));
+            VStore(inst.dst[0].code, w.EmitOp(tF32, kOpBitcast, &result, 1));
             return true;
         }
         case 0: {  // v_cndmask_b32: select raw register bits
@@ -626,7 +628,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             if ((inst.hex & kNegSrc2) != 0) c = w.EmitOp(tF32, kOpFNegate, &c, 1);
             uint32_t product = EmitSeparateMulAddF32(a, b, c);
             if ((inst.hex & (1ull << 11)) != 0) {
-                product = ExtInst3(tF32, kGlslFClamp, product,
+                product = ExtInst3(tF32, dx10Clamp ? kGlslNClamp : kGlslFClamp, product,
                                    w.ConstF32(tF32, 0.0f), w.ConstF32(tF32, 1.0f));
             }
             VStore(inst.dst[0].code, product);
@@ -655,7 +657,7 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             const uint32_t ops[2] = {minAb, minMaxC};
             uint32_t result = ExtInst2(tF32, kGlslFMax, minAb, minMaxC);
             if (inst.hex & clamp)
-                result = ExtInst3(tF32, kGlslFClamp, result,
+                result = ExtInst3(tF32, dx10Clamp ? kGlslNClamp : kGlslFClamp, result,
                                   w.ConstF32(tF32, 0.0f), w.ConstF32(tF32, 1.0f));
             VStore(inst.dst[0].code, result);
             return true;
@@ -767,8 +769,15 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
             return true;
         }
         case 39: {  // v_log_f32 = log2
-            const uint32_t a = SrcF32(inst, 0, &ok);
+            uint32_t a = SrcF32(inst, 0, &ok);
             if (!ok) return false;
+            if (inst.encoding == InstEncoding::VOP3) {
+                constexpr uint64_t abs = 1ull << 8;
+                constexpr uint64_t neg = 1ull << 61;
+                if (inst.hex & (kVop3ModifierMask & ~(abs | neg))) return false;
+                if (inst.hex & abs) a = ExtInst1(tF32, kGlslFAbs, a);
+                if (inst.hex & neg) a = w.EmitOp(tF32, kOpFNegate, &a, 1);
+            }
             VStore(inst.dst[0].code, ExtInst1(tF32, kGlslLog2, a));
             return true;
         }

@@ -61,6 +61,59 @@ bool CopyLinearSceneRows(std::span<uint8_t> dest, std::span<const uint8_t> sourc
     return true;
 }
 
+std::optional<SceneMaterial> DecodeIndexedTitleMaterial(
+    std::span<const uint32_t, 16> ud, std::span<const uint32_t> table, TitleIndexedMaterial kind) {
+    const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+    if (!entry) return std::nullopt;
+    SceneMaterial material;
+    material.images.push_back(*entry);
+    const bool baked = kind == TitleIndexedMaterial::Baked;
+    const bool detail = kind == TitleIndexedMaterial::Detail;
+    const bool multi = kind == TitleIndexedMaterial::MultiTexture;
+    if (table.size() < (multi ? 88u : 60u)) return std::nullopt;
+    constexpr unsigned projectedOffsets[] = {0, 8, 32, 24, 16};
+    constexpr unsigned bakedOffsets[] = {0, 8, 16};
+    constexpr unsigned detailOffsets[] = {16, 0, 8};
+    constexpr unsigned multiOffsets[] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 72};
+    const auto offsets = multi ? std::span<const unsigned>(multiOffsets) :
+        detail ? std::span<const unsigned>(detailOffsets) :
+        baked ? std::span<const unsigned>(bakedOffsets) : projectedOffsets;
+    for (const auto offset : offsets) {
+        const auto input = DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(table.data() + offset, 8));
+        const bool oneDimensional = !multi && ((baked || detail) ? offset == 16 : offset == 32);
+        if (!input || input->depth != 1 ||
+            (oneDimensional ? input->type != 8 || input->height != 1 : input->type != 9))
+            return std::nullopt;
+        material.images.push_back(*input);
+    }
+    material.samplers.push_back({ud[8], ud[9], ud[10], ud[11]});
+    if (!baked && !detail && !multi) {
+        material.samplers.push_back({table[40], table[41], table[42], table[43]});
+        material.samplers.push_back({table[44], table[45], table[46], table[47]});
+    }
+    material.scalars.push_back({ud[12] | (uint64_t{ud[13]} << 32), table.size_bytes()});
+    constexpr unsigned projectedScalars[] = {56, 52};
+    constexpr unsigned bakedScalars[] = {28};
+    constexpr unsigned detailScalars[] = {24};
+    constexpr unsigned multiScalars[] = {84, 80};
+    const auto scalars = multi ? std::span<const unsigned>(multiScalars) :
+        detail ? std::span<const unsigned>(detailScalars) :
+        baked ? std::span<const unsigned>(bakedScalars) : projectedScalars;
+    for (const auto offset : scalars) {
+        const auto scalar = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(table.data() + offset, 4));
+        const size_t required = multi ? (offset == 84 ? 456u : 212u) :
+            detail ? 380u : baked ? 196u : offset == 56 ? 164u : 112u;
+        if (!scalar || scalar->ByteSize() < required || scalar->ByteSize() > 1024)
+            return std::nullopt;
+        material.scalars.push_back({scalar->baseAddress, static_cast<size_t>(scalar->ByteSize())});
+    }
+    if (detail || multi) return material;
+    const auto indexed = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(table.data() + (baked ? 24 : 48), 4));
+    if (!indexed || indexed->stride != 112 || indexed->records != 1) return std::nullopt;
+    material.scalars.push_back({indexed->baseAddress, static_cast<size_t>(indexed->ByteSize())});
+    return material;
+}
+
 std::optional<SceneMaterial> DecodeLargeSceneMaterial(std::span<const uint32_t, 16> userData,
                                                      std::span<const uint32_t, 96> table) {
     const auto entry = DecodeGnmImageDescriptor(userData.first<8>());

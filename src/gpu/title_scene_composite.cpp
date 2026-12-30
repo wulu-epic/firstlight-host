@@ -1,9 +1,12 @@
 #include "gpu/compute_dispatch.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
 #include "base/log.h"
+#include "gpu/title_mesh_indices.h"
 #include "gpu/title_scene_material.h"
 #include "gpu/ui_compute_guest.h"
 #include "gpu/vulkan_draw.h"
@@ -96,6 +99,116 @@ bool TranslateCompositorPixel(const DrawPlan& plan, unsigned exportIndex, std::v
 }
 
 }  // namespace
+
+bool RenderTitleDecal(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
+    constexpr uint32_t depthPage = 0xeb2000;
+    constexpr uint32_t colorPage = 0x1799f00;
+    constexpr uint32_t materialPage = 0xebd700;
+    if (plan.psProgramAddress != 0x15c67ef00 || plan.vsProgramAddress != 0x15c685f00 ||
+        plan.kind != DrawKind::Indexed || plan.indexType != 0 || plan.primitiveType != 4 ||
+        plan.vertexCount != 348 || plan.maxIndexCount < plan.vertexCount || plan.colorTargetMask != 0xc07 ||
+        plan.mrtBasePage != colorPage || plan.sceneColorPages[0] != materialPage ||
+        plan.color0.info != 0x8828 || plan.color2Info != 0x8828 ||
+        plan.depthReadPage != depthPage || plan.depthControl != 0x62 || plan.depthRenderControl != 0 ||
+        (plan.psInputControlMask & 3u) != 3u || plan.psInputControl[0] != 1 || plan.psInputControl[1] != 2 ||
+        !renderer.HasChainTarget(colorPage) || !renderer.HasChainTarget(materialPage) ||
+        !renderer.HasChainTarget(depthPage)) return false;
+
+    GuestComputeMemory memory;
+    const auto ud = std::span(plan.userDataPs);
+    const uint64_t tableAddress = ud[12] | (uint64_t{ud[13]} << 32);
+    std::array<uint32_t, 36> table{};
+    if (!memory.Read(tableAddress, table)) return false;
+    const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
+    const auto words = std::span(table);
+    const auto constants = DecodeGnmBufferDescriptor(words.last<4>());
+    if (!entry || !constants || constants->ByteSize() < 128 || constants->ByteSize() > 256) return false;
+    auto material = std::make_shared<SceneMaterial>();
+    material->images.push_back(*entry);
+    for (unsigned offset : {0u, 8u, 24u, 16u}) {
+        const auto image = DecodeGnmImageDescriptor(std::span<const uint32_t, 8>(table.data() + offset, 8));
+        if (!image || (offset < 16 && (image->width != 1 || image->height != 1)) ||
+            (offset >= 16 && image->baseAddress >> 8 != (offset == 16 ? colorPage : materialPage))) return false;
+        material->images.push_back(*image);
+    }
+    auto depth = material->images.back();
+    depth.baseAddress = uint64_t{depthPage} << 8;
+    depth.dataFormat = 4;
+    depth.numberFormat = 7;
+    material->images.push_back(depth);
+    material->samplers.push_back({ud[8], ud[9], ud[10], ud[11]});
+    material->scalars = {{tableAddress, sizeof table},
+                         {constants->baseAddress, static_cast<size_t>(constants->ByteSize())}};
+
+    const auto indices = ReadTitleIndices(plan, memory);
+    if (indices.empty()) return false;
+    const uint32_t vertexCount = *std::ranges::max_element(indices) + 1;
+    if (vertexCount > 1024) return false;
+    const uint64_t fetch = plan.userDataVs[0] | (uint64_t{plan.userDataVs[1]} << 32);
+    const auto program = InlineUiVertexFetch(GuestShader(plan.vsProgramAddress), fetch, memory, true);
+    std::vector<shaders::VertexExports> vertices(vertexCount);
+    if (shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory).failure) return false;
+    for (auto& vertex : vertices) {
+        const auto written = vertex.written;
+        vertex.written &= ~0x6u;
+        if ((written & 0xd) != 0xd) continue;
+        vertex.parameters[0] = vertex.parameters[1];
+        vertex.parameters[1] = vertex.parameters[2];
+        vertex.written |= 0x6u;
+    }
+    UiQuadDraw vertex;
+    vertex.texels = shaders::PackIndexedExports(vertices, indices, 7u, 2);
+    if (vertex.texels.empty()) return false;
+    shaders::QuadExportVertexModule(0, &vertex.vertexModule, 2);
+    vertex.sceneMaterial = std::move(material);
+
+    constexpr shaders::PsResourceBinding images[] = {
+        {0, 0}, {0, 1, 1}, {24, 2}, {16, 3}, {16, 4, 1},
+    };
+    constexpr shaders::PsResourceBinding samplers[] = {{8, kSceneSamplerStart}};
+    constexpr shaders::PsResourceBinding scalars[] = {{12, kSceneScalarStart}, {24, kSceneScalarStart + 1}};
+    const std::array<uint64_t, 2> previous{colorPage, materialPage};
+    const std::array<uint64_t, 2> output{TitleLayerPage(colorPage, 16), TitleLayerPage(materialPage, 16)};
+    for (size_t i = 0; i < previous.size(); ++i) {
+        auto target = plan;
+        target.colorExportTarget = i == 0 ? 0u : 2u;
+        target.blendControl = i == 0 ? plan.blendControl : plan.blendControl2;
+        shaders::GcnSpirvIntr iface{};
+        iface.samplerSet = 1;
+        iface.images = images;
+        iface.samplers = samplers;
+        iface.scalarBuffers = scalars;
+        iface.colorExportTarget = target.colorExportTarget;
+        iface.reversedDepthBinding = 5;
+        iface.vgprCount = ((plan.psRsrc1 & 63u) + 1u) * 4u;
+        auto draw = vertex;
+        if (!hle::TranslateProgram(plan.psProgramAddress, true, &draw.pixelModule, nullptr, &iface)) return false;
+        ChainRoute route{};
+        route.cls = ChainPassClass::kSceneComposite;
+        route.inputPage = previous[i];
+        route.targetPage = output[i];
+        if (!renderer.RenderChainPass(target, route, std::move(draw))) return false;
+    }
+    static bool measured = false;
+    if (std::getenv("FL_DIAG_TITLE_SCENE_PLANS") && !std::exchange(measured, true)) {
+        const size_t pixels = size_t{plan.color0.width} * plan.color0.height;
+        std::vector<uint32_t> before(pixels), after(pixels);
+        for (size_t i = 0; i < previous.size(); ++i) {
+            const size_t bytes = pixels * sizeof(uint32_t);
+            if (!renderer.ChainReadback(previous[i], before.data(), bytes, plan.color0.width, plan.color0.height) ||
+                !renderer.ChainReadback(output[i], after.data(), bytes, plan.color0.width, plan.color0.height)) continue;
+            size_t changed = 0;
+            for (size_t pixel = 0; pixel < pixels; ++pixel) changed += before[pixel] != after[pixel];
+            FL_LOG("[title-decal] page=%llx changed=%zu/%zu",
+                   static_cast<unsigned long long>(previous[i]), changed, pixels);
+        }
+    }
+    const bool published = renderer.PublishSceneTargets(previous, output);
+    static bool logged = false;
+    if (published && !std::exchange(logged, true))
+        FL_LOG("[title-decal] indices=348 published color=%x material=%x", colorPage, materialPage);
+    return published;
+}
 
 bool RenderTitleCompositor(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     if (plan.vsProgramAddress != kSceneVs || plan.psProgramAddress != kSceneCompositePs ||

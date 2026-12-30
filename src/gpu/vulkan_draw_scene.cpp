@@ -9,12 +9,13 @@
 namespace fl::gpu {
 namespace {
 
-VkFormat SceneBcFormat(uint32_t format) {
+VkFormat SceneBcFormat(uint32_t format, uint32_t numberFormat) {
     switch (format) {
-    case 35: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-    case 37: return VK_FORMAT_BC3_UNORM_BLOCK;
+    case 35: return numberFormat == 9 ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case 37: return numberFormat == 9 ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     case 38: return VK_FORMAT_BC4_UNORM_BLOCK;
     case 39: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case 40: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -59,17 +60,18 @@ VkSamplerCreateInfo SceneSampler(const std::array<uint32_t, 4>& words) {
 
 bool VulkanDrawRenderer::EnsureSceneLayout() {
     if (sceneLayout_) return true;
-    std::array<VkDescriptorSetLayoutBinding, kSceneScalarStart + kSceneScalarBindings> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, kSceneDepthBinding + 1> bindings{};
     for (unsigned i = 0; i < bindings.size(); ++i) {
         const auto type = i < kSceneSamplerStart ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE :
             i < kSceneScalarStart ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
         bindings[i] = {i, type, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     }
+    bindings[kSceneDepthBinding].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     VkDescriptorSetLayoutCreateInfo dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dsl.bindingCount = static_cast<uint32_t>(bindings.size());
     dsl.pBindings = bindings.data();
     if (rt_.vkCreateDescriptorSetLayout(device_, &dsl, nullptr, &sceneDsl_) != VK_SUCCESS) return false;
-    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSceneImageBindings},
+    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSceneImageBindings + 1},
         {VK_DESCRIPTOR_TYPE_SAMPLER, kSceneSamplerBindings},
         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, kSceneScalarBindings}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -100,7 +102,8 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
     if (slot.valid && slot.descriptor == image) return true;
     DestroySceneTexture(slot);
     const auto bc = DescribeGnmImageFormat(image.dataFormat, image.numberFormat);
-    const auto format = bc ? SceneBcFormat(image.dataFormat) : ProduceVkFormat(image.dataFormat, image.numberFormat);
+    const auto format = bc ? SceneBcFormat(image.dataFormat, image.numberFormat) :
+        ProduceVkFormat(image.dataFormat, image.numberFormat);
     auto levels = SceneBcMips(image);
     const bool lookup = format == VK_FORMAT_R16G16B16A16_SFLOAT && image.width == 8 && image.height == 2 && image.tileMode == 13;
     const bool tiny = format == VK_FORMAT_B8G8R8A8_UNORM && image.width == 1 && image.height == 1;
@@ -172,7 +175,8 @@ bool VulkanDrawRenderer::EnsureSceneInputs(const SceneMaterial& material, const 
     if (material.images.size() > kSceneImageBindings || material.samplers.size() > kSceneSamplerBindings ||
         material.scalars.size() > kSceneScalarBindings) return false;
     sceneLive_.fill(nullptr);
-    std::array<VkWriteDescriptorSet, kSceneScalarStart + kSceneScalarBindings> writes{};
+    sceneDepth_ = nullptr;
+    std::array<VkWriteDescriptorSet, kSceneDepthBinding + 1> writes{};
     std::array<VkDescriptorImageInfo, kSceneSamplerStart + kSceneSamplerBindings> infos{};
     unsigned count = 0;
     size_t stageOffset = 0;
@@ -236,6 +240,16 @@ bool VulkanDrawRenderer::EnsureSceneInputs(const SceneMaterial& material, const 
                  VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER};
         write.pTexelBufferView = &slot.view;
     }
+    VkDescriptorImageInfo depthInfo{};
+    if (material.screenDepthPage) {
+        sceneDepth_ = FindChainTarget(material.screenDepthPage);
+        if (!sceneDepth_ || !sceneDepth_->valid || sceneDepth_ == &output ||
+            sceneDepth_->format != VK_FORMAT_R32_SFLOAT ||
+            sceneDepth_->w != output.w || sceneDepth_->h != output.h) return false;
+        depthInfo = {VK_NULL_HANDLE, sceneDepth_->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        writes[count++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneSet_, kSceneDepthBinding, 0, 1,
+                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &depthInfo};
+    }
     rt_.vkUpdateDescriptorSets(device_, count, writes.data(), 0, nullptr);
     if (material.vertexScalar.bytes) {
         if (!UpdateSceneScalar(sceneVertexScalar_, material.vertexScalar)) return false;
@@ -266,14 +280,18 @@ bool VulkanDrawRenderer::UpdateSceneScalar(SceneBuffer& slot, const SceneScalarS
 
 void VulkanDrawRenderer::RecordSceneInputs() {
     const auto& material = *job_.quad.sceneMaterial;
+    const auto prepareLiveInput = [&](ChainTarget& target) {
+        if (target.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            Barrier(rt_, cmd_, target.img, target.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            target.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+    };
+    if (sceneDepth_) prepareLiveInput(*sceneDepth_);
     for (unsigned i = 0; i < material.images.size(); ++i) {
         if (auto* live = sceneLive_[i]) {
-            if (live->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-                Barrier(rt_, cmd_, live->img, live->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-                live->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            }
+            prepareLiveInput(*live);
             continue;
         }
         auto& slot = sceneTextures_[material.fullscreen][i];

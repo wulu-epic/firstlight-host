@@ -145,8 +145,11 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
     route.scalarAddr = scalar->baseAddress;
     route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
     static bool measured = false;
+    static unsigned artDraw = 0;
+    static const char* const captureDir = std::getenv("FL_G12_INDEXED_CAPTURE");
+    const auto capture = ++artDraw;
     const uint32_t w = plan.color0.width, h = plan.color0.height;
-    const bool measure = !measured && w == 1920 && h == 1080;
+    const bool measure = (!measured || (captureDir && (capture == 32 || capture == 64))) && w == 1920 && h == 1080;
     std::vector<uint32_t> before(measure ? size_t{w} * h : 0);
     const bool haveBefore = measure && renderer.ChainReadback(route.targetPage, before.data(), before.size() * 4, w, h);
     const bool submitted = renderer.RenderChainPass(plan, route, std::move(draw));
@@ -165,10 +168,11 @@ bool RenderIndexedUi(VulkanDrawRenderer& renderer, const DrawPlan& plan) {
             }
             FL_LOG("[g12-indexed-readback] before=%d changed-rgb=%zu nonzero-rgb=%zu/%zu", haveBefore,
                    changed, nonzero, after.size());
-            if (const auto* dir = std::getenv("FL_G12_INDEXED_CAPTURE"); dir && dir[0]) {
-                const std::filesystem::path path(dir);
-                if (haveBefore) SaveBgraPpm(path / "indexed_before.ppm", before, w, h);
-                SaveBgraPpm(path / "indexed_after.ppm", after, w, h);
+            if (captureDir && captureDir[0]) {
+                const std::filesystem::path path(captureDir);
+                const auto suffix = capture == 1 ? std::string{} : "_" + std::to_string(capture);
+                if (haveBefore) SaveBgraPpm(path / ("indexed_before" + suffix + ".ppm"), before, w, h);
+                SaveBgraPpm(path / ("indexed_after" + suffix + ".ppm"), after, w, h);
             }
         }
     }

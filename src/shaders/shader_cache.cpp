@@ -135,6 +135,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(ifaceHash, psIface->outputLocation);
         ifaceHash = Mix(ifaceHash, psIface->colorExportTarget);
         if (psIface->unorm16Export) ifaceHash = Mix(ifaceHash, 1);
+        if (psIface->dx10Clamp) ifaceHash = Mix(ifaceHash, 0xd10);
         if (psIface->positionDepthAsColor) ifaceHash = Mix(ifaceHash, 0x44505448u);
         if (psIface->fragCoordXRegister != UINT32_MAX)
             ifaceHash = Mix(ifaceHash, psIface->fragCoordXRegister);
@@ -152,14 +153,19 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         ifaceHash = Mix(ifaceHash, psIface->inspectDword);
         if (psIface->inspectDword != UINT32_MAX) {
             for (const uint32_t reg : psIface->inspectRegisters) ifaceHash = Mix(ifaceHash, reg);
+            ifaceHash = Mix(ifaceHash, psIface->inspectExec ? 1u : 0u);
+            ifaceHash = Mix(ifaceHash, psIface->inspectAlphaRegister);
         }
         const auto& raw = psIface->rawBuffer;
         ifaceHash = Mix(Mix(Mix(Mix(ifaceHash, raw.binding), raw.strideDwords), raw.records), raw.sgprMask);
+        if (raw.linearOffsets) ifaceHash = Mix(ifaceHash, 1);
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->images.size()));
         for (const auto& image : psIface->images) {
             ifaceHash = Mix(Mix(ifaceHash, image.sgpr), image.binding);
             ifaceHash = Mix(ifaceHash, image.epoch);
             ifaceHash = Mix(ifaceHash, image.unsignedImage ? 1u : 0u);
+            ifaceHash = Mix(ifaceHash, image.oneDimensional ? 1u : 0u);
+            ifaceHash = Mix(ifaceHash, image.volumeImage ? 1u : 0u);
         }
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->samplers.size()));
         for (const auto& sampler : psIface->samplers) {

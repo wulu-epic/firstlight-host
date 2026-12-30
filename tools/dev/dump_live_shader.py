@@ -21,6 +21,8 @@ PROCESS_QUERY_INFORMATION = 0x400
 
 BIAS = 0x10000
 SHADERS = [0x16da91000, 0x16da88700, 0x16da98a00, 0x16da9b000, 0x16da98c00, 0x16da9dc00, 0x16da9f100]
+if len(sys.argv) > 1:
+    SHADERS = [int(a, 16) for a in sys.argv[1:]]
 CAP = 4096  # dwords
 
 def find_pids(name='flboot.exe'):

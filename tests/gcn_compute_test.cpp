@@ -17,6 +17,15 @@ public:
         for (const auto& w : writes) data[(w.address - 0x1000) / 4] = w.value;
         return true;
     }
+    bool ReadImageTexel(std::span<const uint32_t, 8>, fl::shaders::ImageTexelCoord coord,
+                        std::span<uint32_t, 4> texel) override {
+        if (coord.y != 0 || coord.layer != 0 || coord.lod != 0) return false;
+        texel[0] = coord.x + 10;
+        texel[1] = coord.x + 20;
+        texel[2] = coord.x + 30;
+        texel[3] = coord.x + 40;
+        return true;
+    }
     std::array<uint32_t, 4> data{};
 };
 
@@ -41,6 +50,118 @@ TEST(gcn_compute_stores_real_lane_values_in_a_dispatch) {
     CHECK_EQ(memory.data[0], 0u);
     CHECK_EQ(memory.data[1], 1u);
     CHECK_EQ(memory.data[3], 3u);
+}
+
+TEST(gcn_compute_seeds_group_and_local_y_across_waves) {
+    const uint32_t code[] = {
+        0x7e040204,             // v_mov_b32 v2, s4 (group Y)
+        0xe0702000, 0x80000102, // buffer_store_dword v1, v2, s[0:3], 0 idxen
+        0xbf810000,
+    };
+    auto plan = Plan();
+    plan.groups = {1, 2, 1};
+    plan.localSize = {16, 8, 1};
+    plan.resources[1] |= 0x900; // group Y and two local ID components
+    Memory memory;
+    memory.data.fill(99);
+    const auto result = fl::shaders::ExecuteGcnCompute(code, plan, memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(result.writes, 2u);
+    CHECK_EQ(memory.data[0], 7u);
+    CHECK_EQ(memory.data[1], 7u);
+    CHECK_EQ(memory.data[2], 99u);
+}
+
+TEST(gcn_compute_barrier_waits_for_the_other_wave_lds_write) {
+    const uint32_t code[] = {
+        0xbefc03ff, 128,         // s_mov_b32 m0, 128
+        0x34040282,             // v_lshlrev_b32 v2, 2, v1
+        0xd8340000, 0x00000102, // ds_write_b32 v2, v1
+        0xbf8a0000,             // s_barrier
+        0x7e060280,             // v_mov_b32 v3, 0
+        0xd8d80004, 0x04000003, // ds_read_b32 v4, v3 offset:4
+        0xe0702000, 0x80000401, // buffer_store_dword v4, v1, s[0:3], 0 idxen
+        0xbf810000,
+    };
+    auto plan = Plan();
+    plan.localSize = {64, 2, 1};
+    plan.resources[1] |= 0x8800; // 512 bytes of LDS and two local IDs
+    Memory memory;
+    const auto result = fl::shaders::ExecuteGcnCompute(code, plan, memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(memory.data[0], 1u);
+    CHECK_EQ(memory.data[1], 1u);
+}
+
+TEST(gcn_compute_image_load_packs_masked_components) {
+    const uint32_t code[] = {
+        0xf0040200, 0x00000200, // image_load_mip v2, v[0:2], s[0:7] dmask:2
+        0xe0702000, 0x80000200, // buffer_store_dword v2, v0, s[0:3], 0 idxen
+        0xbf810000,
+    };
+    Memory memory;
+    const auto result = fl::shaders::ExecuteGcnCompute(code, Plan(), memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(memory.data[0], 20u);
+    CHECK_EQ(memory.data[3], 23u);
+}
+
+TEST(gcn_compute_converts_int32_to_the_full_f64_pair) {
+    // v_mov_b32 v1, s2 (4); v_mov_b32 v6, s2; v_cvt_f64_i32 v10, v6;
+    // store v10 at [v0], v11 at [v1]
+    const uint32_t code[] = {
+        0x7e020281,             // v_mov_b32 v1, 1
+        0x7e0c0202,             // v_mov_b32 v6, s2
+        0x7e140906,             // v_cvt_f64_i32 v10, v6
+        0xe0702000, 0x80000a00, // buffer_store_dword v10, v0, s[0:3], 0 idxen
+        0xe0702000, 0x80000b01, // buffer_store_dword v11, v1, s[0:3], 0 idxen
+        0xbf810000,
+    };
+    Memory memory;
+    const auto result = fl::shaders::ExecuteGcnCompute(code, Plan(), memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(memory.data[0], 0u);          // low dword of double(4.0)
+    CHECK_EQ(memory.data[1], 0x40100000u); // high dword
+}
+
+TEST(gcn_compute_converts_f16_to_f32_bits) {
+    // v_cvt_f32_f16 v12, s2 (0x3c00 = f16 1.0); store v12
+    auto plan = Plan();
+    plan.userData[2] = 0x3c00;
+    const uint32_t code[] = {
+        0x7e182002,             // v_cvt_f32_f16 v12, s2
+        0xe0702000, 0x80000c00, // buffer_store_dword v12, v0, s[0:3], 0 idxen
+        0xbf810000,
+    };
+    Memory memory;
+    const auto result = fl::shaders::ExecuteGcnCompute(code, plan, memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(memory.data[0], 0x3f800000u);
+}
+
+TEST(gcn_compute_stores_adjacent_uint16_lighting_indices) {
+    const uint32_t code[] = {0xe0102000, 0x80000000, 0xbf810000};
+    auto plan = Plan();
+    plan.userData[1] = 0x00020000;
+    plan.userData[3] = 0x18014004;
+    Memory memory;
+    memory.data.fill(0xaaaaaaaau);
+    const auto result = fl::shaders::ExecuteGcnCompute(code, plan, memory);
+    CHECK(result.failure == nullptr);
+    CHECK_EQ(memory.data[0], 0x00010000u);
+    CHECK_EQ(memory.data[1], 0x00030002u);
+    CHECK_EQ(memory.data[2], 0xaaaaaaaau);
+}
+
+TEST(gcn_compute_rounds_float16_storage_values_to_even) {
+    using fl::shaders::RoundFloat16;
+    CHECK_EQ(RoundFloat16(0x3f800000u), 0x3c00u);
+    CHECK_EQ(RoundFloat16(0x3f801000u), 0x3c00u);
+    CHECK_EQ(RoundFloat16(0x3f803000u), 0x3c02u);
+    CHECK_EQ(RoundFloat16(0x33800000u), 1u);
+    CHECK_EQ(RoundFloat16(0x33000000u), 0u);
+    CHECK_EQ(RoundFloat16(0x80000000u), 0x8000u);
+    CHECK_EQ(RoundFloat16(0xff800000u), 0xfc00u);
 }
 
 TEST(gcn_compute_does_not_commit_a_partially_executed_dispatch) {

@@ -387,13 +387,8 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         job_.failureStage = "copy entry T#";
         return false;
     }
-    // Slot decode in binding order (see the comment above). Type 10
-    // (3D) appears too: the measured table names a 4x4x4 BGRA8
-    // constant texture (words 24..31 and 32..39, same descriptor). The
-    // translator's image model is 2D, so the slot binds slice 0 as a
-    // 2D view and the approximation is logged once - a solid/ramp
-    // constant texture is the observed shape; anything larger fails
-    // closed.
+    // LDR table words 24 and 32 select volume LUTs. The shader varies all
+    // three coordinates, and each depth plane has different color values.
     GnmImageDescriptor descs[6] = {};
     descs[0] = *entry;
     const int wordOffs[5] = {0, 8, 16, 24, 32};
@@ -406,21 +401,13 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         const int wordOffset = titlePost ? titlePostWords[i] : wordOffs[i];
         auto d = DecodeGnmImageDescriptor(
             std::span<const uint32_t, 8>(blocks + wordOffset, 8));
-        if (!d || (d->type != 9 && d->type != 10) ||
-            (titlePost && (d->type != 9 || d->depth != 1 || d->baseLevel || d->lastLevel)) ||
-            (d->type == 10 &&
-             (d->width > 8 || d->height > 8 || d->depth > 8))) {
+        const bool volume = !titlePost && (wordOffset == 24 || wordOffset == 32);
+        if (!d || d->type != (volume ? 10 : 9) ||
+            (titlePost && (d->depth != 1 || d->baseLevel || d->lastLevel)) ||
+            (volume && (!d->depth || d->width > 8 || d->height > 8 || d->depth > 8 ||
+                        d->baseLevel || d->lastLevel || !TileModeLikelyLinear(d->tileMode)))) {
             job_.failureStage = "copy table T#";
             return false;
-        }
-        if (d->type == 10 && !copyApproxLogged_) {
-            copyApproxLogged_ = true;
-            FL_LOG("[g12-copy] type-10 (3D) table texture %llx "
-                   "%ux%ux%u fmt=%u/%u - bound as a 2D slice-0 view "
-                   "(constant-texture approximation)",
-                   static_cast<unsigned long long>(d->baseAddress),
-                   d->width, d->height, d->depth, d->dataFormat,
-                   d->numberFormat);
         }
         descs[titlePost ? i + 1 : slotFor[i]] = *d;
     }
@@ -430,6 +417,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         VkFormat format;
         uint32_t w;
         uint32_t h;
+        uint32_t depth;
         uint32_t pitch;
         uint64_t addr;
         size_t stageOffset;
@@ -438,6 +426,8 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
     Upload uploads[6] = {};
     for (int i = 0; i < slotCount; ++i) {
         const auto& d = descs[i];
+        const uint32_t volumeDepth = d.type == 10 ? d.depth : 0;
+        const uint32_t depth = volumeDepth ? volumeDepth : 1;
         const VkFormat format =
             ProduceVkFormat(d.dataFormat, d.numberFormat);
         if (format == VK_FORMAT_UNDEFINED || d.width == 0 ||
@@ -448,7 +438,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         }
         const uint64_t page = titlePost && i == 0 ? route.inputPage : d.baseAddress >> 8;
         auto* live = FindChainTarget(page);
-        const bool liveOk = live != nullptr && live->valid &&
+        const bool liveOk = !volumeDepth && live != nullptr && live->valid &&
                             page != job_.chainTargetPage &&
                             live->format == format &&
                             live->w == static_cast<int>(d.width) &&
@@ -524,7 +514,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
         auto& slot = copyOwned_[i];
         if (slot.img != VK_NULL_HANDLE &&
             (slot.addr != d.baseAddress || slot.w != d.width ||
-             slot.h != d.height || slot.pitch != d.pitch ||
+             slot.h != d.height || slot.volumeDepth != volumeDepth || slot.pitch != d.pitch ||
              slot.format != format)) {
             if (slot.view != VK_NULL_HANDLE || slot.img != VK_NULL_HANDLE)
                 FlushChainBatch();
@@ -540,14 +530,15 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             if (!AllocImage(d.width, d.height, format,
                             VK_IMAGE_USAGE_SAMPLED_BIT |
                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                            &slot.img, &slot.mem)) {
+                            &slot.img, &slot.mem, 0, 1, depth,
+                            volumeDepth ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D)) {
                 job_.failureStage = "copy slot image allocation";
                 return false;
             }
             VkImageViewCreateInfo vi{
                 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vi.image = slot.img;
-            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.viewType = volumeDepth ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
             vi.format = format;
             const auto& s = d.destinationSelect;
             if (s[0] == 6 && s[1] == 5 && s[2] == 4 && s[3] == 7 &&
@@ -569,10 +560,11 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             slot.addr = d.baseAddress;
             slot.w = d.width;
             slot.h = d.height;
+            slot.volumeDepth = volumeDepth;
             slot.pitch = d.pitch;
             slot.format = format;
         }
-        const size_t bytes = RowBytes(d.pitch, format) * d.height;
+        const size_t bytes = RowBytes(d.pitch, format) * d.height * depth;
         if (!fl::hle::ReadableRange(d.baseAddress, bytes)) {
             static char stageScratch[64];
             std::snprintf(stageScratch, sizeof(stageScratch),
@@ -583,7 +575,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             job_.failureStage = stageScratch;
             return false;
         }
-        uploads[i] = {format, d.width, d.height, d.pitch, d.baseAddress,
+        uploads[i] = {format, d.width, d.height, depth, d.pitch, d.baseAddress,
                       stageNeed,
                       !TileModeLikelyLinear(d.tileMode)};
         stageNeed += bytes;
@@ -619,7 +611,7 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
                 static_cast<uint8_t*>(produceStageMap_) +
                     u.stageOffset,
                 reinterpret_cast<const void*>(u.addr),
-                RowBytes(u.pitch, u.format) * u.h);
+                RowBytes(u.pitch, u.format) * u.h * u.depth);
             size_t nonzeroOffset = 0;
             if (u.tiled &&
                 FirstNonZero(
@@ -1405,10 +1397,11 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
 // producer, in the same slot order the ensure pass staged.
 bool VulkanDrawRenderer::RecordDisplayCopyUploads() {
     const int slotCount = job_.psAddr == kTitleHdrPostPs ? 5 : 6;
+    VkDeviceSize stageOffset = 0;
     for (int i = 0; i < slotCount; ++i) {
         const auto& s = copyOwned_[i];
         if (s.img == VK_NULL_HANDLE) continue;
-        const size_t bytes = RowBytes(s.pitch, s.format) * s.h;
+        const uint32_t depth = s.volumeDepth ? s.volumeDepth : 1;
         Barrier(rt_, cmd_, s.img, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                 VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1416,18 +1409,10 @@ bool VulkanDrawRenderer::RecordDisplayCopyUploads() {
                 VK_PIPELINE_STAGE_TRANSFER_BIT);
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {s.w, s.h, 1};
+        copy.imageExtent = {s.w, s.h, depth};
         copy.bufferRowLength = s.pitch;
-        copy.bufferOffset = static_cast<VkDeviceSize>(
-            i == 0 ? 0 : [&] {
-                size_t off = 0;
-                for (int j = 0; j < i; ++j) {
-                    const auto& p = copyOwned_[j];
-                    if (p.img != VK_NULL_HANDLE)
-                        off += RowBytes(p.pitch, p.format) * p.h;
-                }
-                return off;
-            }());
+        copy.bufferOffset = stageOffset;
+        stageOffset += RowBytes(s.pitch, s.format) * s.h * depth;
         rt_.vkCmdCopyBufferToImage(cmd_, produceStage_, s.img,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    1, &copy);

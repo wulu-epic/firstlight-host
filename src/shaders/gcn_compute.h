@@ -16,11 +16,34 @@ struct ComputeWrite {
     uint32_t value;
 };
 
+uint32_t ExpandFloat16(uint32_t bits);
+uint16_t RoundFloat16(uint32_t bits);
+
+struct ImageTexelCoord {
+    uint32_t x;
+    uint32_t y;
+    uint32_t layer;
+    uint32_t lod;
+};
+
+struct ImageSampleCoord {
+    float u;
+    float v;
+    float layer;
+    float lod;
+};
+
 class ComputeMemory {
 public:
     virtual ~ComputeMemory() = default;
     virtual bool Read(uint64_t address, std::span<uint32_t> words) = 0;
     virtual bool Commit(std::span<const ComputeWrite> writes) = 0;
+    virtual bool ReadImageTexel(std::span<const uint32_t, 8>, ImageTexelCoord,
+                                std::span<uint32_t, 4>) { return false; }
+    virtual bool WriteImageTexel(std::span<const uint32_t, 8>, uint32_t, uint32_t,
+                                 uint32_t, std::span<const uint32_t, 4>) { return false; }
+    virtual bool SampleImageTexel(std::span<const uint32_t, 8>, std::span<const uint32_t, 4>,
+                                  ImageSampleCoord, std::span<uint32_t, 4>) { return false; }
 };
 
 struct ComputeResult {
@@ -36,7 +59,7 @@ struct VertexExports {
     uint16_t written = 0;
 };
 
-// Executes one wave64 workgroup at a time and commits only a completed dispatch.
+// Executes wave64 lanes in workgroup order and commits only a completed dispatch.
 ComputeResult ExecuteGcnCompute(std::span<const uint32_t> code,
                                 const gpu::ComputeDispatchPlan& plan, ComputeMemory& memory,
                                 std::span<std::optional<uint32_t>> gds = {});

@@ -29,6 +29,7 @@ constexpr uint16_t kOpTypeArray = 28;
 constexpr uint16_t kOpTypeStruct = 30;
 constexpr uint16_t kOpCompositeExtract = 81;
 constexpr uint16_t kOpBitcast = 124;
+constexpr uint16_t kOpConvertFToU = 109;
 constexpr uint16_t kOpConvertFToS = 110;
 constexpr uint16_t kOpIsNan = 156;
 constexpr uint16_t kOpFNegate = 127;
@@ -89,6 +90,7 @@ constexpr uint16_t kOpBranchConditional = 250;
 constexpr uint16_t kOpVariable = 59;
 constexpr uint16_t kOpFunction = 54;
 constexpr uint16_t kOpLabel = 248;
+constexpr uint16_t kOpKill = 252;
 constexpr uint16_t kOpReturn = 253;
 constexpr uint16_t kOpFunctionEnd = 56;
 // GLSL.std.450 extended instructions (GLSL.std.450.h).
@@ -109,6 +111,7 @@ constexpr uint32_t kGlslInverseSqrt = 32;
 constexpr uint32_t kGlslFMin = 37;
 constexpr uint32_t kGlslFMax = 40;
 constexpr uint32_t kGlslFClamp = 43;
+constexpr uint32_t kGlslNClamp = 81;
 // Storage classes / decorations / models / modes.
 constexpr uint32_t kStorageInput = 1;
 constexpr uint32_t kStorageOutput = 3;
@@ -147,6 +150,7 @@ struct GcnSpirvCtx {
     bool hasTexBuf = false;
     bool hasScalarBuf = false;
     bool hasUintImage = false;
+    bool hasVolumeImage = false;
     // Preallocated ids.
     uint32_t entry = 0;
     uint32_t fnType = 0;           // the void() function type
@@ -155,11 +159,13 @@ struct GcnSpirvCtx {
     uint32_t glsl = 0;
     uint32_t tF32 = 0, tU32 = 0, tI32 = 0, tBool = 0, tV2 = 0, tV4 = 0, tUVec2 = 0;
     uint32_t tImage2D = 0, tImage2DUint = 0, tSamplerT = 0, tSampImg = 0, tBufImage = 0;
+    uint32_t tV3 = 0, tImage3D = 0, tSampImg3D = 0;
     bool zeroDepthEqual = false;
     uint32_t psColorExportTarget = 0;
     bool psUnorm16Export = false;
     uint32_t psPositionDepth = 0;
     uint32_t psDepthCompareWidth = 0;
+    bool dx10Clamp = false;
     uint32_t psDepthCompareHeight = 0;
     bool psDepthCompareGreaterEqual = false;
     uint32_t psTypedBuffer = 0;
@@ -169,6 +175,7 @@ struct GcnSpirvCtx {
     uint32_t psRawStride = 0;
     uint32_t psRawRecords = 0;
     uint32_t psRawSgprMask = 0;
+    bool psRawLinearOffsets = false;
     uint32_t tScalarBuf = 0, tUVec4 = 0;
     uint32_t ptrF32Fn = 0, ptrBoolFn = 0;
     uint32_t undefF32 = 0;
@@ -187,6 +194,7 @@ struct GcnSpirvCtx {
         kFragCoord,
         kImage,
         kUintImage,
+        kVolumeImage,
         kSampler,
         kTexBuf,
         kScalarBuf,
@@ -228,7 +236,7 @@ struct GcnSpirvCtx {
     uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
     uint32_t RegInV4(uint32_t location, bool flat = false);
     uint32_t RegFragCoord();
-    uint32_t RegImage(uint32_t set, uint32_t binding);
+    uint32_t RegImage(uint32_t set, uint32_t binding, bool volume = false);
     uint32_t RegUintImage(uint32_t set, uint32_t binding);
     uint32_t RegSampler(uint32_t set, uint32_t binding);
     uint32_t RegTexBuf(uint32_t set, uint32_t binding);

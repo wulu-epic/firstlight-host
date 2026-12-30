@@ -97,6 +97,9 @@ constexpr uint64_t kTitleHalfResGuestPage = 0x17d9c00;
 // The guest reuses this page for a full-resolution BGRA display pass.
 constexpr uint64_t kTitleHalfResHostPage = uint64_t{1} << 32 | kTitleHalfResGuestPage;
 constexpr uint64_t kTitleHdrPostPs = 0x16dab0e00ull;
+constexpr uint64_t kTitleUiFinalPs = 0x16dabfe00ull;
+constexpr uint64_t kTitleDepthGatherPs = 0x16da8e400ull;
+constexpr uint64_t kTitleLinearDepthPs = 0x16da98300ull;
 
 inline bool IsTitleHalfResWriter(const DrawPlan& plan) {
     return plan.psProgramAddress == kDisplayWriterPsB && plan.vsProgramAddress == 0x16da9b000ull &&

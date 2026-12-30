@@ -23,6 +23,8 @@ struct PsResourceBinding {
     uint32_t epoch = 0;  // image descriptor version after a write to its SGPRs
     bool unsignedImage = false;  // integer IMAGE_LOAD results retain raw bits
     uint32_t instructionDword = UINT32_MAX;  // optional SMRD site, else all sites
+    bool oneDimensional = false;  // one-row host view with a fixed V coordinate
+    bool volumeImage = false;
 };
 
 struct GcnSpirvIntr {
@@ -31,8 +33,11 @@ struct GcnSpirvIntr {
     uint32_t outputLocation = 0;  // MRT0
     uint32_t colorExportTarget = 0;  // Guest EXP MRT index bound to this output
     bool unorm16Export = false;
+    bool dx10Clamp = false;
     bool positionDepthAsColor = false;
     uint32_t fragCoordXRegister = UINT32_MAX;  // XY inputs occupy adjacent VGPRs.
+    // Read-only, single-sample GREATER_EQUAL test against a matching R32F depth image.
+    uint32_t reversedDepthBinding = UINT32_MAX;
     // When supplied, every referenced IMAGE_SAMPLE operand needs its
     // own mapping. Empty spans keep the movie's single host image.
     std::span<const PsResourceBinding> images{};
@@ -60,11 +65,14 @@ struct GcnSpirvIntr {
     uint32_t flatInputMask = 0;
     uint32_t inspectDword = UINT32_MAX;
     std::array<uint32_t, 3> inspectRegisters{2, 3, 4};
+    bool inspectExec = false;
+    uint32_t inspectAlphaRegister = UINT32_MAX;
     struct RawBuffer {
         uint32_t binding = 0;
         uint32_t strideDwords = 0;
         uint32_t records = 0;
         uint32_t sgprMask = 0; // bit N denotes descriptor s[4*N:4*N+3]
+        bool linearOffsets = false;
     } rawBuffer;
 };
 

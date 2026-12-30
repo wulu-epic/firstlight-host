@@ -47,9 +47,10 @@ uint32_t GcnSpirvCtx::RegFragCoord() {
     return id;
 }
 
-uint32_t GcnSpirvCtx::RegImage(uint32_t set, uint32_t binding) {
+uint32_t GcnSpirvCtx::RegImage(uint32_t set, uint32_t binding, bool volume) {
     const uint32_t id = w.Id();
-    globals.push_back({id, kImage, set, binding});
+    globals.push_back({id, volume ? kVolumeImage : kImage, set, binding});
+    hasVolumeImage |= volume;
     return id;
 }
 
@@ -153,6 +154,7 @@ void GcnSpirvCtx::BeginPrelude() {
         case kInV4: w.OpName(g.id, "in_v4"); break;
         case kImage: w.OpName(g.id, "in_image"); break;
         case kUintImage: w.OpName(g.id, "in_uint_image"); break;
+        case kVolumeImage: w.OpName(g.id, "in_volume_image"); break;
         case kSampler: w.OpName(g.id, "in_sampler"); break;
         case kTexBuf: w.OpName(g.id, "in_texbuf"); break;
         case kScalarBuf: w.OpName(g.id, "in_scalar_buf"); break;
@@ -176,6 +178,7 @@ void GcnSpirvCtx::BeginPrelude() {
             break;
         case kImage:
         case kUintImage:
+        case kVolumeImage:
         case kSampler:
         case kTexBuf:
         case kScalarBuf:
@@ -228,6 +231,11 @@ void GcnSpirvCtx::BeginPrelude() {
     }
     tSamplerT = w.TypeSampler();
     tSampImg = w.TypeSampledImage(tImage2D);
+    if (hasVolumeImage) {
+        tV3 = w.TypeVector(tF32, 3);
+        tImage3D = w.TypeImage(tF32, 2, 0, 0, 0, 1, 0);
+        tSampImg3D = w.TypeSampledImage(tImage3D);
+    }
     // The lazy per-register variables all share this pointer type;
     // types must precede the functions, so it is declared here.
     ptrF32Fn = w.TypePointer(kStorageFunction, tF32);
@@ -280,6 +288,11 @@ void GcnSpirvCtx::EmitGlobals() {
         case kSampler: {
             const uint32_t ptrT =
                 w.TypePointer(kStorageUniformConstant, tSamplerT);
+            w.OpVariableAt(g.id, ptrT, kStorageUniformConstant);
+            break;
+        }
+        case kVolumeImage: {
+            const uint32_t ptrT = w.TypePointer(kStorageUniformConstant, tImage3D);
             w.OpVariableAt(g.id, ptrT, kStorageUniformConstant);
             break;
         }

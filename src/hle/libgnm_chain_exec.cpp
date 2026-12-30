@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -15,6 +16,7 @@
 #include "../gpu/menu11_resources.h"
 #include "../gpu/readback_format.h"
 #include "../gpu/texture_watch.h"
+#include "../gpu/ui_draw_capture.h"
 #include "../gpu/vulkan_draw.h"
 #include "../media/yuv_to_bgra.h"
 #include "libgnm_queue.h"
@@ -370,6 +372,7 @@ void TraceWriter41Inputs(const fl::gpu::DrawPlan& plan) {
 
 void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
+                        std::span<const fl::gpu::OrderedLightingDispatch> lightingDispatches,
                         void* flipBuf) {
     fl::diag::ScopedPhase chainTimer(fl::diag::kPhaseChainPasses);
     TraceTitleScenePlans(plans);
@@ -377,17 +380,40 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     // (the LDR display chain's fill/combine/root/writer sequence plus
     // the engine's own composites); a 32-pass cap broke before the
     // display writer's position every flip (G12-342).
-    constexpr int kMaxPasses = 64;
+    // E31: the difficulty-frame submit now carries 1028 plans and the
+    // 64-pass cap broke at draw 64, silently dropping the remaining
+    // ~964 plans every flip - the missing scene geometry (city,
+    // characters) sits in the dropped portion. The plan list itself is
+    // the real bound; keep the limit only as a runaway guard.
+    constexpr int kMaxPasses = 2048;
     int rendered = 0;
     uint64_t lastTarget = 0;
     bool sawHdrFilter = false;
-    bool drewTitleMrt1 = false;
     bool drewTitleDepth = false;
-    bool drewTitleSceneColor = false;
-    uint32_t titleShadowPage = 0;
+    std::array<bool, 5> drewTitleColor{};
+    bool drewTitleArt = false;
+    bool publishedTitleLighting = false;
+    static const char* const lightingCapture = std::getenv("FL_G12_TITLE_LIGHTING_CAPTURE");
+    uint64_t titleShadowPage = 0;
     struct RenderedTrace { unsigned cls; uint64_t source; uint64_t target; uint64_t ps; };
     RenderedTrace renderedTrace[kMaxPasses]{};
-    for (const auto& plan : plans) {
+    size_t drawIndex = 0;
+    const auto runLighting = [&] {
+        while (!lightingDispatches.empty() && lightingDispatches.front().followingDraw == drawIndex) {
+            const auto& dispatch = lightingDispatches.front();
+            static bool logged = false;
+            if (!std::exchange(logged, true)) {
+                FL_LOG("[title-lighting] after %zu guest draws, %d replayed, c0=%d c1=%d depth=%d",
+                       drawIndex, rendered, renderer.HasChainTarget(0x1799f00),
+                       renderer.HasChainTarget(0x17a1f00), renderer.HasChainTarget(0xeb2000));
+            }
+            publishedTitleLighting |= fl::gpu::RunTitleLightingProgram(dispatch.plan, renderer);
+            lightingDispatches = lightingDispatches.subspan(1);
+        }
+    };
+    for (; drawIndex < plans.size(); ++drawIndex) {
+        runLighting();
+        const auto& plan = plans[drawIndex];
         TraceMenu11Inputs(plan);
         TraceMenu13Inputs(plan);
         TraceSceneInputs(plan);
@@ -406,10 +432,20 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                          0, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleMaskDepth(renderer, plan)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kDepthGeometry),
+                                         plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
+            continue;
+        }
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleDecal(renderer, plan)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kSceneComposite),
+                                         plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
+            continue;
+        }
         if (rendered < kMaxPasses && (fl::gpu::RenderLargeTitleMesh(
-                renderer, plan, drewTitleMrt1, drewTitleSceneColor) || fl::gpu::RenderTitleMrt1(
-                renderer, plan, drewTitleMrt1, drewTitleDepth, drewTitleSceneColor))) {
-            drewTitleMrt1 = true;
+                renderer, plan, drewTitleColor, drewTitleDepth) || fl::gpu::RenderTitleMrt1(
+                renderer, plan, drewTitleColor[1], drewTitleDepth, drewTitleColor[3]))) {
+            drewTitleColor[1] = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, plan.mrt1BasePage, plan.psProgramAddress};
             continue;
@@ -419,8 +455,14 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                          plan.sampledSurfacePage, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
+        if (rendered < kMaxPasses && fl::gpu::RenderTitleHdrGeometry(renderer, plan)) {
+            renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kSceneGeometry),
+                                         plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
+            continue;
+        }
         if (AtlasRouteTraceEnabled()) fl::gpu::TraceIndexedUi(plan);
         if (rendered < kMaxPasses && fl::gpu::RenderIndexedUi(renderer, plan)) {
+            drewTitleArt = true;
             lastTarget = plan.mrtBasePage;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),
                                          plan.sampledSurfacePage, lastTarget, plan.psProgramAddress};
@@ -488,7 +530,12 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 ++watchCount;
             }
         }
-        if (rendered >= kMaxPasses) break;
+        if (rendered >= kMaxPasses) {
+            static bool logged = false;
+            if (!std::exchange(logged, true))
+                FL_LOG("[title-chain-limit] rendered=%d arriving-draw=%zu/%zu", rendered, drawIndex, plans.size());
+            break;
+        }
         const int traceTarget = plan.mrtBasePage == 0x17ed700u ? 0 :
                                 plan.mrtBasePage == 0x186fe80u ? 1 :
                                 plan.mrtBasePage == 0x188b600u ? 2 : -1;
@@ -519,6 +566,23 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
         if (!fl::gpu::IsTitleChainPass(plan) &&
             !fl::gpu::IsTitleAtlasPass(plan) &&
             !fl::gpu::IsTitleProducerPass(plan)) {
+            // E31 diagnostic: enumerate the plans no route admits - the
+            // missing scene content (city, characters) hides here.
+            static std::set<uint64_t> unmatchedLogged;
+            if (unmatchedLogged.size() < 96 && unmatchedLogged.insert(plan.psProgramAddress).second) {
+                FL_LOG("[chain-unmatched] ps=%llx vs=%llx target=%x count=%u prim=%u kind=%d sampled=%llx "
+                       "c0info=%x mask=%x blend=%x depthc=%u depthrc=%u idxtype=%u inctl=%x in0=%u "
+                       "udps=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+                       static_cast<unsigned long long>(plan.psProgramAddress),
+                       static_cast<unsigned long long>(plan.vsProgramAddress), plan.mrtBasePage,
+                       plan.vertexCount, plan.primitiveType, static_cast<int>(plan.kind),
+                       static_cast<unsigned long long>(plan.sampledSurfacePage),
+                       plan.color0.info, plan.colorTargetMask, plan.blendControl,
+                       plan.depthControl, plan.depthRenderControl, plan.indexType,
+                       plan.psInputControlMask, plan.psInputControl[0],
+                       plan.userDataPs[0], plan.userDataPs[1], plan.userDataPs[2], plan.userDataPs[3],
+                       plan.userDataPs[4], plan.userDataPs[5], plan.userDataPs[6], plan.userDataPs[7]);
+            }
             continue;
         }
         // The per-program routing (chain_route.cpp): each composite
@@ -998,22 +1062,17 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             // display writer's and the published scene's state.
             static unsigned filterDump = 0;
             if (plan.psProgramAddress == 0x16da8ae00ull && ++filterDump == 40) {
-                std::vector<uint16_t> px(size_t{plan.color0.width} * plan.color0.height * 2);
-                if (renderer.ChainReadback(plan.mrtBasePage, px.data(), px.size() * 2,
-                                           plan.color0.width, plan.color0.height, true)) {
-                    size_t nz = 0, nan = 0;
-                    for (uint16_t v : px) {
-                        const uint16_t mag = v & 0x7fff;
-                        if ((mag & 0x7c00u) == 0x7c00u) nan += (mag & 0x3ffu) != 0;
-                        else nz += mag != 0;
-                    }
+                std::vector<uint32_t> px(size_t{plan.color0.width} * plan.color0.height);
+                if (renderer.ChainReadback(plan.mrtBasePage, px.data(), px.size() * sizeof(uint32_t),
+                                           plan.color0.width, plan.color0.height)) {
+                    const auto rgb = std::ranges::count_if(px, [](uint32_t pixel) { return (pixel & 0xffffffu) != 0; });
                     if (FILE* f = std::fopen("logs/scene_185ff80.raw", "wb")) {
-                        std::fwrite(px.data(), 2, px.size(), f);
+                        std::fwrite(px.data(), sizeof(uint32_t), px.size(), f);
                         std::fclose(f);
                     }
-                    FL_LOG("[scene-filter] output=%llx %ux%u nonzero=%zu nan=%zu total=%zu",
+                    FL_LOG("[scene-filter] output=%llx %ux%u rgb=%zu/%zu",
                            static_cast<unsigned long long>(plan.mrtBasePage),
-                           plan.color0.width, plan.color0.height, nz, nan, px.size());
+                           plan.color0.width, plan.color0.height, rgb, px.size());
                 } else {
                     FL_LOG("[scene-filter] readback failed output=%llx",
                            static_cast<unsigned long long>(plan.mrtBasePage));
@@ -1038,6 +1097,17 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 failLogged = true;
             }
             break;
+        }
+        if (publishedTitleLighting && lightingCapture && plan.color0.width == 1920 && plan.color0.height == 1080) {
+            const char* name = nullptr;
+            if (plan.psProgramAddress == fl::gpu::kLdrCopyPs) name = "lighting_ldr.ppm";
+            if (plan.psProgramAddress == fl::gpu::kDisplayWriterPsA) name = "lighting_display_write.ppm";
+            if (plan.psProgramAddress == fl::gpu::kTitleUiFinalPs) name = "lighting_ui_final.ppm";
+            if (name) {
+                std::vector<uint32_t> pixels(1920 * 1080);
+                if (renderer.ChainReadback(plan.mrtBasePage, pixels.data(), pixels.size() * 4))
+                    fl::gpu::SaveBgraPpm(std::filesystem::path(lightingCapture) / name, pixels, 1920, 1080);
+            }
         }
         if (route.cls == fl::gpu::ChainPassClass::kHdrFilter) sawHdrFilter = true;
         if (const auto secondary = fl::gpu::IsolateDisplayWriterColor1(plan, route)) {
@@ -1251,8 +1321,17 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                 fl::gpu::ProduceVkFormat((plan.color0.info >> 2) & 31,
                                          (plan.color0.info >> 8) & 7)))
             lastTarget = plan.mrtBasePage;
-        if (++rendered >= kMaxPasses) break;
+        if (++rendered >= kMaxPasses) {
+            static bool logged = false;
+            if (!std::exchange(logged, true)) {
+                FL_LOG("[title-chain-limit] rendered=%d guest-draw=%zu/%zu ps=%llx target=%x",
+                       rendered, drawIndex, plans.size(), static_cast<unsigned long long>(plan.psProgramAddress),
+                       plan.mrtBasePage);
+            }
+            break;
+        }
     }
+    if (drawIndex == plans.size()) runLighting();
     static unsigned filterDisplayLogs = 0;
     const bool traceFilterDisplay = AtlasRouteTraceEnabled() && sawHdrFilter && filterDisplayLogs < 8;
     if (traceFilterDisplay) {
@@ -1284,6 +1363,35 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     }
     unsigned nonblack = 0;
     for (uint32_t pixel : frame) nonblack += (pixel & 0xffffffu) != 0;
+    if (publishedTitleLighting && lightingCapture) {
+        fl::gpu::SaveBgraPpm(std::filesystem::path(lightingCapture) / "lighting_present.ppm", frame, 1920, 1080);
+        FL_LOG("[title-lighting-present] final=%llx nonblack=%u rendered=%d",
+               static_cast<unsigned long long>(lastTarget), nonblack, rendered);
+        for (int i = 0; i < rendered; ++i) {
+            const auto& pass = renderedTrace[i];
+            FL_LOG("[title-lighting-present] i=%d src=%llx dst=%llx ps=%llx", i,
+                   static_cast<unsigned long long>(pass.source),
+                   static_cast<unsigned long long>(pass.target),
+                   static_cast<unsigned long long>(pass.ps));
+        }
+    }
+    static const char* const artCapture = std::getenv("FL_G12_INDEXED_CAPTURE");
+    if (artCapture && drewTitleArt) {
+        static unsigned artFrames = 0;
+        const auto number = ++artFrames;
+        if (number == 1 || number == 32 || number == 64) {
+            const auto name = "indexed_present_" + std::to_string(number) + ".ppm";
+            fl::gpu::SaveBgraPpm(std::filesystem::path(artCapture) / name, frame, 1920, 1080);
+            FL_LOG("[title-art-present] draw=%u final=%llx rendered=%d", number,
+                   static_cast<unsigned long long>(lastTarget), rendered);
+            for (int i = (std::max)(0, rendered - 12); i < rendered; ++i) {
+                const auto& pass = renderedTrace[i];
+                FL_LOG("[title-art-present] i=%d src=%llx dst=%llx ps=%llx", i,
+                       static_cast<unsigned long long>(pass.source), static_cast<unsigned long long>(pass.target),
+                       static_cast<unsigned long long>(pass.ps));
+            }
+        }
+    }
     if (traceFilterDisplay) {
         ++filterDisplayLogs;
         FL_LOG("[g12-display] hdr-filter=1 passes=%d last=%llx nonblack=%u first=%08x",

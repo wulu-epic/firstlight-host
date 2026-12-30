@@ -263,7 +263,26 @@ bool TranslateProgram(uint64_t addr, bool isPs,
                       std::vector<uint32_t>* out,
                       const fl::shaders::VsSpirvIntr* vsIface,
                       const fl::shaders::GcnSpirvIntr* psIface) {
-    if (out == nullptr || !fl::hle::ReadableRange(addr, 8192)) {
+    // Value-carrying rejection stages (skill 7.4): one log per distinct
+    // (address, reason) so the G12-59x mask-writer class names its
+    // failure without flooding the log.
+    const auto reject = [addr](const char* reason, uint32_t detail = 0) {
+        struct Entry { uint64_t addr; const char* reason; uint32_t detail; };
+        static Entry once[8]{};
+        static size_t count = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (once[i].addr == addr && once[i].reason == reason &&
+                once[i].detail == detail) return;
+        if (count < 8) once[count++] = {addr, reason, detail};
+        FL_LOG("[shader-translate] rejected addr=%llx reason=%s detail=%x",
+               static_cast<unsigned long long>(addr), reason, detail);
+    };
+    if (out == nullptr) {
+        reject("null-out");
+        return false;
+    }
+    if (!fl::hle::ReadableRange(addr, 8192)) {
+        reject("range");
         return false;
     }
     const uint32_t* w = reinterpret_cast<const uint32_t*>(addr);
@@ -275,6 +294,7 @@ bool TranslateProgram(uint64_t addr, bool isPs,
         }
     }
     if (tailAt < 0) {
+        reject("no-tail", w[0]);
         return false;
     }
     const uint32_t endpgmAt =
@@ -284,6 +304,7 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     for (uint32_t d = 0; d < endpgmAt;) {
         const auto inst = fl::shaders::DecodeInstruction(w + d, endpgmAt - d);
         if (inst.lengthDwords > endpgmAt - d) {
+            reject("decode", w[d]);
             return false;
         }
         isa.push_back(inst);
@@ -292,6 +313,7 @@ bool TranslateProgram(uint64_t addr, bool isPs,
     const bool ok = fl::shaders::TranslateCached(
         isa.data(), static_cast<uint32_t>(isa.size()), isPs, out, nullptr,
         vsIface, psIface);
+    if (!ok) reject("translate", isa.empty() ? 0 : static_cast<uint32_t>(isa.back().hex));
     return ok;
 }
 

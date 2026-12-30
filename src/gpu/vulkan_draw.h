@@ -105,10 +105,10 @@ class VulkanDrawRenderer {
   // chain target keyed by the surface's page, so the composite that
   // samples it renders the movie through the normal chain route
   // (and the display writeback carries it).
-  bool ChainUploadTarget(uint64_t page, int w, int h, const void* bgra,
-                         size_t bytes);
-  bool PublishSceneTargets(const std::array<uint64_t, 3>& previous,
-                           const std::array<uint64_t, 3>& rendered);
+  bool ChainUploadTarget(uint64_t page, int w, int h, const void* pixels,
+                         size_t bytes, VkFormat format = VK_FORMAT_B8G8R8A8_UNORM);
+  bool PublishSceneTargets(std::span<const uint64_t> previous,
+                           std::span<const uint64_t> rendered);
   // The BGRA readback of a chain target (the flip-copy source).
   bool ChainReadback(uint64_t targetPage, void* outBgra, size_t bytes,
                      uint32_t w = 1920, uint32_t h = 1080, bool rawR32 = false);
@@ -162,7 +162,8 @@ class VulkanDrawRenderer {
   uint32_t FindMem(uint32_t typeBits, VkMemoryPropertyFlags required,
                    VkMemoryPropertyFlags preferred = 0) const;
   bool AllocImage(uint32_t w, uint32_t h, VkFormat format, uint32_t usage, VkImage* img,
-                  VkDeviceMemory* mem, VkImageCreateFlags flags = 0, uint32_t mipLevels = 1);
+                  VkDeviceMemory* mem, VkImageCreateFlags flags = 0, uint32_t mipLevels = 1,
+                  uint32_t depth = 1, VkImageType imageType = VK_IMAGE_TYPE_2D);
   bool AllocBuffer(size_t bytes, uint32_t usage, VkBuffer* buf,
                    VkDeviceMemory* mem, void** map,
                    VkMemoryPropertyFlags preferred = 0);
@@ -262,6 +263,7 @@ class VulkanDrawRenderer {
       mix(k.blendControl);
       mix(k.shaderVariant);
       mix(k.passFormat);
+      mix(k.colorWriteMask);
       return static_cast<size_t>(h);
     }
   };
@@ -305,6 +307,8 @@ class VulkanDrawRenderer {
     bool rawR32 = false;
     std::array<uint64_t, 3> previousScenePages{};
     std::array<uint64_t, 3> renderedScenePages{};
+    size_t scenePageCount = 0;
+    VkFormat uploadFormat = VK_FORMAT_B8G8R8A8_UNORM;
     bool unsupportedShader = false;
     bool deferredInputs = false;
     const char* failureStage = nullptr;  // diagnostic-only chain failure tag
@@ -374,6 +378,7 @@ class VulkanDrawRenderer {
   SceneBuffer sceneScalars_[kSceneScalarBindings];
   SceneBuffer sceneVertexScalar_;
   std::array<ChainTarget*, kSceneImageBindings> sceneLive_{};
+  ChainTarget* sceneDepth_ = nullptr;
   std::array<VkSampler, kSceneSamplerBindings> sceneSamplers_{};
   std::array<std::array<uint32_t, 4>, kSceneSamplerBindings> sceneSamplerWords_{};
   VkDescriptorSetLayout sceneDsl_ = VK_NULL_HANDLE;
@@ -383,8 +388,10 @@ class VulkanDrawRenderer {
   bool BindChainDescriptorTable(std::span<const uint32_t> descriptors);
   bool EnsureTransparentBorderSampler();
   // The UI frame consumes more than 32 distinct pages once the display
-  // writer's second attachment and its downstream targets are admitted.
-  static constexpr int kChainTargets = 48;
+  // writer's second attachment and its downstream targets are admitted;
+  // G12-592: post-cap (kMaxPasses 2048) the difficulty frame exceeds 48
+  // distinct pages (pool-full on the alternate HDR page 3017d9c00).
+  static constexpr int kChainTargets = 160;
   ChainTarget chain_[kChainTargets];
   int chainCount_ = 0;
   VkImage chainYImage_ = VK_NULL_HANDLE;
@@ -400,6 +407,7 @@ class VulkanDrawRenderer {
                       uint64_t* outAddr, uint32_t* outW, uint32_t* outH,
                       size_t* outBytes);
   void DestroyChainTex();
+  bool EnsureUploadStage(size_t bytes);
   size_t stageBytes() const { return stageBytes_; }
   VkImage chainTexImage_ = VK_NULL_HANDLE;
   VkDeviceMemory chainTexMem_ = VK_NULL_HANDLE;
@@ -422,6 +430,7 @@ class VulkanDrawRenderer {
     VkImage img = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
+    uint32_t volumeDepth = 0;
     bool ok() const { return img != VK_NULL_HANDLE; }
   };
   bool EnsureProduceInputs(const DrawPlan& plan, const ChainRoute& route,
@@ -474,7 +483,6 @@ class VulkanDrawRenderer {
   ChainTarget* copyLive_[6] = {};
   VkImageView copyViews_[6] = {};
   ProduceImage copyOwned_[6];
-  bool copyApproxLogged_ = false;  // the type-10 slice-0 approximation
                                    // logs once per boot
   VkSampler menu11Point_ = VK_NULL_HANDLE;
   VkSampler menu11Linear_ = VK_NULL_HANDLE;

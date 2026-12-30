@@ -192,6 +192,18 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
     route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
     route.descPtrAddr = tableAddr;
     route.loadPreviousColor = loadPreviousColor;
+    UiQuadDraw primaryColorDraw;
+    if (plan.mrtBasePage == 0x1799f00 && plan.color0.info == 0x8828 && (plan.colorTargetMask & 0xf) == 7) {
+        auto primaryIface = iface;
+        primaryIface.colorExportTarget = 0;
+        primaryIface.unorm16Export = false;
+        if (hle::TranslateProgram(plan.psProgramAddress, true, &primaryColorDraw.pixelModule,
+                                  nullptr, &primaryIface)) {
+            primaryColorDraw.vertexModule = draw.vertexModule;
+            primaryColorDraw.texels = draw.texels;
+            primaryColorDraw.linearTexture = draw.linearTexture;
+        }
+    }
     UiQuadDraw sceneColorDraw;
     const auto sceneColorFormat = ProduceVkFormat((plan.color3Info >> 2) & 31u,
                                                    (plan.color3Info >> 8) & 7u);
@@ -222,6 +234,12 @@ bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool lo
         }
     }
     const bool submitted = renderer.RenderChainPass(target, route, std::move(draw));
+    if (submitted && !primaryColorDraw.pixelModule.empty()) {
+        auto primaryRoute = route;
+        primaryRoute.targetPage = plan.mrtBasePage;
+        primaryRoute.loadPreviousColor = true;
+        renderer.RenderChainPass(plan, primaryRoute, std::move(primaryColorDraw));
+    }
     if (submitted && !sceneColorDraw.texels.empty()) {
         auto sceneTarget = target;
         sceneTarget.mrtBasePage = plan.sceneColorPages[1];

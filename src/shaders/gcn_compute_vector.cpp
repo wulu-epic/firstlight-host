@@ -49,6 +49,27 @@ uint32_t ConvertInt(float a, bool signedResult) {
     return a >= 4294967296.0f ? 0xffffffff : uint32_t(a);
 }
 
+float CubeCoordinate(unsigned opcode, float x, float y, float z) {
+    const auto ax = std::fabs(x), ay = std::fabs(y), az = std::fabs(z);
+    const unsigned axis = az >= ay && az >= ax ? 2 : ay >= ax ? 1 : 0;
+    const float major = axis == 2 ? z : axis == 1 ? y : x;
+    const float sign = std::signbit(major) ? -1.f : 1.f;
+    switch (opcode) {
+    case 324: return static_cast<float>(axis * 2 + (major < 0));
+    case 325: return axis == 2 ? sign * x : axis == 1 ? x : -sign * z;
+    case 326: return axis == 1 ? sign * z : -y;
+    default: return 2.f * major;
+    }
+}
+
+float RoundTiesToEven(float x) {
+    if (std::fabs(x) >= 8388608.f || !std::isfinite(x)) return x;
+    const float base = std::floor(x);
+    const float remainder = x - base;
+    const float rounded = (remainder > .5f || (remainder == .5f && std::fmod(base, 2.f) != 0)) ? base + 1.f : base;
+    return std::copysign(rounded, x);
+}
+
 } // namespace
 
 bool Wave::Vector(const GcnInst& i) {
@@ -58,15 +79,15 @@ bool Wave::Vector(const GcnInst& i) {
     if (enc != InstEncoding::VOP1 && enc != InstEncoding::VOP2 &&
         enc != InstEncoding::VOP3 && enc != InstEncoding::VOPC) return false;
     const uint64_t active = Exec();
-    if (!active) return true;
     const bool wide = enc == InstEncoding::VOP3;
     const bool compare = enc == InstEncoding::VOPC || (wide && op < 256);
     const unsigned dst = wide ? lo & 255 : (lo >> 17) & 255;
     if (enc == InstEncoding::VOP1 && op == 2) {
         if (dst >= 104 && dst != 106 && dst != 107 && dst != 124) return false;
-        s[dst] = Source(lo & 511, std::countr_zero(active), i.literalDword);
+        s[dst] = Source(lo & 511, active ? std::countr_zero(active) : 0, i.literalDword);
         return good;
     }
+    if (!active) return true;
     uint64_t predicate = 0;
     uint64_t carry = Pair(106);
     for (uint64_t pending = active; pending; pending &= pending - 1) {
@@ -108,12 +129,28 @@ bool Wave::Vector(const GcnInst& i) {
         if (kind == 1) {
             switch (valueOp) {
             case 1: value = a; break;
+            case 4: {
+                // V_CVT_F64_I32: the 64-bit result spans vdst:vdst+1. The
+                // adaptive analyzer (0x16dabc200) uses it for the display
+                // writer's scalar weights; without it every dispatch of
+                // that shader is rejected and the writer runs on stale
+                // weights.
+                if (dst >= 255) return false;
+                const uint64_t f64 = std::bit_cast<uint64_t>(double(int32_t(a)));
+                v[dst + 1][lane] = uint32_t(f64 >> 32);
+                value = uint32_t(f64);
+                break;
+            }
+            case 16: value = Bits(std::bit_cast<float>(ExpandFloat16(a & 0xffffu))); break; // v_cvt_f32_f16
             case 5: value = Bits(float(int32_t(a))); break;
             case 6: value = Bits(float(a)); break;
             case 7: value = ConvertInt(x, false); break;
             case 8: value = ConvertInt(x, true); break;
             case 32: value = Bits(x - std::floor(x)); break;
+            case 35: value = Bits(RoundTiesToEven(x)); break;
             case 36: value = Bits(std::floor(x)); break;
+            case 37: value = Bits(std::exp2(x)); break;
+            case 39: value = Bits(std::log2(x)); break;
             case 42: value = Bits(1.0f / x); break;
             case 46: value = Bits(1.0f / std::sqrt(x)); break;
             case 51: value = Bits(std::sqrt(x)); break;
@@ -124,15 +161,28 @@ bool Wave::Vector(const GcnInst& i) {
         } else if (kind == 3) {
             switch (valueOp) {
             case 321: value = Bits(x * y + z); break;
+            case 322: {
+                const auto signed24 = [](uint32_t value) {
+                    return static_cast<int32_t>((value & 0xffffffu) ^ 0x800000u) - 0x800000;
+                };
+                value = static_cast<uint32_t>(int64_t{signed24(a)} * signed24(b)) + c;
+                break;
+            }
+            case 323: value = (a & 0xffffffu) * (b & 0xffffffu) + c; break;
+            case 324: case 325: case 326: case 327: value = Bits(CubeCoordinate(valueOp, x, y, z)); break;
             case 328: {
                 const uint32_t width = c & 31;
                 value = (a >> (b & 31)) & ((uint32_t{1} << width) - 1);
                 break;
             }
             case 331: value = Bits(std::fma(x, y, z)); break;
+            case 337: value = Bits(std::fmin(x, std::fmin(y, z))); break;
             case 338: value = uint32_t((std::min)({int32_t(a), int32_t(b), int32_t(c)})); break;
+            case 340: value = Bits(std::fmax(x, std::fmax(y, z))); break;
+            case 341: value = uint32_t((std::max)({int32_t(a), int32_t(b), int32_t(c)})); break;
             case 343: value = Bits(std::fmax(std::fmin(x, y), std::fmin(std::fmax(x, y), z))); break;
             case 349: value = (a >= b ? a - b : b - a) + c; break;
+            case 363: value = a * b; break;
             default: return false;
             }
         } else {
@@ -146,8 +196,13 @@ bool Wave::Vector(const GcnInst& i) {
             case 16: value = Bits(std::fmax(x, y)); break;
             case 17: value = uint32_t((std::min)(int32_t(a), int32_t(b))); break;
             case 18: value = uint32_t((std::max)(int32_t(a), int32_t(b))); break;
+            case 19: value = (std::min)(a, b); break;
+            case 20: value = (std::max)(a, b); break;
+            case 21: value = a >> (b & 31); break;
             case 22: value = b >> (a & 31); break;
+            case 23: value = uint32_t(int32_t(a) >> (b & 31)); break;
             case 24: value = uint32_t(int32_t(b) >> (a & 31)); break;
+            case 25: value = a << (b & 31); break;
             case 26: value = b << (a & 31); break;
             case 27: value = a & b; break;
             case 28: value = a | b; break;

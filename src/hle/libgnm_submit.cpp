@@ -238,7 +238,7 @@ void ExecuteDrawPlans(fl::gpu::FrameExecutor& exec, void* flipBuf) {
     }
     // The title composite chain (the movie path above keeps its own
     // single-plan special case).
-    ExecuteChainPasses(*renderer, exec.plans(), flipBuf);
+    ExecuteChainPasses(*renderer, exec.plans(), exec.lightingDispatches(), flipBuf);
 }
 }  // namespace
 

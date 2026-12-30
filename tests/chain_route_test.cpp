@@ -62,6 +62,7 @@ TEST(chain_route_buffer_fill_decodes_vnum_descriptor) {
     ud[3] = 0x20077fac;
     auto plan = PlanWithPs(0x16da9f100ull, ud);
     plan.color0.info = 0x8828;
+    plan.colorTargetMask = 0xf;
     const auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kBufferFill);
     CHECK_EQ(route.scalarAddr, 0xc8e8a290ull);
@@ -470,9 +471,16 @@ TEST(chain_route_ldr_fill_routes_through_its_family) {
     auto plan = PlanWithPs(0x16da9f400ull, fill);
     plan.color0.info = 0x8828;
     plan.mrtBasePage = 0x01799f00;
+    plan.colorTargetMask = 0xf;
     auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kBufferFill);
     CHECK_EQ(route.scalarAddr, 0xc8eb2390ull);
+    CHECK(!route.loadPreviousColor);
+    plan.colorTargetMask = 7;
+    CHECK(RouteChainPass(plan).loadPreviousColor);
+    plan.colorTargetMask = 0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+    plan.colorTargetMask = 0xf;
     plan.color0.info = 0;  // Stale base and dimensions, no color attachment.
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
@@ -550,6 +558,24 @@ TEST(chain_route_ui_draw_covers_unknown_content_passes) {
     const auto route = RouteChainPass(plan);
     CHECK(route.cls == ChainPassClass::kUiDraw);
     CHECK_EQ(route.inputPage, 0x17d9c00ull);
+    // The live table pointer also matches the broad LDR writer signature.
+    // This shader needs its dedicated UI image at binding 12.
+    plan.userDataPs[12] = 0xea8381e0;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUiDraw);
+    plan.psProgramAddress = kTitleDepthGatherPs;
+    plan.userDataPs[0] = 0xeb2000;
+    plan.userDataPs[1] = 0x1c400000;
+    plan.userDataPs[3] = 0x94000924;
+    plan.userDataPs[4] = 0x00ffe000;
+    plan.colorTargetMask = 3;
+    const auto gather = RouteChainPass(plan);
+    CHECK(gather.cls == ChainPassClass::kUiDraw);
+    CHECK_EQ(gather.inputPage, 0xeb2000ull);
+    plan = PlanWithPs(0x16dabfe00ull, ud);
+    plan.color0.info = 0x8828;
+    plan.mrtBasePage = 0x0ebd700;
+    plan.primitiveType = 4;
+    plan.userDataPs[12] = 0;
     // A second content program routes the same way (the law is the
     // ud shape, not the program address).
     plan.psProgramAddress = 0x1799e9100ull;
@@ -590,6 +616,17 @@ TEST(chain_route_ui_rg16f_fetch_binds_the_pixel_scalar_buffer) {
     CHECK_EQ(route.scalarAddr, 0x10000000ull);
     CHECK_EQ(route.scalarBytes, 48u);
     plan.userDataPs[14] = 2;
+    CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
+
+    plan.psProgramAddress = kTitleLinearDepthPs;
+    plan.mrtBasePage = 0x1852100;
+    plan.color0.info = 0x40710;
+    const auto linearDepth = RouteChainPass(plan);
+    CHECK(linearDepth.cls == ChainPassClass::kUiDraw);
+    CHECK_EQ(linearDepth.scalarAddr, 0x10000000ull);
+    CHECK_EQ(linearDepth.scalarBytes, 8u);
+    plan.userDataPs[13] = 0x00040000;
+    plan.userDataPs[14] = 1;
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
@@ -648,6 +685,8 @@ TEST(title_world_shadow_admits_only_the_measured_depth_mesh) {
     plan.depthReadPage = plan.depthWritePage = 0x1841f00;
     CHECK(fl::gpu::IsTitleWorldShadowDraw(plan));
     plan.depthReadPage = plan.depthWritePage = 0x1800f00;
+    CHECK(fl::gpu::IsTitleWorldShadowDraw(plan));
+    plan.depthReadPage = plan.depthWritePage = 0xeb2000;
     CHECK(!fl::gpu::IsTitleWorldShadowDraw(plan));
     plan.depthReadPage = plan.depthWritePage = 0x1846000;
     plan.colorTargetMask = 7;

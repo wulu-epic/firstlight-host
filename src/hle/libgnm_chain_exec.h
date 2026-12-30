@@ -14,6 +14,7 @@ void ProbeTitlePasses(fl::gpu::VulkanDrawRenderer& renderer,
                       const fl::gpu::FrameExecutor& exec);
 void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                         const std::vector<fl::gpu::DrawPlan>& plans,
+                        std::span<const fl::gpu::OrderedLightingDispatch> lightingDispatches,
                         void* flipBuf);
 
 }  // namespace fl::hle

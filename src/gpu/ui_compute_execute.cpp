@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 #include "base/log.h"
 #include "gpu/gnm_image_descriptor.h"
@@ -20,7 +22,6 @@ struct Replay {
     uint64_t lastAttemptedArgs = 0;
 };
 thread_local Replay replay;
-
 
 }  // namespace
 
@@ -44,6 +45,21 @@ static bool ExecuteProgram(const ComputeDispatchPlan& plan) {
                result.instruction.opcode, static_cast<unsigned>(result.instruction.encoding),
                static_cast<unsigned long long>(result.instruction.hex),
                static_cast<unsigned long long>(memory.rejectedAddress));
+        // E30 diagnostic: dump the failing shader's full code once, so the
+        // unsupported-op census decodes from the real guest bytes.
+        if (static_cast<bool>(std::getenv("FL_DUMP_COMPUTE_CODE")) && result.failure) {
+            static const uint64_t onceAddress = plan.programAddress;
+            static bool dumped = false;
+            if (!dumped && plan.programAddress == onceAddress) {
+                dumped = true;
+                const auto path = std::filesystem::path("F:/firstlight-title-validation/logs") /
+                    ("g12_585_code_" + std::to_string(plan.programAddress >> 8) + ".bin");
+                std::ofstream file(path, std::ios::binary);
+                file.write(reinterpret_cast<const char*>(code.data()),
+                           static_cast<std::streamsize>(code.size() * sizeof(uint32_t)));
+                FL_LOG("[g12-compute-exec] code dump=%s dwords=%zu", path.string().c_str(), code.size());
+            }
+        }
     }
     if (!result.failure && plan.programAddress == kPrograms[2]) {
         const auto vertices = DecodeGnmBufferDescriptor(std::span<const uint32_t, 4>(plan.userData.data() + 4, 4));
@@ -83,31 +99,10 @@ void RunUiComputeProgram(const ComputeDispatchPlan& plan) {
                    static_cast<unsigned long long>(plan.programAddress),
                    plan.groups[0], plan.groups[1], plan.groups[2]);
     }
-    // G12-543: the menu's adaptive-analyzer computes (16dabc200 reads a
-    // luminance texture and stores the 4-record weight cbuffers the
-    // display writers consume; 16dadc800 emits the large parameter
-    // block). Neither was in the measured replay set, so the writers'
-    // scalar constants stayed zero and the composite stayed black. Run
-    // them through the general GCN compute emulator on every dispatch.
-    {
-        static const std::array<uint64_t, 2> kAnalyzerPrograms{
-            0x16dabc200ull, 0x16dadc800ull};
-        if (std::find(kAnalyzerPrograms.begin(), kAnalyzerPrograms.end(),
-                      plan.programAddress) != kAnalyzerPrograms.end()) {
-            static const bool runAnalyzers =
-                UiComputeExecutionEnabled();
-            if (runAnalyzers) {
-                if (GuestShader(plan.programAddress).empty()) {
-                    static unsigned emptyLogged = 0;
-                    if (emptyLogged++ < 4)
-                        FL_LOG("[g12-compute-exec] analyzer cs=%llx code EMPTY",
-                               static_cast<unsigned long long>(plan.programAddress));
-                } else {
-                    ExecuteProgram(plan);
-                }
-            }
-            return;
-        }
+    // The adaptive analyzer produces the display writer's scalar weights.
+    if (plan.programAddress == 0x16dabc200ull) {
+        if (UiComputeExecutionEnabled()) ExecuteProgram(plan);
+        return;
     }
     const auto candidate = std::find(kPrograms.begin(), kPrograms.end(), plan.programAddress);
     const auto index = static_cast<size_t>(candidate - kPrograms.begin());

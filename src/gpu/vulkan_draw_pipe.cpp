@@ -65,13 +65,17 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const bool hdrBlend = kind == InputKind::Chain &&
       (IsTitleHdrBlend(job_.plan) || IsTitleHdrBloom(job_.plan));
   const uint32_t blendControl = kind == InputKind::Chain &&
-      (hdrBlend || job_.route.accumulateDepth || ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
+      (hdrBlend || job_.route.accumulateDepth || job_.route.cls == ChainPassClass::kSceneGeometry ||
+       ((job_.route.cls == ChainPassClass::kUiDraw || prepared) &&
                     passFormat_ == VK_FORMAT_B8G8R8A8_UNORM))
           ? job_.plan.blendControl : 0;
   auto blend = DecodeGnmUiBlend(blendControl);
   if (!blend) return false;
-  if (const auto& scene = job_.quad.sceneMaterial; scene && scene->fullscreen)
-    blend->colorWriteMask = 0xf;  // TEMP G12-543 discriminator: alpha on for the coverage census
+  if (job_.quad.sceneMaterial ||
+      (kind == InputKind::Chain && (job_.route.cls == ChainPassClass::kBufferFill ||
+       (job_.route.cls == ChainPassClass::kUiDraw && psAddr == kTitleDepthGatherPs) ||
+       (prepared && job_.route.cls == ChainPassClass::kAtlas && job_.plan.mrtBasePage == 0x1799f00))))
+    blend->colorWriteMask = (job_.plan.colorTargetMask >> (4 * job_.plan.colorExportTarget)) & 0xfu;
   const auto* titleDepth = psAddr == 0x16da85100ull ? FindChainTarget(0xeb2000) : nullptr;
   const bool managedCompare = titleDepth && titleDepth->valid && titleDepth->format == VK_FORMAT_R32_SFLOAT;
   const uint64_t variant = prepared
@@ -80,7 +84,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
       job_.plan.colorExportTarget, blendControl, variant,
-      static_cast<uint32_t>(passFormat_));
+      static_cast<uint32_t>(passFormat_), blend->colorWriteMask);
   if (pipe_ != VK_NULL_HANDLE && key == pipeKey_) return true;
   // G12-451: multi-slot cache. Cached pipelines reference their creation
   // render pass (per-format passCache_); the cache is cleared only at
@@ -208,8 +212,10 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   // S_BUFFER bases s36/s0/s24 -> the V# at words 52..55 (b11); s16 ->
   // the V# at words 48..51 (b10).
   static constexpr fl::shaders::PsResourceBinding kLdrCopyImages[] = {
-      {0, 0, 0}, {0, 7, 7}, {16, 4, 0}, {16, 6, 1},
-      {16, 12, 2}, {24, 13, 0}};
+      {0, 0, 0}, {0, 7, 7}, {16, 4, 0},
+      {.sgpr = 16, .binding = 6, .epoch = 1, .volumeImage = true},
+      {.sgpr = 16, .binding = 12, .epoch = 2, .volumeImage = true},
+      {24, 13, 0}};
   static constexpr fl::shaders::PsResourceBinding kLdrCopySamplers[] = {
       {32, 9}, {28, 14}, {4, 14}, {8, 1}};
   static constexpr fl::shaders::PsResourceBinding kLdrCopyScalars[] = {
@@ -265,7 +271,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.images = kCompositeImages;
       psIface.samplers = kChainSamplers;
       psIface.scalarBuffers = kUiTileScalars;
-    } else if (psAddr == 0x16dabfe00ull) {
+    } else if (psAddr == kTitleUiFinalPs) {
       psIface.images = kUiFinalImages;
       psIface.samplers = kUiFinalSamplers;
       psIface.scalarBuffers = kUiFinalScalars;
@@ -287,7 +293,7 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
       psIface.typedBufferSgpr = 12;
       psIface.typedBufferBinding = 10;
       psIface.typedBufferRecords = 11;
-    } else if (psAddr == 0x16da8e400ull) {
+    } else if (psAddr == kTitleDepthGatherPs) {
       psIface.images = kUiGatherImages;
       psIface.samplers = kUiGatherSamplers;
       psIface.scalarBuffers = kUiGatherScalars;
@@ -537,6 +543,24 @@ bool VulkanDrawRenderer::UpdateDescriptors(VkImageView view) {
   return true;
 }
 
+bool VulkanDrawRenderer::EnsureUploadStage(size_t bytes) {
+  if (stageBuf_ != VK_NULL_HANDLE && stageBytes_ >= bytes) return true;
+  if (rt_.vkDeviceWaitIdle(device_) != VK_SUCCESS) return false;
+  if (stageBuf_ != VK_NULL_HANDLE) rt_.vkDestroyBuffer(device_, stageBuf_, nullptr);
+  if (stageMem_ != VK_NULL_HANDLE) {
+    if (stageMap_ != nullptr) rt_.vkUnmapMemory(device_, stageMem_);
+    rt_.vkFreeMemory(device_, stageMem_, nullptr);
+  }
+  stageBuf_ = VK_NULL_HANDLE;
+  stageMem_ = VK_NULL_HANDLE;
+  stageMap_ = nullptr;
+  stageBytes_ = 0;
+  if (!AllocBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                   &stageBuf_, &stageMem_, &stageMap_)) return false;
+  stageBytes_ = bytes;
+  return true;
+}
+
 bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
   // G12-451: per-(w,h,format) object-set pool. The engine alternates
   // render-target formats per draw (observed B8G8R8A8_UNORM <->
@@ -660,24 +684,7 @@ bool VulkanDrawRenderer::EnsureObjects(int width, int height, VkFormat format) {
     frameW_ = width;
     frameH_ = height;
   }
-  if (stageBuf_ == VK_NULL_HANDLE || stageBytes_ < bgraBytes) {
-    rt_.vkDeviceWaitIdle(device_);
-    if (stageBuf_ != VK_NULL_HANDLE) {
-      rt_.vkDestroyBuffer(device_, stageBuf_, nullptr);
-      stageBuf_ = VK_NULL_HANDLE;
-    }
-    if (stageMem_ != VK_NULL_HANDLE) {
-      if (stageMap_ != nullptr) rt_.vkUnmapMemory(device_, stageMem_);
-      rt_.vkFreeMemory(device_, stageMem_, nullptr);
-      stageMem_ = VK_NULL_HANDLE;
-      stageMap_ = nullptr;
-    }
-    if (!AllocBuffer(bgraBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     &stageBuf_, &stageMem_, &stageMap_)) {
-      return false;
-    }
-    stageBytes_ = bgraBytes;
-  }
+  if (!EnsureUploadStage(bgraBytes)) return false;
   if (readBuf_ == VK_NULL_HANDLE || readBytes_ < colorBytes) {
     rt_.vkDeviceWaitIdle(device_);
     if (readBuf_ != VK_NULL_HANDLE) {

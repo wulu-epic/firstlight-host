@@ -86,9 +86,28 @@ void VulkanDrawRenderer::DestroyChainTargets() {
 
 VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
     uint64_t page, int w, int h, VkFormat format) {
+  const auto fail = [this](const char* reason, uint64_t page, int format) {
+    static std::pair<const char*, int> once[4]{};
+    for (auto& slot : once) {
+      if (slot.first == nullptr) {
+        slot = {reason, format};
+        FL_LOG("[chain-target] failed reason=%s page=%llx fmt=%d count=%d", reason,
+               static_cast<unsigned long long>(page), format, chainCount_);
+        break;
+      }
+      if (slot.first == reason && slot.second == format) break;
+    }
+  };
   if (auto* found = FindChainTarget(page))
-    return found->w == w && found->h == h && found->format == format ? found : nullptr;
-  if (chainCount_ >= kChainTargets) return nullptr;
+    if (found->w == w && found->h == h && found->format == format) return found;
+    else {
+      fail("mismatch", page, static_cast<int>(format));
+      return nullptr;
+    }
+  if (chainCount_ >= kChainTargets) {
+    fail("pool-full", page, static_cast<int>(format));
+    return nullptr;
+  }
   auto& t = chain_[chainCount_];
   if (!AllocImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h),
                   format,
@@ -98,6 +117,7 @@ VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
                       VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                   &t.img, &t.mem, format == VK_FORMAT_B8G8R8A8_UNORM
                       ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0)) {
+    fail("alloc-image", page, static_cast<int>(format));
     return nullptr;
   }
   VkImageViewCreateInfo vi{
@@ -118,6 +138,7 @@ VulkanDrawRenderer::ChainTarget* VulkanDrawRenderer::EnsureChainTarget(
   fi.height = static_cast<uint32_t>(h);
   fi.layers = 1;
   if (rt_.vkCreateFramebuffer(device_, &fi, nullptr, &t.fb) != VK_SUCCESS) {
+    fail("framebuffer", page, static_cast<int>(format));
     return nullptr;
   }
   // A created target's usable layouts: its render pass ends in

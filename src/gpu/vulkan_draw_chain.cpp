@@ -137,8 +137,12 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
     job_.kind = InputKind::Chain;
     job_.width = plan.color0.width;
     job_.height = plan.color0.height;
+    const bool useRouteTarget = route.cls == ChainPassClass::kDepthGeometry ||
+        (job_.quad.sceneMaterial && (job_.quad.sceneMaterial->fullscreen ||
+                                    route.cls == ChainPassClass::kSceneComposite ||
+                                    route.cls == ChainPassClass::kSceneGeometry));
     job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage :
-        (job_.quad.sceneMaterial && job_.quad.sceneMaterial->fullscreen) ? route.targetPage : plan.mrtBasePage;
+        (useRouteTarget && route.targetPage) ? route.targetPage : plan.mrtBasePage;
     job_.route = route;
   }
   if (PostJob()) return ChainPassResult::kRendered;
@@ -178,8 +182,10 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
 }
 
 bool VulkanDrawRenderer::ChainUploadTarget(uint64_t page, int w, int h,
-                                           const void* bgra, size_t bytes) {
-  if (!alive() || dormant() || bgra == nullptr || bytes == 0) return false;
+                                           const void* pixels, size_t bytes, VkFormat format) {
+  if (!alive() || dormant() || pixels == nullptr || w <= 0 || h <= 0 ||
+      (format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
+      static_cast<uint64_t>(w) * h * ReadbackPixelBytes(format, false) != bytes) return false;
   std::lock_guard<std::mutex> submitLock(submitM_);
   {
     std::unique_lock<std::mutex> lk(jobM_);
@@ -188,7 +194,8 @@ bool VulkanDrawRenderer::ChainUploadTarget(uint64_t page, int w, int h,
     job_.chainTargetPage = page;
     job_.width = w;
     job_.height = h;
-    job_.pixels = bgra;
+    job_.pixels = pixels;
+    job_.uploadFormat = format;
   }
   return PostJob();
 }
@@ -238,6 +245,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
       route.cls == ChainPassClass::kMenuProducer ||
       route.cls == ChainPassClass::kProduce ||
       route.cls == ChainPassClass::kDisplayWriter ||
+      (route.cls == ChainPassClass::kUiDraw && job_.psAddr == kTitleLinearDepthPs) ||
       route.cls == ChainPassClass::kLdrCopy;
   if (scene && (!FlushChainBatch() || !EnsureSceneLayout())) return false;
   if (uploadHeavy) FlushChainBatch();
@@ -373,7 +381,8 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     return fail("scene material inputs");
   const bool hdrBlend = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBlend(job_.plan);
   const bool hdrBloom = route.cls == ChainPassClass::kUiDraw && IsTitleHdrBloom(job_.plan);
-  auto* scenePrevious = scene && job_.quad.sceneMaterial->fullscreen ? FindChainTarget(route.inputPage) : nullptr;
+  auto* scenePrevious = scene && (job_.quad.sceneMaterial->fullscreen || route.cls == ChainPassClass::kSceneComposite)
+      ? FindChainTarget(route.inputPage) : nullptr;
   if (scenePrevious && (!scenePrevious->valid || scenePrevious == target || scenePrevious->w != w ||
                         scenePrevious->h != h || scenePrevious->format != targetFormat))
     return fail("scene feedback target");
@@ -403,7 +412,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   ChainTarget* combineThird = nullptr;
   ChainTarget* mipTail = nullptr;
   std::array<ChainTarget*, 4> uiFinalLive{};
-  const bool uiFinal = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16dabfe00ull;
+  const bool uiFinal = route.cls == ChainPassClass::kUiDraw && job_.psAddr == kTitleUiFinalPs;
   const bool uiMip = route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16daac500ull;
   if (route.cls == ChainPassClass::kProduce) {
     // The producer's three epoch images + two scalar buffers (its
@@ -1124,6 +1133,9 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
         !ensureTexel(&uiEffectScalar_.buffer, &uiEffectScalar_.memory,
                      &uiEffectScalar_.mapped, &uiEffectScalar_.view, 65536))
       return fail("ui effect scalar allocation");
+    // These passes reuse the same mapped constants. Drain pending
+    // readers before uploading a different pass's values.
+    if (!FlushChainBatch()) return fail("ui effect scalar upload flush");
     std::memcpy(produceS2Map_, table, 256);
     std::memcpy(uiEffectScalar_.mapped,
                 reinterpret_cast<const void*>(resources->scalar.baseAddress),
@@ -1148,7 +1160,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     writes[2].pTexelBufferView = &uiEffectScalar_.view;
     rt_.vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
   }
-  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == 0x16da8e400ull) {
+  if (route.cls == ChainPassClass::kUiDraw && job_.psAddr == kTitleDepthGatherPs) {
     const uint64_t tableAddr = job_.plan.userDataPs[12] |
         (uint64_t{job_.plan.userDataPs[13]} << 32);
     if (!fl::hle::ReadableRange(tableAddr, 256)) return fail("ui gather table range");
@@ -1194,6 +1206,7 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     if (!produceS2Map_ || produceS2View_ == VK_NULL_HANDLE ||
         !uiEffectScalar_.mapped || uiEffectScalar_.view == VK_NULL_HANDLE)
       return fail("ui gather scalar buffers unavailable");
+    if (!FlushChainBatch()) return fail("ui gather scalar upload flush");
     std::memcpy(produceS2Map_, table, 256);
     std::memcpy(uiEffectScalar_.mapped,
                 reinterpret_cast<const void*>(resources->scalar.baseAddress),
@@ -1527,7 +1540,10 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
   }
   target->valid = false;
   static const bool traceQuadCoverage = std::getenv("FL_G12_QUAD_CAPTURE") != nullptr;
-  const bool measureCoverage = quad && route.targetPage != kUiQuadProbeTarget && traceQuadCoverage && quadCoverageSamples_ < 4;
+  static const bool traceMaskCoverage = std::getenv("FL_DIAG_TITLE_MASK_COVERAGE") != nullptr;
+  const bool maskCoverage = traceMaskCoverage && job_.psAddr == 0x15fd07a00ull;
+  const bool quadCoverage = quad && route.targetPage != kUiQuadProbeTarget && traceQuadCoverage;
+  const bool measureCoverage = (quadCoverage || maskCoverage) && quadCoverageSamples_ < 4;
   if (measureCoverage && quadCoverageQuery_ == VK_NULL_HANDLE) {
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_OCCLUSION;
@@ -1609,7 +1625,12 @@ bool VulkanDrawRenderer::RenderChainOnGpu() {
     uint64_t samples = 0;
     const VkResult rc = rt_.vkGetQueryPoolResults(device_, quadCoverageQuery_, 0, 1,
         sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT);
-    FL_LOG("[g12-quad-samples] passes=%llu rc=%d", static_cast<unsigned long long>(samples), static_cast<int>(rc));
+    if (maskCoverage)
+      FL_LOG("[title-mask] target=%llx samples=%llu rc=%d",
+             static_cast<unsigned long long>(job_.chainTargetPage), static_cast<unsigned long long>(samples),
+             static_cast<int>(rc));
+    else
+      FL_LOG("[g12-quad-samples] passes=%llu rc=%d", static_cast<unsigned long long>(samples), static_cast<int>(rc));
   }
   if (route.cls == ChainPassClass::kMenuProducer) {
     if (auto* prior = FindChainTarget(menu11PriorPage_))
@@ -1652,24 +1673,44 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
   if (w <= 0 || h <= 0 || job_.pixels == nullptr) return false;
   // The memcpy below overwrites the shared stage: the open batch's
   // pending copies must reach the GPU first.
-  FlushChainBatch();
-  const size_t bytes = static_cast<size_t>(w) * h * 4;
-  if (bytes > stageBytes()) return false;
-  if (!EnsureObjects(w, h, kChainFormat)) return false;
+  // Value-carrying publication stages: the G12-589 class failed the
+  // alternate-page upload without naming the stage.
+  const auto stageFail = [](const char* stage, uint64_t page) {
+    static bool once[6]{};
+    const auto index = stage[0] % 6;
+    if (!std::exchange(once[index], true))
+      FL_LOG("[g12-chain-upload] failed stage=%s page=%llx", stage,
+             static_cast<unsigned long long>(page));
+  };
+  if (!FlushChainBatch()) {
+    stageFail("flush-batch", job_.chainTargetPage);
+    return false;
+  }
+  const auto format = job_.uploadFormat;
+  const size_t bytes = static_cast<size_t>(w) * h * ReadbackPixelBytes(format, false);
+  if (!EnsureObjects(w, h, format)) {
+    stageFail("objects", job_.chainTargetPage);
+    return false;
+  }
+  if (!EnsureUploadStage(bytes)) {
+    stageFail("stage", job_.chainTargetPage);
+    return false;
+  }
   auto* target =
-      EnsureChainTarget(job_.chainTargetPage, w, h, kChainFormat);
-  if (target == nullptr) return false;
+      EnsureChainTarget(job_.chainTargetPage, w, h, format);
+  if (target == nullptr) {
+    stageFail("target", job_.chainTargetPage);
+    return false;
+  }
   std::memcpy(stageMap_, job_.pixels, bytes);
   if (rt_.vkResetCommandBuffer(cmd_, 0) != VK_SUCCESS) return false;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   if (rt_.vkBeginCommandBuffer(cmd_, &bi) != VK_SUCCESS) return false;
-  Barrier(rt_, cmd_, target->img, target->layout,
+  Barrier(rt_, cmd_, target->img, target->valid ? target->layout : VK_IMAGE_LAYOUT_UNDEFINED,
           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-          VK_ACCESS_SHADER_READ_BIT |
-              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+          target->valid ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0,
           VK_ACCESS_TRANSFER_WRITE_BIT,
-          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
           VK_PIPELINE_STAGE_TRANSFER_BIT);
   VkBufferImageCopy copy{};
   copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1682,7 +1723,6 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
           VK_PIPELINE_STAGE_TRANSFER_BIT,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-  target->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   if (rt_.vkEndCommandBuffer(cmd_) != VK_SUCCESS) return false;
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
@@ -1690,11 +1730,14 @@ bool VulkanDrawRenderer::UploadChainOnGpu() {
   const VkResult submitRc =
       rt_.vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
   if (submitRc != VK_SUCCESS) {
-    FL_LOG("[g12-movie] upload submit rc=%d (%s)",
+    FL_LOG("[g12-chain-upload] submit rc=%d (%s)",
            static_cast<int>(submitRc), VkResultString(submitRc));
     return false;
   }
-  return rt_.vkQueueWaitIdle(queue_) == VK_SUCCESS;
+  if (rt_.vkQueueWaitIdle(queue_) != VK_SUCCESS) return false;
+  target->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  target->valid = true;
+  return true;
 }
 
 // G12-498: submits and drains the open chain batch. A no-op when the

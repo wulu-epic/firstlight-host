@@ -39,7 +39,7 @@ struct GnmImageLinearLayout {
 std::optional<GnmImageDescriptor> DecodeGnmImageDescriptor(
     std::span<const uint32_t, 8> words);
 
-// Describes the observed BC formats for UNORM descriptors only.
+// Describes the observed block-compressed storage formats.
 std::optional<GnmImageFormatInfo> DescribeGnmImageFormat(
     uint32_t dataFormat, uint32_t numberFormat);
 // Computes logical block counts and linear payload bytes, not tiled storage.

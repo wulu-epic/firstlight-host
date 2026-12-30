@@ -12,6 +12,7 @@ struct Transaction {
     std::map<uint64_t, uint32_t> pending;
     std::span<std::optional<uint32_t>> gds;
     std::map<uint32_t, uint32_t> pendingGds;
+    std::span<uint32_t> lds;
     bool Read(uint64_t address, std::span<uint32_t> words);
     bool Store(uint64_t address, uint32_t value);
     std::optional<uint32_t> AppendGds(uint32_t byteOffset, uint32_t count);
@@ -31,6 +32,7 @@ struct Wave {
     bool Scalar(const GcnInst& i);
     bool Vector(const GcnInst& i);
     bool MemoryOp(const GcnInst& i, Transaction& memory);
+    bool LocalDataOp(const GcnInst& i, std::span<uint32_t> lds);
 };
 
 constexpr uint32_t Bits(float x) { return std::bit_cast<uint32_t>(x); }

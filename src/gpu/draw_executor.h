@@ -68,7 +68,13 @@ struct DrawPlan {
     uint32_t sceneColorPages[3] = {};  // CB_COLOR2_BASE through CB_COLOR4_BASE
     uint32_t color2Info = 0;
     uint32_t color3Info = 0;
+    uint32_t color4Info = 0;
+    uint32_t color5BasePage = 0;
+    uint32_t color5Info = 0;
+    uint32_t blendControl5 = 0;
+    uint32_t blendControl2 = 0;
     uint32_t blendControl3 = 0;
+    uint32_t blendControl4 = 0;
     uint32_t colorTargetMask = 0;    // CTX rel 0x08e (CB_TARGET_MASK)
     uint32_t colorExportTarget = 0;  // Selected output for an isolated host draw
     uint32_t blendControl1 = 0;     // CTX rel 0x1e1
@@ -77,6 +83,7 @@ struct DrawPlan {
     uint32_t indexType = 0;           // INDEX_TYPE payload (0 = uint16)
     uint32_t depthWritePage = 0;
     uint32_t depthReadPage = 0;
+    uint32_t depthView = 0;
     uint32_t depthInfo = 0;
     uint32_t depthControl = 0;
     uint32_t depthRenderControl = 0;
@@ -106,6 +113,7 @@ class FrameExecutor : public ICommandSink {
     void Reset();
 
     const std::vector<DrawPlan>& plans() const { return plans_; }
+    std::span<const OrderedLightingDispatch> lightingDispatches() const { return lightingDispatches_; }
     // The live state (not a draw snapshot) - the descriptors' current
     // values, for the executor's Vulkan side to read at draw time.
     const DrawPlan& state() const { return state_; }
@@ -118,6 +126,7 @@ class FrameExecutor : public ICommandSink {
     ComputePacketTrace computeTrace_;
     ComputeRegisterState computeDispatch_;
     std::vector<DrawPlan> plans_;
+    std::vector<OrderedLightingDispatch> lightingDispatches_;
 };
 
 }  // namespace fl::gpu

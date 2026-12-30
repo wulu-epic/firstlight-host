@@ -7883,6 +7883,412 @@ the mesh's individual exports and page readbacks before enabling the
 compositor. If larger color targets succeed but the window stays black,
 inspect the fullscreen pass and the final display writer in queue order.
 
+G12-544 binding 12 hypothesis: the broadened LDR writer admission takes
+`16dabfe00` before the dedicated UI binding plan can run. WIP45 emits
+`writer-slot` followed by VUID 08114 on image binding 12. The dedicated
+path binds that location to table word 0 (`1867f00`). A packet-shape
+fixture and validation boot distinguish routing from missing live data.
+If the VUID clears but the screen stays black, track the native
+compositor, the `185ff80` filter, and final presentation separately.
+
+G12-545 red test: `chain_route_ui_draw_covers_unknown_content_passes`
+fails with the measured `16dabfe00` table pointer populated. The same
+packet passes through its dedicated route with that program excluded
+from the generic display-writer admission.
+
+G12-545 native validation run: the unchanged PS material program reaches
+the dedicated UI route (`g12-display-path` class 14, `16dabfe00`) and
+there are no binding-12 VUIDs. Clang CTest 5/5. Once the material draws
+appear the native compositor publishes MRT2 with 48,899 RGB pixels,
+while MRT0 at `1799f00` remains zero. Both HDR post submissions complete
+in this run. The native compositor samples prior `1799f00` at d439, uses
+its RGB at d479-d481, and then writes MRT0. The large scene mesh has a
+real MRT0 export that has not been submitted. Test that producer first.
+
+G12-545 also exposes three first-use scratch image layout errors during
+the feedback copy. Fresh scratch targets were invalid but their cached
+layout said TRANSFER_SRC. Copy destinations with no valid contents may
+transition from UNDEFINED. The first scripted capture was the splash
+video, so it cannot establish the menu's visual result.
+
+G12-546/547 native MRT0: adding the 30,060-index draw's real export 0
+puts 44,985 RGB pixels into `1799f00` before the compositor. G12-547
+clears the scratch layout errors. The compositor still publishes zero
+RGB. Its isolated float probe reports zero in sampled v6/v7/v8 at d441;
+v4 at d479 is finite 1.0 throughout. The zero is upstream of the final
+multiplier. The queue trace identifies the intervening draw: `16da9f400`
+had guest color-target mask zero but the host still cleared `1799f00`
+as part of replay (`g12_547.log` lines 14768, 14962–14963, 15026).
+
+G12-548 honors the fill's target mask. The large draw, compositor slot
+32, native MRT0 shader export, and published `1799f00` all measure
+45,032 RGB pixels (`g12_548_mask.log` lines 15365, 15424, 15463–15487).
+Clang CTest 5/5. The color is lost later at `16da80000`, which samples
+black `17c9d00` and replaces `1799f00` (lines 15699–15708). Its
+downstream `185ff80` filter remains black (line 20841). Luna reviewed
+the owned grain/Press X frames. The first `17c9d00` fullscreen draw has
+PS `16da82d00` and an aliased inline descriptor (line 15223). Its
+descriptor reads determine the HDR replay plan.
+
+G12-549/550 shows that `16da82d00` samples its previous HDR output,
+depth `eb2000` and two tiny images. Earlier 120-index `15c68b700`
+draws use live BC6H materials and write directly to `17c9d00`.
+G12-551 restores these draws and their additive blend. The first
+readback has 842,546 finite RGB pixels (`g12_551_hdr_mesh.log:17150`).
+The copy to `1799f00` carries color (line 17308), and the owned
+`g12_551_hdr_mesh_window/analysis.png` shows the cyan cloud and ground
+layer behind the original logo and controls. Luna independently
+confirmed no identifiable skyline or characters. The indexed replay
+uses the host's current color-only geometry path.
+
+G12-552 adds the large indexed mesh to the existing reversed-depth
+replay. `g12_552_world_depth.log:17256` measures 48,899 nonzero depth
+pixels at `eb2000`. CTest 5/5. The true-color downstream `185ff80`
+census now reads BGRA8 instead of interpreting the bytes as half floats.
+
+G12-553 identifies indirect `16dab7f00` as an effect candidate. Its
+arguments are `0,1,0,0`; its PS reads depth and layered texture atlases.
+G12-554 gives the indexed HDR geometry its measured GREATER_EQUAL
+test against managed `eb2000`. The first draw drops to 809,249 finite
+RGB pixels with no obvious visual change in Luna's side-by-side.
+Clang and MSVC CTest 5/5.
+
+The full-resolution lighting bridge is CS `16dadc800`. In
+`g12_550_hdr_geometry.log` lines 14322–14352, table entries bind the
+G-buffers and `17c9d00` as both a sampled input and storage output.
+At d1810 it reads HDR color and at d1820 stores to `17c9d00`. Its
+other store path writes `17d9c00`. The old executor called it while
+parsing the graphics queue and rejected 2D dispatch geometry. G12-557
+adds the correct workgroup dimensions. G12-558 queues the CS at its
+original draw boundary and verifies live C0, C1 and depth before it
+runs (`g12_558_ordered_lighting.log:17997`).
+
+G12-559 implements the first required LDS operations, plus an across-wave
+barrier test. The real kernel advances to d32 and still commits zero
+stores (`g12_559_lighting_lds.log:17921`). Expanded 1,101- and 684-index
+material replays produce 216,728 RGB pixels in MRT0 (line 17737).
+The G12-559 post-Cross capture retains the cyan backdrop and difficulty
+controls but loses the logo. Clang CTest 5/5.
+
+G12-560/561 snapshots actual depth `eb2000` for the lighting dispatch and
+advances the first rejection to d148. The indexed art checkpoint shows
+the logo draws correctly at the prompt. After Cross, the guest's same
+PS `1600cda00` submits with a 1×1 image `1600c71`, replacing the
+1024×512 BC3 art at `15d92d0` (`g12_561_art_and_lighting.log:21433`).
+Luna found no eviction event in the trace. The startup movie-tail clear
+is visible in the separate first indexed present snapshot.
+
+G12-562–565 advances through the lighting list and LDS barriers. The
+two added material shader families publish native MRT2, with
+216,156 nonzero pixels in `ebd700` in G12-564. MRT4 is now a real RGBA16F
+target at `17b9e00`; its sampled export has zero RGB. The lighting
+kernel reads real depth, C0 and C1 and stages 1,380,352 stores for its
+alternate `17d9c00` path before stopping on the R8 mask read at d657
+(`g12_565_lighting_store.log:14211–14241`). These stores remain staged.
+The main 17c9d00 HDR result is still unverified.
+
+G12-566 validates the first two R8 reads and advances to d924.
+The MSVC incremental link reported LNK1163 for a stale object.
+Rebuilding that object and relinking gave 5/5. G12-569 decodes
+`f32791` as a mode-8 aligned linear cube and `16daa4a` as a
+32×32 tiled RG16 lookup. Both actual samples execute. A later tile
+stops at d1169 on the four-slice R8 resource `1882400`
+(`g12_569_linear_cube.log:13982–14017`). There is still no committed
+lighting output. The current bridge can stage half-float images and
+publish `17c9d00` only after an entire dispatch succeeds.
+
 | G12-543 wip1-8 | Codex's WIP (linear R8 mask copy `CopyLinearSceneRows` + `linearMask` branch) kept; first compositor gate fixed (image 3 = `ebb00000` fmt 1/4, tile 0, pitch 2048, verified all-zero). Compositor now executes and publishes (was skipped): all 3 exports render through the scratch-swap architecture. Forced write-mask 0xf census: MRT0 (`1799f00` scratch) = **all-zero including alpha** (zero coverage), MRT2 (`ebd700` scratch) = full alpha 2M/2M + rgb 48,821 px (dim red `09`/`03`). MRT0 vs MRT2 SPIR-V: identical 24,229-word modules (2 OpLoad diffs at the final export pair `%61/%58` vs `%62/%59`); no discard/kill. cet2's module on export 0's pipeline renders the scene to the display scratch and publishes it (`post0 rgb=48899 alpha=2M`) - the MRT0 pipeline/draw machinery is proven good; the MRT0 export pair's computed values are the poison (NaN/zero from the composite math). | `logs/g12_543_wip6/` (cet*.spv + dis), `logs/g12_543_wip7/`, `logs/g12_543_wip11.log` lines 12924-12928 | Display-page scene publish works with the cet2-module override (env `FL_CET_SPV_DIR`, temporary). Next: root-cause the MRT0 pair's value path (the `1/x` reciprocal sites on the MRT0 variable, the depth-compare, the self-sample). |
 | G12-543 wip11-14 | The menu-state display chain mapped: compositor -> `1799f00` (scene) -> half-res writer `16da91000` (`1799f00`+`185ff80`+`1855900` -> `17d9c00`@960x540 RGBA16F) -> gather `16dab6300` + hdr-post `16dab0e00` (reads the half-res host key `1017d9c00`) -> LDR combine -> display writer `16da88700` (`1799f00`+`185ff80`+`1855900` -> `17d9c00`@BGRA8@1920x1080). Fixed: the half-res writer deferred forever because its material texture descriptor arrives INLINE in ud0..7 while the s12:13 table's texture slot stays zero - `InlineMaterialTexture()` substitution un-sticks it (writer result=0, output A=1 everywhere). Second fix: the writer's secondary `1855900` is a live chain target (RG16F, G-lane 901,125), not guest-memory R32. | `logs/g12_543_wip14.log` lines 12847-12884 | The half-res writer renders; its output RGB stays zero (the `185ff80` input is black - its producer chain is the next link). |
 | G12-543 wip15-17 | The display-writer route admitted unknown PS addresses by the measured inline-sampler signature + BGRA8 attachment (the identity-shift law: the scene-to-LDR filter landed on `16da8ae00` this boot; `16da8e400` = a shifted ui-effect shape that now defers on the empty s11 slot instead of stalling the frame). The `16da8e00` filter renders every frame; the hdr-post (`16dab0e00`) still composites black over the display page (`cls=12 mrt=1799f00 nonzero16=0` x4) - THE ERASER. | `logs/g12_543_wip16.log`, `logs/g12_543_wip17.log` | Suppressing the hdr-post (`FL_SUPPRESS_HDR_POST`) did not reveal the scene: the flip path's final writer chain still washes the scene. The remaining break is the `185ff80` producer pipeline (fill `16da9f400` + filter `16da8ae00` + ping-pong `16daaa100`) and the post's composite. |
+
+G12-570 corrects the four-slice mask page to `1882400`. The live
+16x16-workgroup lighting shader completes. It stages 216,729 main HDR
+stores, 2,073,600 alternate HDR stores and 22,168 buffer writes
+(`g12_570_array_mask.log`, lines 13805–13808). Publication returns false.
+The existing upload rejects RGBA16F before recording because the shared
+stage buffer is allocated for BGRA8. G12-571 grows staging to the actual
+upload byte count and logs the publication stage if it fails again.
+
+G12-571 publishes real RGBA16F lighting after 217,133 main stores
+(`g12_571_hdr_upload.log`, lines 13511–13514). The staged main HDR
+contains 1,849,890 nonzero RGB texels and the alternate output has
+zero RGB. The immediately following HDR downsample reads the main
+page. The once-per-boot replay happened before Cross. Luna and the
+owned `g12_571_hdr_upload_window/difficulty_08.png` confirm clouds
+and intact controls with no skyline, characters or logo. Both clang
+and MSVC CTest passed 5/5. G12-572 arms the diagnostic after Cross
+and records the main HDR and flip-buffer BGRA for that same frame.
+
+G12-572 arms the CPU diagnostic after Cross and captures the very
+same HDR generation and final flip. `g12_572_difficulty_lighting.log`
+lines 21997–22109 establish the successful 217,133-store publication
+and pass chain from HDR to LDR to `16dabfe00` and the glyph draws.
+The raw HDR has 1,849,890 finite nonzero RGB texels. The cloud/ground
+layer is visible, and a dark foreground silhouette is already present
+in HDR and survives to the final flip. The real lit skyline and
+characters are still missing upstream of tone mapping. Both toolchains
+passed 5/5. G12-573 captures the active G-buffer inputs to the same
+dispatch and distinguishes nonzero and changed HDR stores from total stores.
+
+G12-573's Cross was missed, so this is a prompt-generation capture.
+All 216,729 depth-covered pixels produce zero RGB in the main HDR
+stores. The snapshot has a textured ledge in C0 and matching depth,
+while C2 is all zero. The G12-572 trace shows the native C2 exports
+followed by `16da8e400` admitted as class 11, with blend disabled and
+all output channels replaced. Guest state requests blend `40000400`
+and color target mask `3`. G12-574 restores the dedicated gather
+resources, blend and two-channel mask. The pass must retain the other
+channels in the live C2 attachment. Clang CTest passed 5/5.
+
+G12-574 takes Cross. The gather preserves C2 B/A on all 217,133
+geometry pixels. The same dispatch still writes no RGB in all 217,133
+geometry stores (`g12_574_preserve_c2.log` lines 24835–24838). The
+1852100 depth prefilter reads back only +infinity; both downstream R8
+passes read back zero. G12-575 traces PS `16da98300` and its two
+nonzero inline scalar constants (`g12_575_depth_const.log` lines
+15575–15605). The route selected the shader but omitted its inline
+V# upload. G12-576 binds those two words and verifies the live chain.
+
+G12-576 applies the linear-depth constants. `1852100` now carries
+finite depth, and both R8 targets are live. The verified post-Cross
+lighting run still measures zero color stores and zero RGB changes in
+`17c9d00` (`g12_576_linear_depth.log`, lines 22893–22896). Luna confirms
+that the ledge visible in the diagnostic albedo is absent in the final
+menu view. Both toolchains passed 5/5. G12-577's early prompt dispatch
+instead writes color over 153,719 geometry pixels to both outputs
+(`g12_577_lighting_lane.log`, lines 13842–13844). The per-lane trace shows
+real RGB feeding both stores. The following unbounded passes use the
+same mapped scalar buffers without submission between host updates.
+The early one-off readbacks force those passes to finish separately,
+which can hide the shared-data lifetime error. G12-579 drains the effect
+and filter writers before replacing their shared scalar constants.
+
+G12-578 confirms the textured ledge in raw lit HDR. The early movie
+clear still masks that frame's flip. Its C2 capture has 215,777 pixels
+with nonzero values in each of the first two guest channels.
+G12-579 flushes pending readers before the R8 effects overwrite their
+shared mapped constants. After verified Cross the same shader now
+writes color on 153,719 of 217,133 depth-covered pixels, proving the
+missing lit result was timing-dependent. The difficulty flip has
+57,950 nonblack pixels on that geometry versus 335 in G12-576. The
+95th percentile in the region is R=0, G=3, B=2 on an 8-bit scale,
+so Luna still finds the ledge virtually black in the ordinary preview.
+The G12-580 capture brackets the LDR conversion, display writer and
+final UI blend within the same lit difficulty generation.
+
+E29 (ledger continuation, 2026-12-29 session): decoded the G12-580 input
+dumps. FACT - the RGBA8 G-buffer `0x1799F00` shows the ledge FULLY
+TEXTURED and bright (concrete albedo visible); geometry streaming is
+healthy. FACT - the lighting CS OUTPUT on the same pixels is p95
+R=0/G=3/B=2: the loss is INSIDE the lighting CS, not the LDR conversion
+and not missing geometry. FACT - grid correlation of `17c9d00` vs the
+present PPM shows present ~ HDR x 10 (structure preserved, tone curve
+intact); the LDR path is faithful. FACT (oracle) - the PS4 reference
+sky is near-black (our cyan cloud band is a separate overbright issue);
+the reference ledge/characters are legitimately dark silhouettes.
+Hypotheses: H-L1 the CS samples/combines a WRONG input slot for the
+lit path (its own dump `24747776` decodes as valid RGBA8 - suspect
+slot confusion vs `15409152`/`15456000` which decode as zero R32F);
+H-L2 the CS runs but its lighting math collapses (all constants zero,
+or all lights culled for a near-camera fullscreen volume). Test: trace
+the CS's live descriptor bindings + scalar constants in one run and
+decode them against the dump; expect named nonzero inputs and a lit
+change where the albedo is bright. Cost: low (one run, existing flags).
+
+| E31 chain cap | The 64-pass chain cap broke at draw 64 of a 1028-plan difficulty-frame submit (`[title-chain-limit] rendered=64 arriving-draw=64/1028`, present in g12_580/581/585 alike) and dropped the remaining ~964 plans every flip. FIX: kMaxPasses 64 -> 2048 (the plan list is the real bound). RESULT: the indexed-atlas route admits 289 draws (was 19) - the full neon LOGO is restored in the difficulty screen; the G-buffer `1799f00` jumps 433,455 -> 3,167,758 nonzero halves. Cost: ~2 fps (tuning parked, per the standing performance-park). | `logs/g12_586_nocap.log`, `g12_586_nocap_window/difficulty_15.png` | Confirmed. |
+
+| E32 unmatched census | Added the `[chain-unmatched]` instrument (first 96 distinct PS addresses no route admits). The scene mesh bank never admitted: (a) DEPTH-ONLY variants targeting `17c9d00` with mask=0 (ps 15c689c00..15c68d500, counts 12-1101, plus the 30,060 depth-only `15c68e400/15c688b00`); (b) COLOR variants targeting `1799f00` with mask=ffff7/7ffff7, c0info=8828 (12 distinct PS/VS pairs, counts 12/15/42/72/96/210/240/246/348/462/480); (c) THE SHADOW-MASK WRITER `ps=15fd07a00 vs=1600c3100 target=1882400 count=36 c0info=8004(R8) mask=f` - its absence leaves the R8 masks `1880000`/`1882400` ALL ZERO at the lighting dispatch (absent from the E30 read-stats rows in g12_581/586 alike), so the lighting CS emits ambient-only = the dim ledge. The color variants ARE the missing city/characters. | `logs/g12_587_unmatched.log`, `g12_588_family.log` | Confirmed: three concrete producer gaps, not shader-value bugs. |
+
+| E34 mask cascade | Implemented the cascade route: (a) `RenderTitleShadow` now whitelists depth page `1800f00` (the cascade the mask writer samples); (b) `RenderTitleMaskDepth` arms on the exact mask writer (ps 15fd07a00/vs 1600c3100/36 idx/1882400/8004) and dumps its draw state + PS code (`mask_ps_15fd07a00.bin`); (c) the lighting read path fills the 4-slice mask from a chain target. SIDE WINS: the whole title screen is now VIBRANT - neon logo, teal clouds, water-lit ledge, PRESS X, bottom hint bar (the shadow depth + post-cap scene passes); a heavy film grain is new and parked. FIXES ON THE WAY: `kChainTargets` 48 -> 160 (E31's cap raise exhausted the pool - the difficulty-frame publish died on the alternate HDR page 3017d9c00, now `HDR published=1`); `EnsureChainTarget`/`UploadChainOnGpu`/`TranslateProgram` got stage-named once-logs; the harness prompt ROI widened (the prompt sits at ~62% height in the 1088x652 window). BLOCKER: `TranslateCached` rejects the mask PS at its FIRST `S_LOAD_DWORDX8` (sbase s12, imm offsets 0..32): the shader builds ALL image descriptors from descriptor tables via SMRD chains (bases s12 = ud-pushed pointer, s24/s32 = computed) + VINTRP inputs, then MIMG-samples. udps[12..13] (unlogged) likely holds the s12 table pointer. Two viable next routes: (1) resolve the scalar prefix on the CPU and bind descriptor windows as epoch scalarBuffers (the scene-mesh material pattern); (2) CPU depth-compare fallback: mask = compare(eb2000 vs 1800f00) written straight to guest 1882400 (tile mode 14 = linear-aligned rows, so the existing `CopyLinearSceneRows` pattern reads it; slice/cascade mapping needs one instrumented run). NOTE: the shadow draws on 1800f00 currently render nearly EMPTY (bbox 1px) - their VS user-data state needs the same fetch check. | `logs/g12_589..594 logs`, `mask_ps_15fd07a00.bin` | Confirmed: the translation blocker is named; two routes defined. |
+
+| E33 analyzer ops | The adaptive analyzer `16dabc200` (display-writer scalar weights) was rejected every dispatch. FIXED VOP1 op4 `V_CVT_F64_I32` (64-bit result spans vdst:vdst+1; regression `gcn_compute_converts_int32_to_the_full_f64_pair`) and op16 `V_CVT_F32_F16` (regression `gcn_compute_converts_f16_to_f32_bits`). REMAINING unsupported census (from the live code dump `g12_585_code_23964610.bin`, 274 dwords): VOPC 4/68/82, MIMG 55 (sample-cd family), VOP2 42/48, VOP1 15/47. PARKED: the LDR conversion is measured faithful (present ~ HDR x 10, structure preserved), so these do not gate the visible scene. One intermittent boot crash (fsbase=0 signature, known class) observed once in g12_582, absent on rerun. | `logs/g12_582b/583/585 logs` | Confirmed, parked. |
+
+G12-580 color-table check: the same post-Cross lit generation was
+captured at LDR, display writer, UI blend and flip. The first LDR stage
+already has R=0, G=3, B=2 at the geometry region's p95, and later stages
+preserve it. The actual `16da80000` PS samples the color table at d184
+and d201. Both table descriptors name a 4×4×4 mode-8 image at `f1268c00`
+with pitch 16. A bounded read from the owned run measured four slices
+at 0, 85, 170 and 255 for the third stored component, which Vulkan
+BGRA8 exposes as red. The existing slice-zero binding discards that
+axis. A spatial correlation between linear HDR and LDR does not
+verify channel fidelity. The unreplayed mesh and mask issues are
+independent, and the current user-facing capture still lacks them.
+
+G12-596 independently validates E34 and captures the live mask PS
+bindings (`g12_596_shadow_table.log`, lines 16364–16386). The inline
+image names the `1800f00` depth array. The s12 table names full-size
+normal/material `17a1f00` at +0, scene depth `eb2000` at +8, R8
+mask `ebb000` at +16 and scalar descriptors at +24, +28 and +32
+(offsets are dwords). The PS reads its first three image descriptors
+into s16 in order +8, +0, +16, then uses the inline cascade in its
+projected compare operations. The translator still rejects the pass.
+The G12-594 owned difficulty capture and exact lit flip show the neon
+logo and CONFIRM/BACK hints restored. Luna confirmed the UI. The
+Seattle skyline and characters are still absent. Clang CTest 5/5.
+
+G12-598 verifies that cascade `1800f00` is 2048×2048, as named by the
+mask shader. The two shadow draws write 45,844 depth pixels there.
+The mask PS uses four channels of one vertex parameter. G12-599 binds
+its three scalar buffers and resource epochs, then isolates unsupported
+VOP3 LT with negated src0 and VOP2 integer subtraction. Both translate
+in G12-600. The validated first mask draw submits to `1882400` slice 0
+but reads zero. The second packet names cascade slice 1 in image word 5
+(`g12_600_shadow_writer.log`, lines 15462–15482). G12-601 wires independent
+host views for the selected depth and color slices and traces additional
+unreplayed material meshes by projected vertex coverage.
+
+G12-603 confirms the independent color and cascade depth layers.
+G12-604 records native cascade coverage and 1.73M/3.06M raster samples
+for mask slices 0/1, both with zero RGB output. The previously skipped
+`15c674500` family now binds its actual textures, 1D lookup and indexed
+material record and replays all requested G-buffer exports. G12-607
+also verifies the `15ff7f200` draw writes 3,140 RGB pixels into each
+of MRT0 through MRT3 (G12-607 log lines 14918–14947). Clang CTest 5/5.
+Luna's G604 difficulty comparison finds no recognizable new background
+geometry. The full backdrop remains open.
+
+G12-608 reads values between the shadow PS instructions over valid scene
+depth. The early depth/normal reads and projection values at d163/d167
+are finite for the monitored region. At d388 the weighted shadow sum
+v33 is NaN in 126,633/174,313 pixels where denominator v35 is finite,
+for slices 0/1 respectively. G12-609 checks sample coordinates and the
+first texture compare before the PCF sum. Its 480-index material route
+binds the measured image epochs and constants from G12-601.
+
+G12-609 finds the vertical address at the first cascade comparison
+already NaN. G12-610/611 narrow the failure to the d207 vertical
+projected address. The 480- and 96-index draws now write native depth.
+The G12-611 lit difficulty frame counts 228,616 native depth stores
+and 155,921 changed HDR pixels. Luna compared it with G12-604 and
+found the menu intact, the foreground dark, and the skyline and
+characters still absent. MSVC CTest 5/5.
+
+G12-613 submits the native mask with 106,714/110,551 nonzero depth
+pixels in the selected cascade layers. Both mask outputs remain
+zero. The d207 four-channel scratch shows a NaN result alongside
+three finite observed inputs on 226,662 scene pixels in layer 1.
+The d186 horizontal control shows zero such cases. The d207 tuple
+does not encode EXEC. G12-612 measured EXEC in a separate variant.
+Clang CTest 5/5.
+
+G12-614 binds both LDR table references to the full guest 4×4×4
+volume and emits 3D sampling with the original coordinate registers.
+In matched lower-scene regions, LDR red goes from p95 0 to 36 on
+an 8-bit scale. Green p95 stays 25 and blue p95 stays 21. Luna
+compared the owned difficulty captures and observed purple-gray
+clouds and warmer ground. The skyline and characters remain absent.
+The aligned lit frame is `g12_614_window/difficulty_preview.png`.
+
+G12-615 records EXEC and all three d207 MAD operands in the same
+export. 226,760 active slice-1 scene pixels still show the NaN with
+finite operands. The native shadow-mask and 3D LDR modules both pass
+`spirv-val --target-env vulkan1.1`. Clang and MSVC CTest 5/5.
+
+G12-616 substitutes a fused lowering at d207 for the diagnostic
+run only. The slice-1 NaNs with finite operands fall to zero, and
+d215 has a finite vertical address on 202,950 scene pixels versus
+zero in G12-615. The native R8 targets still read zero. This narrows
+one arithmetic failure and leaves the downstream mask failure open.
+
+G12-617 records nonfinite shadow accumulation at d388 after the
+single-instruction experiment. G12-618 applies the fused lowering
+to the mask's VOP3 MADs as a diagnostic. The first two actual tap
+results v33 and v25 are finite and nonzero on about 176,000 slice-1
+scene pixels. The exported mask is still zero. Switching MAD
+precision globally is not justified by these runs.
+
+G12-619 confirms `SPI_SHADER_PGM_RSRC1_PS=0x002c0148`, with the
+guest DX10 clamp bit set. The mask now lowers its clamp modifiers
+through the NaN-defined GLSL instruction. The original d207
+failure and both zero R8 slices persist.
+
+G12-621 replays both `15c678500` indexed layer draws with the
+original three textures, flat parameter and indexed V# reads.
+The 240-index draw brings cumulative depth to 9,059 pixels and
+the 264-index draw brings it to 10,402. All five MRTs submit.
+The scratch-matched lit flip publishes 155,664 changed HDR pixels.
+Luna compares its live difficulty capture with G12-614 and finds
+the same layout and warmer colors with no recognizable new object.
+Clang CTest 5/5, including the linear V# bounds regression case.
+
+G12-622 replays the 348-index `15c67ef00` draw with its live C0/C2
+feedback reads, original pixel shader, input remap and depth test.
+It preloads both scratch outputs and publishes them together.
+G12-623 measures 25,358 changed pixels per attachment before
+publish. Luna finds no new recognizable background element or
+menu regression in the G12-622 difficulty capture. The lit frame
+is `g12_622_window/difficulty_preview.png`. Clang and MSVC CTest
+5/5 at G12-622. Both R8 mask slices remain zero at G12-623.
+
+G12-624 binds the live reversed screen depth for indexed material
+color exports once a native producer has populated it in that frame.
+The 240/264-, 480- and 30,060-index color pipelines use the new depth
+binding, and their separate native depth-write variants keep their
+original module hashes. The two shadow masks still read zero.
+Luna compares the exact lit flips and finds two faint olive contours
+in the lower-right foreground of G12-624. The sky and menu are
+intact, and no skyline, character or specific object is identifiable.
+The exact lighting run writes 124,294 changed HDR pixels over
+228,616 scene-depth stores. Clang and MSVC both pass all five CTest
+targets.
+
+G12-625 probe plan. G12-623 batch 217 contains several indexed main
+G-buffer draws outside the old per-mesh trace allowlist. Extend the
+diagnostic vertex census to all indexed color writers on that page.
+H3: missing routes should show finite projected geometry in the
+unreplayed families. Bad vertex execution should stop or produce
+invalid coordinates. If the queued geometry projects outside the
+missing skyline region, inspect the native HDR and subsequent passes.
+
+| Run | Evidence | Status |
+| --- | --- | --- |
+| G12-623 baseline | The 30,060-index color mesh projects mainly to the lower right. Several indexed G-buffer producers have no projected bounds recorded. | FACT. G12-625 extends the census. |
+
+| G12-625 | Every indexed C0 writer in the first scene batch has finite projected bounds. Unreplayed PS 15ffbdc00 is the only unreplayed indexed writer whose bounds span the viewport. It samples the inline BC6H image at d120, loads two scalar descriptors at d122-d123, and exports all five MRTs. | FACT. Route this draw with its native stages and measure the presented frame. |
+
+G12-626 routes 15ffbdc00 through its native vertex shader, BC6H texture,
+two scalar buffers, five MRT exports, and reversed depth. The lighting
+sequence records it at i=16. The main HDR dispatch publishes 1,946,293
+changed RGB pixels over 2,073,600 depth stores. Luna reports a dark
+angular occlusion and diagonal sky seam in the window capture.
+The baseline SPIR-V ignored VOP3 V_LOG_F32 source absolute. The G12-627
+build honors that modifier and updates the old unmodified log fixture.
+CTest 5/5 in the corrected build.
+
+G12-627 preserves the baseline geometry depths and the corrected
+log source modifier does not remove the visible regression. Across the
+G12-625/626 readbacks the 228,616 previously nonzero depth pixels match
+within 1e-5, while all 1,844,984 previously empty pixels become
+0.00740635. The candidate can change coverage of later HDR draws.
+Keep this replay opt-in while tracing its C3 material output and later
+HDR coverage. G12-628 adds a C3 readback before the lighting dispatch.
+
+| G12-628 | Pre-lighting MRT3 dominant BGRA is (127,153,112,85), and the main non-default patch is at x=1212..1734, y=785..1079. C2 is also constant on sampled backdrop points. Luna identifies the small foreground detail from prior captures and sees no skyline in MRT3. | FACT. Read the original BC6H sample directly. |
+| G12-629 | Captured 1,845,032 active lanes before and after the native IMAGE_SAMPLE. Both U/V span about 0..1. Sample medians RGB are 0.00391/0.00193/0.00154 with a bright tail. | FACT. Sampling produces values across the viewport. Inspect the sample image and follow its contribution through native exports. |
+
+Luna identifies a nighttime skyline and Space Needle in the G12-629
+native d120 color sample. The draw's EXP at d200 selects MRT5. The
+guest color mask enables its RGB lanes. The host draw snapshot stopped
+at CB_COLOR4 and had no route for this export. G12-631 adds a CB_COLOR5
+base/info trace to identify its real target and consumer.
+
+G12-631 confirms CB_COLOR5=17c9d00 and COLOR5_INFO=40f30 for the
+skyline draw. This is the main RGBA16F HDR scene page. G12-632 replays
+the original MRT5 export with its color mask, blend state, and reversed
+depth test in the same draw sequence as MRT0-4. Compare the live
+difficulty capture before enabling the route by default.
+
+G12-632 replays the skyline draw's native HDR export. The renderer
+reports 1,845,510 RGB pixels at 17c9d00 immediately after MRT5.
+Luna validates the Space Needle and the surrounding buildings in the
+live PRESS X and difficulty captures. The upper-right seam, dark
+lower-right wedge and absent characters remain. G12-633 enables the
+verified route in normal replay and includes the original MRT5
+exports from the 462/396/66-index projected material family.
+
+G12-633 verifies the normal route with FL_DIAG_TITLE_BACKDROP_MESH
+unset. The 12-index and 462-index families both submit MRT5 to
+17c9d00. The default difficulty capture is
+g12_633_window/difficulty_15.png. Clang CTest passes 5/5, including
+CB_COLOR5 snapshot and V_LOG_F32 absolute-source coverage.

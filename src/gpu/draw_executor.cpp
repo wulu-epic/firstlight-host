@@ -56,15 +56,17 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
     // payloads are not decoded here: a matching pair is only a candidate
     // address until the packet's own layout and selectors are established.
     static const bool traceTarget = std::getenv("FL_DIAG_GPU_TARGET") != nullptr;
+    if (UiComputeExecutionEnabled()) {
+        if (const auto plan = computeDispatch_.Packet(packet)) {
+            if (plan->programAddress == kTitleLightingCs) {
+                lightingDispatches_.push_back({plans_.size(), *plan});
+            } else if (traceTarget) {
+                RunUiComputeProgram(*plan);
+            }
+        }
+    }
     if (traceTarget) {
         computeTrace_.Packet(packet);
-        // G12-543: the graphics queue carries the menu's analyzer
-        // computes (the queue-walk hook only covers the writer/management
-        // rings). Build the dispatch plan here and run it.
-        if (fl::gpu::UiComputeExecutionEnabled()) {
-            if (const auto plan = computeDispatch_.Packet(packet))
-                RunUiComputeProgram(*plan);
-        }
         if (packet.type == 3 && (packet.opcode == 0x25 || packet.opcode == 0x2c ||
                                 packet.opcode == 0x30 || packet.opcode == 0x35 ||
                                 packet.opcode == 0x38 || packet.opcode == 0x9c)) {
@@ -307,6 +309,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 }
                 switch (rel) {
                 case 0x000: state_.depthRenderControl = v; break;
+                case 0x002: state_.depthView = v; break;
                 case 0x00b: state_.depthClear = v; break;
                 case 0x010: state_.depthInfo = v; break;
                 case 0x012: state_.depthReadPage = v; break;
@@ -315,7 +318,10 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x1b4: state_.psInputAddress = v; break;
                 case 0x1e0: state_.blendControl = v; break;
                 case 0x1e1: state_.blendControl1 = v; break;
+                case 0x1e2: state_.blendControl2 = v; break;
                 case 0x1e3: state_.blendControl3 = v; break;
+                case 0x1e4: state_.blendControl4 = v; break;
+                case 0x1e5: state_.blendControl5 = v; break;
                 case 0x200: state_.depthControl = v; break;
                 case 0x318:
                     state_.mrtBasePage = v;
@@ -342,6 +348,9 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x345: state_.sceneColorPages[1] = v; break;
                 case 0x349: state_.color3Info = v; break;
                 case 0x354: state_.sceneColorPages[2] = v; break;
+                case 0x358: state_.color4Info = v; break;
+                case 0x363: state_.color5BasePage = v; break;
+                case 0x367: state_.color5Info = v; break;
                 default: break;
                 }
             }
@@ -422,12 +431,14 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
 }
 
 void FrameExecutor::Reset() {
+    lightingDispatches_.clear();
     state_ = DrawPlan{};
     plans_.clear();
     indirectBaseAddress_ = 0;
     expectColorExtent_ = false;
     expectColor1Extent_ = false;
     computeTrace_ = {};
+    computeDispatch_ = {};
 }
 
 bool IsTitleChainPass(const DrawPlan& plan) {

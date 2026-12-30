@@ -94,14 +94,16 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     }
     if (plan.psProgramAddress == kBufferFillPs ||
         plan.psProgramAddress == kLdrFillPs) {
-        // An unused color slot can retain the prior base and dimensions.
-        if (((plan.color0.info >> 2) & 31u) == 0) return route;
+        // An unused or masked-off color slot can retain the prior attachment.
+        const auto writeMask = plan.colorTargetMask & 0xfu;
+        if (((plan.color0.info >> 2) & 31u) == 0 || writeMask == 0) return route;
         // ud0..3 = a gfx8 V# naming the four color dwords (the LDR
         // fill's V# base is a host-side staging pointer; the executor
         // reads through it in-process).
         const auto color = DecodeGnmBufferDescriptor(ud.first<4>());
         if (!color) return route;
         route.cls = ChainPassClass::kBufferFill;
+        route.loadPreviousColor = writeMask != 0xfu;
         route.scalarAddr = color->baseAddress;
         route.scalarBytes = static_cast<size_t>(
             std::min<uint64_t>(color->ByteSize(), kVideoScalarBytes));
@@ -188,7 +190,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
     // but no table pointer - it must fall through to its own gate).
     const bool displayWriterCandidate =
         displayWriterAddress ||
-        (displayWriterSampler && displayWriterBgra8 &&
+        (plan.psProgramAddress != kTitleUiFinalPs && plan.psProgramAddress != kTitleDepthGatherPs &&
+         displayWriterSampler && displayWriterBgra8 &&
          !IsTitleHalfResWriter(plan) && plan.vertexCount == 3 &&
          plan.kind == DrawKind::Auto && displayWriterDescPtr >= 0x1000000ull);
     if (displayWriterCandidate && !IsTitleHalfResWriter(plan) &&
@@ -425,10 +428,13 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         if (src && src->type == 9 && src->depth == 1 &&
             src->baseLevel == 0 && src->lastLevel == 0 &&
             page >= 0x100000ull && page != plan.mrtBasePage) {
-            if (plan.psProgramAddress == 0x16da96100ull ||
-                plan.psProgramAddress == 0x16dab6300ull) {
-                // The gather pass reads dwords 16 through 19 of its inline V#.
-                const uint32_t scalarWords = plan.psProgramAddress == 0x16dab6300ull ? 20 : 12;
+            uint32_t scalarWords = 0;
+            switch (plan.psProgramAddress) {
+            case kTitleLinearDepthPs: scalarWords = 2; break;
+            case 0x16da96100ull: scalarWords = 12; break;
+            case 0x16dab6300ull: scalarWords = 20; break;
+            }
+            if (scalarWords != 0) {
                 const auto scalar = DecodeGnmBufferDescriptor(ud.subspan<12, 4>());
                 if (!scalar || scalar->baseAddress < 0x1000000ull ||
                     scalar->ByteSize() < scalarWords * sizeof(uint32_t)) return route;

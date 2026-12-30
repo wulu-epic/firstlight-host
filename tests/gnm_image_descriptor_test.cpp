@@ -46,9 +46,10 @@ TEST(gnm_image_descriptor_rejects_untyped_user_data) {
     CHECK(!fl::gpu::DecodeGnmImageDescriptor(words).has_value());
 }
 
-TEST(gnm_image_format_describes_observed_bc_unorm_formats) {
+TEST(gnm_image_format_describes_observed_bc_formats) {
     const auto bc1 = fl::gpu::DescribeGnmImageFormat(35, 0);
     const auto bc3 = fl::gpu::DescribeGnmImageFormat(37, 0);
+    const auto bc6h = fl::gpu::DescribeGnmImageFormat(40, 0);
     CHECK(bc1.has_value());
     CHECK_EQ(bc1->blockWidth, 4u);
     CHECK_EQ(bc1->blockHeight, 4u);
@@ -57,13 +58,16 @@ TEST(gnm_image_format_describes_observed_bc_unorm_formats) {
     CHECK_EQ(bc3->blockWidth, 4u);
     CHECK_EQ(bc3->blockHeight, 4u);
     CHECK_EQ(bc3->bytesPerBlock, 16u);
+    CHECK(bc6h.has_value());
+    CHECK_EQ(bc6h->blockWidth, 4u);
+    CHECK_EQ(bc6h->blockHeight, 4u);
+    CHECK_EQ(bc6h->bytesPerBlock, 16u);
 }
 
 TEST(gnm_image_format_rejects_unobserved_data_and_number_formats) {
     CHECK(!fl::gpu::DescribeGnmImageFormat(35, 1));
     CHECK(!fl::gpu::DescribeGnmImageFormat(37, 15));
     CHECK(!fl::gpu::DescribeGnmImageFormat(36, 0));
-    CHECK(!fl::gpu::DescribeGnmImageFormat(40, 0));
     CHECK(!fl::gpu::DescribeGnmImageFormat(0, 0));
 }
 

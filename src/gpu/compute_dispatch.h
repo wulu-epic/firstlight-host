@@ -19,6 +19,13 @@ struct ComputeDispatchPlan {
     uint32_t initiator = 0;
 };
 
+inline constexpr uint64_t kTitleLightingCs = 0x16dadc800ull;
+
+struct OrderedLightingDispatch {
+    size_t followingDraw;
+    ComputeDispatchPlan plan;
+};
+
 class ComputeRegisterState {
 public:
     std::optional<ComputeDispatchPlan> Packet(const Pm4Packet& packet);
@@ -31,6 +38,8 @@ private:
 bool UiComputeExecutionEnabled();
 bool UiComputeContinuousReplay();
 void RunUiComputeProgram(const ComputeDispatchPlan& plan);
+class VulkanDrawRenderer;
+bool RunTitleLightingProgram(const ComputeDispatchPlan& plan, VulkanDrawRenderer& renderer);
 void RunUiComputeQueuePacket(const Pm4Packet& packet);
 struct DrawPlan;
 inline constexpr uint32_t kUiQuadProbeTarget = 0xff000001u;
@@ -58,11 +67,17 @@ void TraceIndexedUi(const DrawPlan& plan);
 bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor,
                      bool& depthWritten, bool& sceneColorWritten);
 bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
-                         bool loadMrt1, bool& loadMrt3);
+                         std::array<bool, 5>& colorWritten, bool& loadDepth);
 bool RenderTitleCompositor(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+bool RenderTitleDecal(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+bool RenderTitleHdrGeometry(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleDepthCopy(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool IsTitleWorldShadowDraw(const DrawPlan& plan);
-bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint32_t& previousPage);
+inline constexpr uint64_t TitleLayerPage(uint32_t page, uint32_t layer) {
+    return (uint64_t{layer} << 32) | page;
+}
+bool RenderTitleShadow(VulkanDrawRenderer& renderer, const DrawPlan& plan, uint64_t& previousPage);
+bool RenderTitleMaskDepth(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 std::vector<uint8_t> DetileBcAtlas(std::span<const uint8_t> tiled, uint32_t width,
                                    uint32_t height, uint32_t blockSize);
 constexpr uint64_t kTitleMrt1Ps = 0x160001c00ull;
