@@ -102,7 +102,8 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
     if (slot.valid && slot.descriptor == image) return true;
     DestroySceneTexture(slot);
     const auto bc = DescribeGnmImageFormat(image.dataFormat, image.numberFormat);
-    const auto format = bc ? SceneBcFormat(image.dataFormat, image.numberFormat) :
+    const bool byteCube = IsTitleActorByteCube(image);
+    const auto format = byteCube ? VK_FORMAT_R8G8B8A8_UNORM : bc ? SceneBcFormat(image.dataFormat, image.numberFormat) :
         ProduceVkFormat(image.dataFormat, image.numberFormat);
     auto levels = SceneBcMips(image);
     const bool lookup = format == VK_FORMAT_R16G16B16A16_SFLOAT && image.width == 8 && image.height == 2 && image.tileMode == 13;
@@ -116,6 +117,7 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
         image.height == 1080 && image.tileMode == 0;
     if (lookup) levels.push_back({8, 2, 0, 512, 128});
     if (cube) levels.push_back({8, 48, 0, 3072, 3072});
+    if (byteCube) levels.push_back({1, 6, 0, 6 * 64 * 4, 6 * 4});
     if (tiny) levels.push_back({1, 1, 0, 4, 4});
     if (byteMask) levels.push_back({1920, 1080, 0, size_t{image.pitch} * 1088, 1920 * 1080});
     if (linearMask) levels.push_back({1920, 1080, 0, size_t{image.pitch} * image.height, 1920 * 1080});
@@ -131,6 +133,9 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
         if (bc) {
             if (!DetileSceneBcMip(mip, bc->bytesPerBlock, {source + mip.sourceOffset, mip.sourceBytes},
                                  {dest, mip.linearBytes})) return false;
+        } else if (byteCube) {
+            for (unsigned face = 0; face < 6; ++face)
+                std::memcpy(dest + face * 4, source + face * 64 * 4, 4);
         } else if (linearMask) {
             if (!CopyLinearSceneRows({dest, mip.linearBytes},
                                      {source + mip.sourceOffset, mip.sourceBytes},
@@ -160,7 +165,7 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
         stageOffset += mip.linearBytes;
     }
     const uint32_t count = static_cast<uint32_t>(levels.size());
-    const uint32_t height = cube ? 6 * image.height : image.height;
+    const uint32_t height = cube || byteCube ? 6 * image.height : image.height;
     if (!AllocImage(image.width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     &slot.image, &slot.memory, 0, count)) return false;
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -194,7 +199,9 @@ bool VulkanDrawRenderer::EnsureSceneInputs(const SceneMaterial& material, const 
                 live->h != static_cast<int>(image.height)) return false;
             sceneLive_[i] = live;
             view = live->view;
-            const bool needsSwap = format == VK_FORMAT_R16G16B16A16_UNORM &&
+            const bool fullTitleHdr = (image.baseAddress >> 8) == kTitleFullHdrHostPage &&
+                format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            const bool needsSwap = (format == VK_FORMAT_R16G16B16A16_UNORM || fullTitleHdr) &&
                 image.destinationSelect == std::array<uint32_t, 4>{6, 5, 4, 7};
             if (needsSwap) {
                 if (!live->swapView) {

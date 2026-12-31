@@ -51,6 +51,12 @@ constexpr bool IsTitleActorHdrCube(const GnmImageDescriptor& image) {
         image.baseLevel == 0 && image.lastLevel == 0;
 }
 
+constexpr bool IsTitleActorByteCube(const GnmImageDescriptor& image) {
+    return image.type == 11 && image.tileMode == 8 && image.width == 1 && image.height == 1 &&
+        image.depth == 1 && image.pitch == 64 && image.dataFormat == 10 && image.numberFormat == 0 &&
+        image.baseLevel == 0 && image.lastLevel == 0;
+}
+
 struct SceneScalarSource {
     uint64_t address = 0;
     size_t bytes = 0;

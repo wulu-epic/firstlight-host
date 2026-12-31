@@ -25,6 +25,7 @@ constexpr uint8_t kUnsignedPsImage = 1;
 constexpr uint8_t kOneDimensionalPsImage = 2;
 constexpr uint8_t kVolumePsImage = 4;
 constexpr uint8_t kCubeFacesPsImage = 8;
+constexpr uint8_t kSingleTexelCubePsImage = 16;
 
 bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
@@ -93,10 +94,12 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
             (imageBinding->oneDimensional || (inst.opcode != 32 && inst.opcode != 39))) return false;
         if (imageBinding->cubeFaces && (imageBinding->volumeImage || imageBinding->oneDimensional ||
             imageBinding->unsignedImage || (inst.opcode != 32 && inst.opcode != 39))) return false;
+        if (imageBinding->singleTexelCubeFaces && !imageBinding->cubeFaces) return false;
         (*imageFlags)[i] = (imageBinding->unsignedImage ? kUnsignedPsImage : 0) |
             (imageBinding->oneDimensional ? kOneDimensionalPsImage : 0) |
             (imageBinding->volumeImage ? kVolumePsImage : 0) |
-            (imageBinding->cubeFaces ? kCubeFacesPsImage : 0);
+            (imageBinding->cubeFaces ? kCubeFacesPsImage : 0) |
+            (imageBinding->singleTexelCubeFaces ? kSingleTexelCubePsImage : 0);
         const size_t bindingIndex = static_cast<size_t>(imageBinding - iface.images.begin());
         if (declaredImages[bindingIndex] == 0) {
             for (size_t j = 0; j < declaredImages.size(); ++j) {
@@ -485,7 +488,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             const uint32_t u0 = c.VLoad(addr);
             const uint32_t u1 = oneDimensional ? c.w.ConstF32(c.tF32, 0.5f) : c.VLoad(addr + 1);
             const uint32_t uvOps[] = {u0, u1, volume ? c.VLoad(addr + 2) : 0};
-            const uint32_t uv = cubeFaces ? c.EmitCubeFaceUv(u0, u1, c.VLoad(addr + 2)) :
+            const uint32_t uv = cubeFaces ? c.EmitCubeFaceUv(u0, u1, c.VLoad(addr + 2),
+                    (imageFlags & kSingleTexelCubePsImage) != 0) :
                 c.w.EmitOp(volume ? c.tV3 : c.tV2, kOpCompositeConstruct, uvOps, coordinateCount);
             if (op == 71) {
                 const uint32_t dmask = (inst.hex >> 8) & 0xfu;
@@ -1020,8 +1024,10 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     const uint32_t outVar = stencilExport ? c.RegOutU32(iface.outputLocation) : c.RegOutV4(iface.outputLocation);
     const bool usesDepthTest = iface.reversedDepthBinding != UINT32_MAX;
     const uint32_t depthImage = usesDepthTest ? c.RegImage(iface.samplerSet, iface.reversedDepthBinding) : 0;
+    const bool usesStencilTest = iface.stencilTest.binding != UINT32_MAX;
+    const uint32_t stencilImage = usesStencilTest ? c.RegUintImage(iface.samplerSet, iface.stencilTest.binding) : 0;
     uint32_t position = 0;
-    if (iface.positionDepthAsColor || iface.fragCoordXRegister != UINT32_MAX || usesDepthTest)
+    if (iface.positionDepthAsColor || iface.fragCoordXRegister != UINT32_MAX || usesDepthTest || usesStencilTest)
         position = c.RegFragCoord();
     if (iface.positionDepthAsColor) c.psPositionDepth = position;
     uint32_t fragCoord = 0;
@@ -1136,7 +1142,7 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
             }
         }
     }
-    if (usesDepthTest) {
+    if (usesDepthTest || usesStencilTest) {
         const uint32_t coord = c.Load(position, c.tV4);
         const auto extract = [&](uint32_t vector, uint32_t component) {
             const uint32_t args[] = {vector, component};
@@ -1146,10 +1152,27 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
         const uint32_t xy[] = {c.w.EmitOp(c.tU32, kOpConvertFToU, &x, 1),
                                c.w.EmitOp(c.tU32, kOpConvertFToU, &y, 1)};
         const uint32_t pixel = c.w.EmitOp(c.tUVec2, kOpCompositeConstruct, xy, 2);
-        const uint32_t fetch[] = {c.Load(depthImage, c.tImage2D), pixel, 2, c.w.ConstU32(c.tU32, 0)};
-        const uint32_t sample = c.w.EmitOp(c.tV4, kOpImageFetch, fetch, 4);
-        const uint32_t depths[] = {extract(coord, 2), extract(sample, 0)};
-        const uint32_t passes = c.w.EmitOp(c.tBool, kOpFOrdGreaterThanEqual, depths, 2);
+        const auto mip = c.w.ConstU32(c.tU32, 0);
+        uint32_t passes = 0;
+        if (usesDepthTest) {
+            const uint32_t fetch[] = {c.Load(depthImage, c.tImage2D), pixel, 2, mip};
+            const uint32_t sample = c.w.EmitOp(c.tV4, kOpImageFetch, fetch, 4);
+            const uint32_t depths[] = {extract(coord, 2), extract(sample, 0)};
+            passes = c.w.EmitOp(c.tBool, kOpFOrdGreaterThanEqual, depths, 2);
+        }
+        if (usesStencilTest) {
+            const uint32_t fetch[] = {c.Load(stencilImage, c.tImage2DUint), pixel, 2, mip};
+            const uint32_t sample = c.w.EmitOp(c.tUVec4, kOpImageFetch, fetch, 4);
+            const uint32_t component[] = {sample, 0};
+            const uint32_t mask[] = {c.w.EmitOp(c.tU32, kOpCompositeExtract, component, 2),
+                                     c.w.ConstU32(c.tU32, iface.stencilTest.mask)};
+            const uint32_t compare[] = {c.w.EmitOp(c.tU32, kOpBitwiseAnd, mask, 2),
+                c.w.ConstU32(c.tU32, iface.stencilTest.reference & iface.stencilTest.mask)};
+            const uint32_t stencilPasses = c.w.EmitOp(c.tBool,
+                iface.stencilTest.notEqual ? kOpINotEqual : kOpIEqual, compare, 2);
+            const uint32_t both[] = {passes, stencilPasses};
+            passes = usesDepthTest ? c.w.EmitOp(c.tBool, kOpLogicalAnd, both, 2) : stencilPasses;
+        }
         const uint32_t done = c.w.Id(), reject = c.w.Id();
         const uint32_t merge[] = {done, 0};
         const uint32_t branch[] = {passes, done, reject};

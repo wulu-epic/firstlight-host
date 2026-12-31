@@ -73,6 +73,7 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
 bool RenderTitleCompositor(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleDecal(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleHdrGeometry(VulkanDrawRenderer& renderer, const DrawPlan& plan);
+bool RenderTitleActorLighting(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleDepthCopy(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool IsTitleWorldShadowDraw(const DrawPlan& plan);
 inline constexpr uint64_t TitleLayerPage(uint32_t page, uint32_t layer) {

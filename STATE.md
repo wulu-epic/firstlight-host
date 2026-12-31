@@ -5,7 +5,7 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 ## Current state
 
 - Scene branch `fix/title-background` is based on `5c5e742`.
-- G12-594 verifies the logo, labels and CONFIRM/BACK. Post Enter for Cross.
+- G12-594 verifies menu labels and CONFIRM/BACK. Post Enter for Cross.
 - G12-636 clears the sky seam with cloud back-face culling. The wedge,
   identifiable characters, and New Game underline remain open.
 ## Active investigation - title scene (Path A)
@@ -140,10 +140,10 @@ Scene color geometry:
    G12-662/663 confirm a finite position without debugger pauses. 22
    index buffers match heroine.xpps and eight match brent.xpps. G12-664
    gets on-screen vertex bounds for both. G12-665 restores UI in actor
-   mode by separating HDR and BGRA at 17d9c00. G12-666 submits both
-   actors' Vulkan materials. G12-671's exact lighting reveals a crouched
-   silhouette and G12-675 shows a second outline. G12-682 fills
+   mode by separating HDR and BGRA at 17d9c00. By G12-675, exact
+   lighting shows two indistinct outlines. G12-682 fills
    Delsin's position streams and projects his 71,364-index draw.
-   G12-685 writes native stencil to `ebb000`. Both R8 masks remain zero.
+   G12-685 writes `ebb000`. Both R8 masks are zero. G12-687's two HDR
+   actor draws change no RGB. Trace their preceding bit-3 writes.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.

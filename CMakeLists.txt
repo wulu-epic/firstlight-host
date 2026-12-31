@@ -158,6 +158,7 @@ add_library(fl_host STATIC
   src/gpu/title_scene_lighting.cpp
   src/gpu/title_scene_mesh.cpp
   src/gpu/title_hdr_geometry.cpp
+  src/gpu/title_actor_lighting.cpp
   src/gpu/title_scene_composite.cpp
   src/gpu/vulkan_draw_scene.cpp
   src/gpu/vulkan_draw_scene_feedback.cpp

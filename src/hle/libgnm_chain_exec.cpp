@@ -456,7 +456,8 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
                                          plan.sampledSurfacePage, plan.depthWritePage, plan.psProgramAddress};
             continue;
         }
-        if (rendered < kMaxPasses && fl::gpu::RenderTitleHdrGeometry(renderer, plan)) {
+        if (rendered < kMaxPasses && (fl::gpu::RenderTitleHdrGeometry(renderer, plan) ||
+                (publishedTitleLighting && fl::gpu::RenderTitleActorLighting(renderer, plan)))) {
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kSceneGeometry),
                                          plan.sampledSurfacePage, plan.mrtBasePage, plan.psProgramAddress};
             continue;

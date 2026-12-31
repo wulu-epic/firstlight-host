@@ -96,6 +96,8 @@ to the scene's R8_UINT input at `ebb000`.
 The cube-backed actor materials sample all six native 8x8 HDR faces.
 At guest `17d9c00`, the host keeps distinct chain targets for the 960x540
 RGBA16F pass, the 1920x1080 RGBA16F pass, and the 1920x1080 BGRA8 writer.
+When the exact lighting diagnostic publishes full-resolution HDR, the
+paired actor draws replay against scene depth and stencil.
 
 | Flag | Read site | Effect |
 | --- | --- | --- |

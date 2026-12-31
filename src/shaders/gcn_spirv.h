@@ -26,6 +26,7 @@ struct PsResourceBinding {
     bool oneDimensional = false;  // one-row host view with a fixed V coordinate
     bool volumeImage = false;
     bool cubeFaces = false;  // six 8x8 faces in one vertically stacked host image
+    bool singleTexelCubeFaces = false;
 };
 
 struct GcnSpirvIntr {
@@ -40,6 +41,12 @@ struct GcnSpirvIntr {
     uint32_t fragCoordXRegister = UINT32_MAX;  // XY inputs occupy adjacent VGPRs.
     // Read-only, single-sample GREATER_EQUAL test against a matching R32F depth image.
     uint32_t reversedDepthBinding = UINT32_MAX;
+    struct StencilTest {
+        uint32_t binding = UINT32_MAX;
+        uint8_t reference = 0;
+        uint8_t mask = 0xff;
+        bool notEqual = false;
+    } stencilTest;
     // When supplied, every referenced IMAGE_SAMPLE operand needs its
     // own mapping. Empty spans keep the movie's single host image.
     std::span<const PsResourceBinding> images{};

@@ -139,6 +139,11 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
         if (psIface->positionDepthAsColor) ifaceHash = Mix(ifaceHash, 0x44505448u);
         if (psIface->stencilReplaceByte != UINT32_MAX)
             ifaceHash = Mix(Mix(ifaceHash, 0x53544e43u), psIface->stencilReplaceByte);
+        if (psIface->stencilTest.binding != UINT32_MAX) {
+            const auto& test = psIface->stencilTest;
+            ifaceHash = Mix(Mix(ifaceHash, 0x53544e54u), test.binding);
+            ifaceHash = Mix(ifaceHash, test.reference | (uint32_t{test.mask} << 8) | (uint32_t{test.notEqual} << 16));
+        }
         if (psIface->fragCoordXRegister != UINT32_MAX)
             ifaceHash = Mix(ifaceHash, psIface->fragCoordXRegister);
         ifaceHash = Mix(ifaceHash, psIface->zeroDepthEqual ? 1u : 0u);
@@ -169,6 +174,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
             ifaceHash = Mix(ifaceHash, image.oneDimensional ? 1u : 0u);
             ifaceHash = Mix(ifaceHash, image.volumeImage ? 1u : 0u);
             if (image.cubeFaces) ifaceHash = Mix(ifaceHash, 1u);
+            if (image.singleTexelCubeFaces) ifaceHash = Mix(ifaceHash, 2u);
         }
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->samplers.size()));
         for (const auto& sampler : psIface->samplers) {

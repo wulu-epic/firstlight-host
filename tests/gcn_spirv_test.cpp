@@ -1314,6 +1314,19 @@ TEST(gcn_spirv_ps_exports_the_stencil_replacement_as_an_unsigned_byte) {
     CHECK(storesReplacement);
 }
 
+TEST(gcn_spirv_ps_can_test_an_unsigned_stencil_input_before_writing_color) {
+    const uint32_t code[] = {0xf800180fu, 0, 0xbf810000u};
+    GcnInst insts[64];
+    CHECK_EQ(DecodeAll(code, 3, insts), 1u);
+    GcnSpirvIntr iface;
+    iface.stencilTest = {.binding = 3, .reference = 1, .mask = 9, .notEqual = true};
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 1, iface, &module));
+    CHECK(HasOpWord(module, 95));  // OpImageFetch
+    CHECK(HasOpWord(module, 171)); // OpINotEqual
+    CHECK(HasOpWord(module, 252)); // OpKill
+}
+
 TEST(gcn_spirv_rejects_unknown_opcode) {
     // VOP3 350 (v_cvt_pk_u8_f32) is outside the PS subset.
     static const uint32_t code[] = {

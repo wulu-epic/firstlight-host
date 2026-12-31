@@ -58,11 +58,12 @@ bool GcnSpirvCtx::EmitCubeCoordinate(const GcnInst& inst) {
     return true;
 }
 
-uint32_t GcnSpirvCtx::EmitCubeFaceUv(uint32_t u, uint32_t v, uint32_t face) {
+uint32_t GcnSpirvCtx::EmitCubeFaceUv(uint32_t u, uint32_t v, uint32_t face, bool singleTexel) {
     const auto one = w.ConstF32(tF32, 1.f);
     const auto lo = w.ConstF32(tF32, 0.5f / 8);
     const auto hi = w.ConstF32(tF32, 1.f - 0.5f / 8);
     const auto faceCoordinate = [&](uint32_t coordinate) {
+        if (singleTexel) return w.ConstF32(tF32, 0.5f);
         const uint32_t shift[] = {coordinate, one};
         return ExtInst3(tF32, kGlslFClamp, w.EmitOp(tF32, kOpFSub, shift, 2), lo, hi);
     };
