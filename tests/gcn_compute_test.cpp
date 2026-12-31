@@ -352,3 +352,21 @@ TEST(gcn_vertex_fetch_decodes_title_packed_attributes_and_selectors) {
     CHECK_EQ(vertices[0].position[2], 0x3f800000u);
     CHECK_EQ(vertices[0].position[3], 0xbf800000u);
 }
+
+TEST(gcn_vertex_fetch_sign_extends_packed_16bit_indices) {
+    const uint32_t program[] = {
+        0xe00c2000, 0x80000100, // buffer_load_format_xyzw v[1:4], v0, s[0:3]
+        0xf80008cf, 0x04030201,
+        0xbf810000,
+    };
+    auto plan = Plan();
+    plan.userData = {0x1000, 0x00080000, 1, 0x00065fac}; // 16_16_16_16 SINT
+    Memory memory;
+    memory.data = {0x80007fff, 0x0001ffff};
+    std::array<fl::shaders::VertexExports, 1> vertices{};
+    CHECK(fl::shaders::ExecuteGcnVertex(program, plan.userData, 0, vertices, memory).failure == nullptr);
+    CHECK_EQ(vertices[0].position[0], 0x00007fffu);
+    CHECK_EQ(vertices[0].position[1], 0xffff8000u);
+    CHECK_EQ(vertices[0].position[2], 0xffffffffu);
+    CHECK_EQ(vertices[0].position[3], 1u);
+}

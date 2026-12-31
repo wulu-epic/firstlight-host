@@ -185,6 +185,7 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
     uint32_t memoryWords;
     unsigned format = 0;
     bool uint16 = false;
+    bool sint16x4 = false;
     bool store;
     if (typed) {
         words = (i.opcode & 3) + 1;
@@ -193,12 +194,13 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
             (descriptor[3] >> 15) & 15;
         const unsigned number = i.encoding == InstEncoding::MTBUF ? i.mtbufNfmt : (descriptor[3] >> 12) & 7;
         uint16 = format == 2 && number == 4;
+        sint16x4 = format == 12 && number == 5;
         constexpr unsigned components[] = {0, 0, 1, 0, 1, 2, 0, 0, 0, 4, 4, 2, 4, 3, 4, 0};
-        if (components[format] < words) return false;
-        if (((format == 2 || format == 5) && !uint16 && (store || number != 7)) ||
+        if (components[format] < words ||
+            ((format == 2 || format == 5) && !uint16 && (store || number != 7)) ||
             (format == 9 && (store || number != 1)) ||
             (format == 10 && (store || number != 0)) ||
-            (format == 12 && (store || number != 6))) return false;
+            (format == 12 && (store || (!sint16x4 && number != 6)))) return false;
         memoryWords = (format == 2 || format == 5 || format == 9 || format == 10)
             ? 1 : format == 12 ? 2 : words;
     } else if (atomic) {
@@ -279,14 +281,16 @@ bool Wave::MemoryOp(const GcnInst& i, Transaction& transaction) {
                 const uint32_t packed[] = {values[0], values[1]};
                 for (uint32_t k = 0; k < 4; ++k) {
                     const auto half = static_cast<int16_t>(packed[k / 2] >> ((k % 2) * 16));
-                    values[k] = Bits((2.0f * half + 1.0f) / 65535.0f);
+                    values[k] = sint16x4 ? static_cast<uint32_t>(half)
+                                         : Bits((2.0f * half + 1.0f) / 65535.0f);
                 }
             }
             for (unsigned k = 0; k < words; ++k) {
                 if (i.encoding == InstEncoding::MUBUF && (format == 2 || format == 9 || format == 12)) {
                     const unsigned select = (descriptor[3] >> (k * 3)) & 7;
                     if (select == 2 || select == 3) return false;
-                    v[data + k][lane] = select >= 4 ? values[select - 4] : uint16 ? select : Bits(static_cast<float>(select));
+                    const uint32_t constant = uint16 || sint16x4 ? select : Bits(static_cast<float>(select));
+                    v[data + k][lane] = select >= 4 ? values[select - 4] : constant;
                 } else {
                     v[data + k][lane] = values[k];
                 }

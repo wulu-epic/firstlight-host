@@ -425,6 +425,22 @@ TEST(chain_route_ldr_combine_uses_measured_descriptor_table) {
     CHECK(RouteChainPass(plan).cls == ChainPassClass::kUnknown);
 }
 
+TEST(chain_route_title_hdr_and_ldr_writers_use_distinct_targets) {
+    using namespace fl::gpu;
+    uint32_t fillUd[16] = {0x1000, 0x00100000, 1, 0x20077fac};
+    auto fill = PlanWithPs(kLdrFillPs, fillUd);
+    fill.mrtBasePage = 0x17d9c00;
+    fill.color0.info = 0x40f30;
+    fill.color0.width = 1920;
+    fill.color0.height = 1080;
+    fill.colorTargetMask = 0xf;
+    const auto hdr = RouteChainPass(fill);
+    CHECK(hdr.cls == ChainPassClass::kBufferFill);
+    CHECK_EQ(hdr.targetPage, 0x3017d9c00ull);
+    fill.color0.info = 0x8828;
+    CHECK_EQ(RouteChainPass(fill).targetPage, 0x17d9c00ull);
+}
+
 TEST(chain_route_display_writer_accepts_both_boot_identities) {
     using namespace fl::gpu;
     // G12-329 draw=4 (PS16da88700): the 1799f00 entry + the 06500000

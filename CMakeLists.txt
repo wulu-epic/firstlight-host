@@ -241,6 +241,8 @@ add_executable(fl_tests
   tests/safe_read_test.cpp
   tests/sse4a_test.cpp
   tools/flboot/sse4a.cpp
+  tests/title_solver_ratio_test.cpp
+  tools/flboot/title_solver_ratio.cpp
   tests/tls_template_test.cpp
   tests/tp_heal_test.cpp
   tests/tp_shim_test.cpp
@@ -345,6 +347,7 @@ target_link_libraries(flpkg PRIVATE fl_host)
 
 add_executable(flboot
   tools/flboot/main.cpp
+  tools/flboot/title_solver_ratio.cpp
   tools/flboot/crash_diag.cpp
   tools/flboot/sse4a.cpp
   tools/flboot/thread_dump.cpp

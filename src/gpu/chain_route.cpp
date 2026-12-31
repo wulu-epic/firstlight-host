@@ -65,7 +65,8 @@ constexpr size_t kVideoScalarBytes = 256;
 
 ChainRoute RouteChainPass(const DrawPlan& plan) {
     ChainRoute route{};
-    route.targetPage = plan.mrtBasePage;
+    route.targetPage = TitleFullHdrTargetPage(plan.mrtBasePage, plan.color0.width, plan.color0.height,
+        ((plan.color0.info >> 2) & 31u) == 12 && ((plan.color0.info >> 8) & 7u) == 7);
     const auto ud = std::span(plan.userDataPs).first<16>();
     if (plan.psProgramAddress == kTitleHdrPostPs && plan.vsProgramAddress == 0x16da9d300ull &&
         plan.kind == DrawKind::Auto && plan.primitiveType == 4 && plan.vertexCount == 3 &&
@@ -128,7 +129,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
         route.texHeight = src->height;
         route.texSwapRedBlue = swap;
         route.cls = ChainPassClass::kHdrComposite;
-        route.inputPage = src->baseAddress >> 8;
+        route.inputPage = TitleFullHdrTargetPage(src->baseAddress >> 8, src->width, src->height,
+            src->dataFormat == 12 && src->numberFormat == 7);
         route.scalarAddr = scalar->baseAddress;
         route.scalarBytes = static_cast<size_t>(scalar->ByteSize());
         return route;
@@ -382,7 +384,7 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
                 ((plan.color0.info >> 2) & 31u) != 12 ||
                 ((plan.color0.info >> 8) & 7u) != 7) return route;
             route.cls = ChainPassClass::kAtlasHdr;
-            route.inputPage = tex->baseAddress >> 8;
+            route.inputPage = TitleFullHdrTargetPage(tex->baseAddress >> 8, tex->width, tex->height, true);
             route.texWidth = tex->width;
             route.texHeight = tex->height;
             route.texSwapRedBlue = swap;
@@ -445,7 +447,8 @@ ChainRoute RouteChainPass(const DrawPlan& plan) {
             const bool halfResInput = page == kTitleHalfResGuestPage &&
                 src->width == 960 && src->height == 540 &&
                 src->dataFormat == 12 && src->numberFormat == 7;
-            route.inputPage = halfResInput ? kTitleHalfResHostPage : page;
+            route.inputPage = halfResInput ? kTitleHalfResHostPage :
+                TitleFullHdrTargetPage(page, src->width, src->height, src->dataFormat == 12 && src->numberFormat == 7);
             // The texture path: when the sampled page is not a live
             // chain target the executor uploads the guest texture
             // (the atlas law) - eb2000, the UI's static texture

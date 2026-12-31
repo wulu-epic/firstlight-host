@@ -436,7 +436,8 @@ bool VulkanDrawRenderer::EnsureDisplayCopyInputs(const ChainRoute& route,
             job_.failureStage = "copy slot format";
             return false;
         }
-        const uint64_t page = titlePost && i == 0 ? route.inputPage : d.baseAddress >> 8;
+        const uint64_t page = titlePost && i == 0 ? route.inputPage :
+            TitleFullHdrTargetPage(d.baseAddress >> 8, d.width, d.height, format == VK_FORMAT_R16G16B16A16_SFLOAT);
         auto* live = FindChainTarget(page);
         const bool liveOk = !volumeDepth && live != nullptr && live->valid &&
                             page != job_.chainTargetPage &&
@@ -907,7 +908,8 @@ bool VulkanDrawRenderer::EnsureDisplayWriterInputs(const DrawPlan& plan,
             job_.failureStage = "writer slot format";
             return false;
         }
-        const uint64_t page = d.baseAddress >> 8;
+        const uint64_t page = TitleFullHdrTargetPage(d.baseAddress >> 8, d.width, d.height,
+            format == VK_FORMAT_R16G16B16A16_SFLOAT);
         auto* live = FindChainTarget(page);
         // Never sample the pass's own output (a write-after-write
         // hazard); such a slot falls back to the owned upload.

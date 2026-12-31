@@ -3174,6 +3174,18 @@ play through the landed libvideodec HLE.
 
 ## Recent Log
 
+**G12-655..658 recover character draw submission in a scoped trial.**
+The physics integrator turns zero incoming velocity into an off-world
+transform after its normalization ratios become NaN. Neutralizing those
+ratios while the diagnostic watch is attached preserves the placement
+and brings back both character meshes. Skinning and Vulkan replay remain
+open. See the title foreground evidence ledger.
+
+**G12-639..654 trace the missing title foreground.** The sky seam fix
+still holds. The shadow shader ends with zero R8 coverage, and the
+character's valid initial placement is overwritten during the guest
+physics step. See the latest title-scene evidence ledger.
+
 **2026-12-27 - G12-496 presents interactive menu controls.** The glyph
 shader receives the guest's fragment X/Y inputs. The owned window displays
 the `PRESS` and Cross prompt. Cross opens New Game difficulty selection,
@@ -8315,3 +8327,55 @@ CB_COLOR5 snapshot and V_LOG_F32 absolute-source coverage.
 | G12-634 character check | Depth, C0 and HDR previews isolate a slab, arches and smaller fragments in x=1088..1920, y=706..1080. Luna cannot identify either character. G12-633 shows successful opens and reads for heroine.xpps and brent.xpps, which do not establish actor mesh submission. | Inventory the unhandled compute and compare its actual output consumers with the draw packets. |
 
 | G12-638 | Queue trace captures 15c663600, 15c662700, 15c676a00 and 15c66de00 with one 64-lane workgroup and shared buffer descriptors. The zero-count 16dab7f00 HDR draw is still present. No direct match to a character vertex draw has been established. | FACT. Follow the output buffers into their actual draw consumers before admitting new compute replay. |
+
+| G12-634 foreground material check | With depth >0.00741 and RGB exactly zero after the native lighting probe, 104,274 pixels remain black. Only 977 have zero C0 RGB. All 104,274 have nonzero RGB in both C1 and C2. Luna’s depth and C0 previews show the same slab and arches without identifiable characters. | FACT. Trace the lighting inputs and shadow exports for the dark geometry. Find character coverage independently. |
+
+| G12-637 / G12-638 cross-check | The HDR rectangle draw pair 16daa8800/16dab7f00 reads args ee258100 (0,1,0,0). Its VS table uses ed558000, ee158100 and the same f12582 image seen on the skipped compute chain. G12-625 records narrow, low-index bounds for each of the six unmatched scene C0 variants. | FACT. The compute work has a concrete rectangle-draw consumer. These captures do not identify a character-mesh consumer. |
+
+| G12-639 | Luna's difficulty comparison against G12-636 shows the same skyline, menu, foreground wedge and absence of recognizable characters. The indirect HDR rectangle again reads (0,1,0,0), this time from f0058100. The shadow shader's d422 pre-pack V0 is NaN on 765,993/1,353,486 active lanes in the two slices and has no finite nonzero values. Both real R8 slices are zero. | FACT. The first mask failure is upstream of format conversion and publication. |
+
+| G12-640 | Diagnostic fused lowering for the mask's MAD and MAC operations yields finite early cascade taps and downstream accumulation at d388. Pre-pack V0 at d422 is finite but zero on all 866,817/1,529,587 active lanes, while V33 has nonzero values on every measured lane. Both R8 slices remain zero. | The arithmetic change alone cannot fix the mask. Isolate the final d418/d420 operations and execution masks. |
+
+| G12-641/G12-643 indexed mesh provenance | All 62 index samples from 24 distinct traced indexed bindings match world_title.xpps at the same guest-address-to-file offset. This includes every previously unmatched C0 variant, including the short draws. No tracked indexed C0 draw points to a separate character mesh. Luna finds no actor-specific draw in the other scene plans and no change in the exact lit or default captures. | FACT. Check whether another command stream supplies character geometry before modifying material bindings. |
+
+| G12-641/G12-643 shadow terminal | Separate d418 inspection shows active values, but the d420 variant reports no active lanes. The G12-643 combined draw records both destinations at d422 and filters by the restored EXEC. All 866,431/1,528,544 measured lanes retain both sentinels and V0 is zero. | FACT for the lanes included in the combined probe. This does not establish what happens on lanes masked at d422. The mask is still zero in the normal R8 pass. |
+
+| G12-643 guest title branch | Ghidra's read-only query succeeds. The title state-7 caller takes the explicit world_title load path through 005cbd50 when the byte at 00ef8f18 is set. It was 1 in the live guest. Both heroine.xpps and brent.xpps register successful chunk-read callback returns on G12-639. | FACT. Title-world selection and file reads do not establish character-object creation or draw submission. |
+
+| G12-644/G12-645 PM4 stream check | The flip stream shows 31 direct command buffers in sampled difficulty frames. The probe reports no graphics IB or constant IB candidates, and the existing kick walker reports no draw packets. An uncapped shape census sees 25 distinct kick dispatches, each 1×1×1 with 64 lanes. | No evidence of a missed nested draw in those streams. Trace guest actor-object registration after the successful asset reads before changing the PM4 walker. |
+
+| G12-646 shadow pipeline A/B | Vulkan pipeline optimization disabled only for the shadow-mask PS in this run. Restricting the diagnostic to depth >0.00741, d207 still produces 226,801 slice-1 NaNs with finite observed inputs. Neither R8 slice contains a nonzero texel. | The Vulkan disable-optimization flag does not resolve the failure. Remove the probe. |
+
+| G12-647 connected foreground components | The 30,060-index world mesh contains 25 connected components. Luna identifies its paired 1,653-vertex components as curved arches in the lower-right wedge and the two 957-vertex components near their bases. Neither pair resembles a person. Local evidence: g12_647_window/world_components.png and g12_647_components.txt. | FACT for the inspected mesh and frame. |
+
+| G12-648 shadow arithmetic A/B | Two explicitly rounded FMA operations remove the measured nonfinite d207 result in both slices. Native d422 V0 still has no finite nonzero values and both R8 masks are zero. | The downstream failure survives the two-round arithmetic variant. Remove the probe. |
+
+| G12-648 actor placement | Ghidra identifies FUN_005d47f0 as transition state 0x17's placement path. It resolves the player slot through FUN_004577c0, then passes a position to FUN_0068e780. Reading the live slot 0 holder and its native adjustor thunk resolves a type-8 actor with no parent and XYZ all 1.8446744e21 at +0x120. | FACT for the player slot. Establish when the sentinel is assigned and whether the missing title figures are separate actors before changing placement. |
+
+| G12-649/G12-650 actor position writer | After native placement, the type-8 player is at (-76.39, 0, 27.25). The live watch next records (-51, -80.0791, 52.724), followed by the large position at guest FUN_006977c0. That code copies the selected physics transform through FUN_00028eb0, whose scale is 100. At difficulty the type-8 body in slot 8 and the type-7 body in slot 15 each hold the same 1.8446744e19 raw XYZ. Evidence: g12_650_actors.log and g12_650_writer.log. | FACT. The sentinel comes from the guest body table after initial placement. Watch the raw body slot to find the writer and establish whether it is deliberate parking or a missing update. |
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| The solver receives an out-of-range transform for both character bodies | Slot 8 is valid through native placement. The solver overwrites it with 1.8446744e19 per axis. Slot 15 holds the same value. | The same sentinel could be an intentional parking position. | Read the originating solver record and trace its writer before the writeback. | Identify the first producer of the sentinel and its body-state predicate. | One targeted live boot per writer. |
+
+| Run | Evidence | Status |
+| --- | --- | --- |
+| G12-651 | A hardware watch on slot 8 confirms the first bad raw write is guest 00a3e831, in FUN_00a3db90. The post-store RIP is 00a3e836. The stack passes through FUN_0087a290 (TtPhysics/TtSolve) and the engine worker. A preceding writer still supplies (-0.51,-0.800791,0.52724). | FACT. Trace the source solver position used at 00a3e161 and the correction subtracted before the writeback. |
+| G12-652..654 | The writeback copies an already invalid solver transform. Watching the source motion (index 2, 128-byte records) catches the first bad write at guest 00a5480c in FUN_00a53690 (TtSubIntegrateLast). The fourth-lane and XYZ coordinates are all 1.8446744e19. The integration step is 0.0666667, while the computed velocity used in the position update is 2.76701e20 in all lanes. | FACT. Compare the integration input buffers at entry and find where the velocity originates. |
+
+| Cause | Supporting | Contradicting | Test | Expected | Cost |
+| --- | --- | --- | --- | --- | --- |
+| Unordered normalization ratios move stationary bodies off-world | G12-655 has finite placement and zero motion input. G12-656 sees NaN multiplication operands and a finite positive clamp bound. | The G12-657 single-constant experiment made no difference. | Replace only NaN inputs to the ratio minimum with 1 while watching the placed player. | The player stays finite during the trial and previously culled character draws appear. | One live boot with a scoped hardware execution watch. |
+| Restored character draws stop at host vertex fetch | G12-658 character index buffers resolve to two character packages. The diagnostic interpreter stops at inlined d13 for the main skinned family. | Some other character variants run to completion with no positive clip W. | Measure the d13 resource descriptor and compare decoded vertex outputs to the camera. | Identify the fetch encoding and the first usable bounds for each character. | One sustained live boot and a synthetic shader regression. |
+
+| Run | Evidence | Status |
+| --- | --- | --- |
+| G12-655/656 | Motion 2 enters the integrator with zero velocity and a finite transform. By guest 00a54423, XMM9/XMM10 have NaNs, XMM14 was the zero base velocity, and the clamp bounds were +/-2.76701e20. The ratio minimum at 00a5424b feeds the multiply at 00a543fb. The minimum at 00a54412 substitutes its positive clamp operand for NaN. | FACT from the live registers and guest instructions. |
+| G12-657 | Process-only redirection of the constant load at 00a53708 to an existing positive value does not prevent the bad transform. | REJECTED. No source or game file change. |
+| G12-658 | A process-only watch at 00a5424b changes NaN operands to 1 for the SIMD group containing motion 2. Eight substitutions recorded. The player remains at (-51,-80.0791,52.724) until the watch detaches, then returns to 1.8446744e21. Distinct indexed scene variants with at least 750 indices increase from 4 to 156. Two independent live index byte ranges from each of 30 captured buffers match at the same file displacement: 22 in heroine.xpps, eight in brent.xpps. The index match report and actor and writer logs are under F:/firstlight-title-validation/logs. | FACT. Both character asset families reach guest draw submission. The early skin shader trace stops at inlined d13 (`80060c00e00c2000`). |
+| G12-658 presentation | Luna sees yellow filling the captured window, with the earlier right-hand arches and no figure silhouette. The logger shows unmatched guest draw plans for both character families and no corresponding host pipeline or world mesh entry. | FACT. Visual regression in this trial. The frames do not verify character rendering or a wedge fix. |
+| G12-659..662 inline trial | G12-659 hits the TLS reservation before entry. G12-660/661 edit the initial probe mapping, which the real bring-up replaces. G12-662 waits for the real-entry log and verifies the branch and guard bytes by reading the live process. The player stays at (-51,-80.0791,52.724) across difficulty, and both sets of actor draws appear without debugger stops. | FACT. The bridge preserves the two source registers. The tested mechanism is local to the solver ratio operation. |
+| G12-663 | The host build installs the guard before guest entry and retains the finite placement. The d13 buffer fetch reads a 20-byte stride with descriptor type 12/5 (16_16_16_16 SINT). All 24 samples agree on the type. The synthetic fetch test fails at that instruction on the old interpreter. | FACT. Add signed element widening and replay to find the next rejected instruction. |
+| G12-664 skinning | Signed widening passes the synthetic regression. Live Fetch mesh `15b1f2400` emits NDC x=0.731756..0.802963, y=0.015489..0.0777142, and `15b1f1500` puts another piece at x=0.554857..0.782946. Delsin package draw `158c0a300` emits x=0.366616..0.733276, y=-1.05592..0.169318. Some variants still stop at PARAM8. The 43,422- and 37,191-index variants have max indices 10473 and 11158. | FACT. Both packages now have on-screen vertex exports. Vulkan material replay and some larger vertex batches are still open. |
+| G12-662..664 presentation | Luna confirms mostly black frames despite successful flips. The shared compositor readback errors are also present in G12-657. The first discriminating host failure is `16da88700`: `[chain-target] failed reason=mismatch page=17d9c00 fmt=44`, then the executor breaks before the UI draws. A previous 1920x1080 RGBA16F clear uses the same guest page as the BGRA writer. | FACT. Distinguish the full HDR, half HDR and full BGRA targets. |
+| G12-665 | The full-res HDR alias regression test passes. The actor stays finite. Writer `16da88700` executes its second export to `188b600` again. `16da89000` glyphs and `1600cda00` art submit successfully on the same path. Luna confirms the menu, skyline and sky across all three difficulty captures. The lower-right black wedge and lack of identifiable figures persist. | FIX VERIFIED for the chain abort. Character materials and foreground lighting remain open. |

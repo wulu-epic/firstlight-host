@@ -141,8 +141,10 @@ VulkanDrawRenderer::ChainPassResult VulkanDrawRenderer::TryRenderChainPass(
         (job_.quad.sceneMaterial && (job_.quad.sceneMaterial->fullscreen ||
                                     route.cls == ChainPassClass::kSceneComposite ||
                                     route.cls == ChainPassClass::kSceneGeometry));
+    const auto targetPage = useRouteTarget && route.targetPage ? route.targetPage : plan.mrtBasePage;
     job_.chainTargetPage = IsTitleHalfResWriter(plan) ? kTitleHalfResHostPage :
-        (useRouteTarget && route.targetPage) ? route.targetPage : plan.mrtBasePage;
+        TitleFullHdrTargetPage(targetPage, job_.width, job_.height,
+            ((plan.color0.info >> 2) & 31u) == 12 && ((plan.color0.info >> 8) & 7u) == 7);
     job_.route = route;
   }
   if (PostJob()) return ChainPassResult::kRendered;
@@ -171,7 +173,7 @@ bool VulkanDrawRenderer::ChainReadback(uint64_t targetPage, void* outBgra,
     job_ = Job{};
     job_.kind = InputKind::ChainRead;
     job_.chainTargetPage = targetPage == kTitleHalfResGuestPage && w == 960 && h == 540
-        ? kTitleHalfResHostPage : targetPage;
+        ? kTitleHalfResHostPage : TitleFullHdrTargetPage(targetPage, w, h, bytes == uint64_t{w} * h * 8);
     job_.width = w;
     job_.height = h;
     job_.outBgra = outBgra;

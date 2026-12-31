@@ -4,26 +4,16 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 
 ## Current state
 
-- Scene fixes are in `fix/title-background` from `main` at `5c5e742`.
-- The game reaches PRESS X and the difficulty menu. Cross is Enter via
-  `PostMessage` to the owned game window. Up changes Normal to Easy.
-  G12-594 shows the neon logo, readable difficulty labels and
-  CONFIRM/BACK hints. Luna confirmed the owned window and lit flip.
+- Scene fixes are in `fix/title-background`, based on `main` at `5c5e742`.
+- G12-594 verifies the logo, difficulty labels and CONFIRM/BACK. Post Enter
+  to the window for Cross. Up changes Normal to Easy.
 - G12-636 retains the skyline and clears the hard sky seam by honoring
   cloud back-face culling. Luna confirms the foreground wedge and
   characters remain unresolved. The New Game underline remains absent.
-- The performance work is parked. G12-527 measured the existing tier-2
-  chain path. G12-528 corrected referenced image view lifetime; no
-  render or timing tuning is part of the current scene investigation.
-
 ## Active investigation - title scene (Path A)
 
-The title world streams fully and the completion callback fires. The
-three request slots at step=0/result=0 are the reset table after the
-PSARC mounts. The loader advances 2 -> 3 -> 4. This is established in
-G12-528 run22. Earlier parked-gate and intro-black hypotheses are closed
-for boot. Run3's separate New Game transition still needs independent
-verification if it becomes a user priority.
+G12-528 run22 confirms streaming, the completion callback and loader states
+2 -> 3 -> 4. The three zero slots are the reset table. See run3 for New Game.
 
 The half-res path is now measured on the same Vulkan queue:
 
@@ -45,9 +35,7 @@ Scene color geometry:
 
 - The original 18- and 504-index replays write 2,724 RGB pixels to
   `17a1f00` and corresponding depth to `eb2000`. The coverage is in
-  the lower-right corner. The corrected eight-byte-per-pixel compositor
-  census also sees 2,724 occupied `17a1f00` pixels. The old four-byte
-  census failed its readback for that surface.
+  the lower-right corner. The eight-byte compositor readback matches.
 - The engine submits additional indexed draws with color1 `17a1f00`
   active, including 246, 480, 684, 1,101 and 30,060 indices. G12-533
   logs the 30,060-index color draw as VS `15c665400`, PS `15c673e00`,
@@ -63,14 +51,8 @@ Scene color geometry:
 - The 30,060-index depth-only counterpart now reaches the actual shadow
   target. G12-538 measures six samples at `1846000` and verifies that
   growing the vertex buffer no longer destroys an aliased view twice.
-- G12-539 identifies `17b1e00` as MRT3 on the indexed scene draws. G12-540
-  replays that export for the two small meshes. The compositor input
-  census now reads 2,724 pixels at slot 56, matching the RGB readback.
-  Luna confirms the G12-540 difficulty screen still lacks the 3D scene.
-- G12-541 adds the 12-index BC3 mesh. MRT1, MRT3 and depth now reach
-  5,038 nonzero pixels. Compositor slots 40 and 56 both read the result.
-  G12-542 repeats with 5,014 pixels confined to the lower-right part of
-  the image. The full logo remains visible.
+- G12-539..542 bind and replay MRT3 and the 12-index BC3 mesh. MRT1,
+  MRT3 and depth reach 5,038 pixels, confirmed at compositor slots 40/56.
 - G12-543 binds the large draw's materials and measures 48,899 RGB pixels
   in each of `17a1f00` and `17b1e00`. The fullscreen compositor now
   binds the scene inputs and publishes all three attachments through
@@ -132,20 +114,36 @@ Scene color geometry:
 ## Next actions
 
 1. Both `1882400` masks submit and read zero with valid `1800f00`
-   cascades. G12-615 catches a NaN at d207 with three finite inputs
-   and EXEC active. G12-618's fused experiment makes the first two
-   cascade taps finite, while the R8 exports remain zero. G12-619
-   applies the guest's DX10 clamp state and repeats the baseline.
-2. G12-629 confirms skyline color in the native d120 sample of
-   `15ffbdc00`. G12-631 identifies its d200 MRT5 target as the main
-   HDR page `17c9d00`. G12-632 replays the export, writes RGB to
-   1,845,510 pixels, and shows the city in `difficulty_15.png`.
-3. G12-634 brackets the cloud passes on one difficulty frame. The
+   cascades. G12-639 finds NaNs in pre-pack V0 at d422. G12-640
+   makes the taps and accumulator finite with diagnostic fused MADs
+   and MACs, but V0 is still zero. G12-643's combined probe shows both
+   final MAD destinations unwritten in the lanes active after the
+   d422 EXEC restore. G12-646 repeats the NaNs with optimization
+   disabled. G12-648 removes them with two explicit rounding stages
+   and still gets zero R8. Inspect lane masks before export.
+2. G12-629..633 restore the skyline via MRT5 to `17c9d00`. G12-634
+   brackets the cloud passes on one difficulty frame. The
    wedge precedes all three draws, and the upper-right seam first
    appears in cloud draw 2 (input `15cfd74`). G12-636 honors the
    captured raster state. G12-634 lights 124,294 of 228,568 wedge
    geometry pixels. G12-637 broader culling leaves the wedge unchanged.
-   G12-638 logs guest workgroups and buffers. Actor draw identity is open.
+   104,274 depth-positive pixels still have zero lit HDR RGB. Only 977
+   lack C0 RGB, and all have C1 and C2 RGB. Check the shadow export and
+   lighting inputs.
+3. G12-637/638 match skipped compute buffers to a
+   zero-count HDR rectangle. G12-643 matches all 24 traced indexed
+   scene bindings to world_title.xpps. G12-645 observes no indirect
+   buffers in the sampled difficulty flip stream and no draw packets
+   in the kick stream. G12-647 identifies the large mesh as curved
+   foreground geometry. G12-650 watches the type-8 player get a real
+   placement and then inherit the sentinel from physics slot 8. The
+   type-7 body in slot 15 also has it. G12-655/656 trace zero input
+   velocity to NaN ratios and a positive clamp bound. In G12-658 a
+   process-only ratio repair keeps placement finite until it detaches.
+   G12-662/663 confirm a finite position without debugger pauses. 22
+   index buffers match heroine.xpps and eight match brent.xpps. G12-664
+   gets on-screen vertex bounds for both. G12-665 restores late UI
+   replay in actor mode by separating full-size HDR and BGRA at 17d9c00.
+   Set `FL_G12_TITLE_ACTORS=1`. Bind the first two actor materials.
 
-See `docs/diagnostics.md` for flags and
-`F:/firstlight-title-validation/logs` for live evidence.
+See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.

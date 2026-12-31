@@ -247,8 +247,6 @@ public:
     bool Publish() {
         constexpr uint64_t hdrPage = 0x17c9d00;
         constexpr uint64_t hdrScratch = 0x2017c9d00ull;
-        constexpr uint64_t alternateGuest = 0x17d9c00;
-        constexpr uint64_t alternateHost = 0x3017d9c00ull;
         constexpr auto format = VK_FORMAT_R16G16B16A16_SFLOAT;
         const auto upload = [&](uint64_t page, const Surface& surface) {
             const bool uploaded = renderer_.ChainUploadTarget(
@@ -258,10 +256,10 @@ public:
             return uploaded;
         };
         const auto main = images_.find({hdrPage << 8, format});
-        const auto alternate = images_.find({alternateGuest << 8, format});
+        const auto alternate = images_.find({kTitleHalfResGuestPage << 8, format});
         const bool haveMain = main != images_.end() && main->second.stores != 0;
         if (haveMain && !upload(hdrScratch, main->second)) return false;
-        if (alternate != images_.end() && alternate->second.stores && !upload(alternateHost, alternate->second))
+        if (alternate != images_.end() && alternate->second.stores && !upload(kTitleFullHdrHostPage, alternate->second))
             return false;
         if (!guest_.Commit(writes_)) {
             FL_LOG("[title-lighting-image] guest write rejected address=%llx",

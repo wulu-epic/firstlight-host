@@ -79,6 +79,15 @@ code checks for the exact character `1`.
 
 ### Boot / loader / crash diagnostics (`FL_BOOT*`, `FL_DIAG_*`)
 
+`FL_G12_TITLE_ACTORS=1` enables experimental title actor submission. On the
+verified title image, `flboot: installed stationary-motion solver guard`
+confirms the in-memory compatibility patch at guest `00a5424b`. The guard
+uses a neutral scale for unordered normalization ratios. The guest performs
+the placement, integration, and drawing through its regular paths. Host
+rendering of the new draws is still under investigation.
+At guest `17d9c00`, the host keeps distinct chain targets for the 960x540
+RGBA16F pass, the 1920x1080 RGBA16F pass, and the 1920x1080 BGRA8 writer.
+
 | Flag | Read site | Effect |
 | --- | --- | --- |
 | `FL_DIAG_AUDIO_READY` | `tools/flboot/scene_probe.cpp` | Suppresses the splash's audio-device readiness abort (loader/request stay in state 4) and traces movie audio. G12-458..479 arc. |

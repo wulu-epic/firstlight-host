@@ -33,7 +33,9 @@ bool VulkanDrawRenderer::EnsureMenu11Inputs(const DrawPlan& plan,
         job_.failureStage = "menu11 target aliases input";
         return false;
     }
-    auto* prior = FindChainTarget(r->imagePrior.baseAddress >> 8);
+    const auto priorPage = TitleFullHdrTargetPage(r->imagePrior.baseAddress >> 8,
+        r->imagePrior.width, r->imagePrior.height, true);
+    auto* prior = FindChainTarget(priorPage);
     if (!prior || !prior->valid || prior->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
         prior->w != static_cast<int>(r->imagePrior.width) ||
         prior->h != static_cast<int>(r->imagePrior.height)) {
@@ -53,7 +55,7 @@ bool VulkanDrawRenderer::EnsureMenu11Inputs(const DrawPlan& plan,
             return false;
         }
     }
-    menu11PriorPage_ = r->imagePrior.baseAddress >> 8;
+    menu11PriorPage_ = priorPage;
     const GnmImageDescriptor* images[2] = {&r->imageEntry, &r->imageHistory};
     ProduceImage* targets[2] = {&menu11Entry_, &menu11History_};
     size_t sizes[2]{};
@@ -63,7 +65,8 @@ bool VulkanDrawRenderer::EnsureMenu11Inputs(const DrawPlan& plan,
         const auto& d = *images[i];
         const VkFormat format = i == 0 ? VK_FORMAT_R16G16B16A16_UNORM
                                        : VK_FORMAT_R16G16B16A16_SFLOAT;
-        const uint64_t page = d.baseAddress >> 8;
+        const uint64_t page = TitleFullHdrTargetPage(d.baseAddress >> 8, d.width, d.height,
+            format == VK_FORMAT_R16G16B16A16_SFLOAT);
         menu11HostPages_[i] = 0;
         menu11StorageBytes_[i] = 0;
         if (auto* host = FindChainTarget(page); host && host->valid) {

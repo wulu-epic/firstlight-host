@@ -31,6 +31,8 @@
 #include <string>
 #include <vector>
 
+#include "title_solver_ratio.h"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -539,6 +541,17 @@ int main(int argc, char** argv) {
     if (!fl::loader::SupportsEntryInvocation()) {
         std::fprintf(stderr, "flboot: entry invocation needs clang-cl/gcc (ADR-003)\n");
         return 1;
+    }
+    constexpr uint64_t kSolverRatioSite = 0xa5424b;
+    constexpr uint64_t kVerifiedImageEntry = 0x6ffd70;
+    const char* titleActors = std::getenv("FL_G12_TITLE_ACTORS");
+    if (titleActors && std::strcmp(titleActors, "1") == 0 &&
+        result.entry == kLoadBias + kVerifiedImageEntry) {
+        auto* site = as.Translate(kLoadBias + kSolverRatioSite);
+        if (site && as.Translate(kLoadBias + kSolverRatioSite + 7) == site + 7 &&
+            fl::boot::PatchTitleSolverRatios({site, 8})) {
+            std::fprintf(stderr, "flboot: installed stationary-motion solver guard\n");
+        }
     }
     // Milestone 2: the game's own boot splash through the ADR-017 seam
     // (ADR-020 bridge) - before the guest entry owns the loop.

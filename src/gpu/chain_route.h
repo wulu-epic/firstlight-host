@@ -96,6 +96,14 @@ constexpr uint64_t kSceneCompositePs = 0x16dab0500ull;
 constexpr uint64_t kTitleHalfResGuestPage = 0x17d9c00;
 // The guest reuses this page for a full-resolution BGRA display pass.
 constexpr uint64_t kTitleHalfResHostPage = uint64_t{1} << 32 | kTitleHalfResGuestPage;
+constexpr uint64_t kTitleFullHdrHostPage = uint64_t{3} << 32 | kTitleHalfResGuestPage;
+
+constexpr uint64_t TitleFullHdrTargetPage(uint64_t page, uint32_t width, uint32_t height,
+                                          bool rgba16Float) {
+    return page == kTitleHalfResGuestPage && width == 1920 && height == 1080 && rgba16Float
+        ? kTitleFullHdrHostPage : page;
+}
+
 constexpr uint64_t kTitleHdrPostPs = 0x16dab0e00ull;
 constexpr uint64_t kTitleUiFinalPs = 0x16dabfe00ull;
 constexpr uint64_t kTitleDepthGatherPs = 0x16da8e400ull;
