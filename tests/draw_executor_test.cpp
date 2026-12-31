@@ -135,6 +135,28 @@ TEST(compute_dispatch_snapshots_partial_register_writes_in_packet_order) {
     CHECK_EQ(plans[1].initiator, 3u);
 }
 
+TEST(title_skin_dispatch_requires_native_program_and_workgroup_shape) {
+    fl::gpu::ComputeDispatchPlan plan{};
+    plan.programAddress = 0x16dabb300;
+    plan.groups = {193, 1, 1};
+    plan.localSize = {64, 1, 1};
+    plan.initiator = 1;
+    CHECK_TRUE(fl::gpu::IsTitleSkinDispatch(plan));
+    plan.programAddress = 0x16da8a800;
+    plan.groups[0] = 1;
+    CHECK_TRUE(fl::gpu::IsTitleSkinDispatch(plan));
+    plan.programAddress = 0x16da8fc00;
+    CHECK_TRUE(!fl::gpu::IsTitleSkinDispatch(plan));
+    plan.programAddress = 0x16da8a800;
+    plan.groups[0] = 0;
+    CHECK_TRUE(!fl::gpu::IsTitleSkinDispatch(plan));
+    plan.groups = {1, 1, 2};
+    CHECK_TRUE(!fl::gpu::IsTitleSkinDispatch(plan));
+    plan.groups = {1, 1, 1};
+    plan.localSize[0] = 32;
+    CHECK_TRUE(!fl::gpu::IsTitleSkinDispatch(plan));
+}
+
 TEST(draw_executor_user_data_lands_in_the_stage_slots) {
     // E127 law: PS user data = SH rel 0x0C..0x13 (ud_PS_0..7; 0..3 =
     // the T#, 4..7 = the S#), VS user data = SH rel 0x4C..0x53. The

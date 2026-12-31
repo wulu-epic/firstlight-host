@@ -2,6 +2,12 @@
 
 namespace fl::gpu {
 
+bool IsTitleSkinDispatch(const ComputeDispatchPlan& plan) {
+    return (plan.programAddress == 0x16dabb300ull || plan.programAddress == 0x16da8a800ull) &&
+        plan.groups[0] != 0 && plan.groups[1] == 1 && plan.groups[2] == 1 &&
+        plan.localSize == std::array<uint32_t, 3>{64, 1, 1} && plan.initiator == 1;
+}
+
 std::optional<ComputeDispatchPlan> ComputeRegisterState::Packet(const Pm4Packet& packet) {
     if (packet.type != 3 || !packet.dwords || packet.count == 0) return std::nullopt;
     if (packet.opcode == 0x76) {

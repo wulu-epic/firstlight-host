@@ -33,12 +33,12 @@ static char UiComputeMode() {
 bool UiComputeExecutionEnabled() { return UiComputeMode() == '1' || UiComputeMode() == '2'; }
 bool UiComputeContinuousReplay() { return UiComputeMode() == '2'; }
 
-static bool ExecuteProgram(const ComputeDispatchPlan& plan) {
+static bool ExecuteProgram(const ComputeDispatchPlan& plan, bool logResult = true) {
     const auto code = GuestShader(plan.programAddress);
     if (code.empty()) return false;
     GuestComputeMemory memory;
     const auto result = fl::shaders::ExecuteGcnCompute(code, plan, memory, replay.gds);
-    {
+    if (logResult) {
         FL_LOG("[g12-compute-exec] cs=%llx ok=%d stores=%zu error=%s d=%u op=%u enc=%u raw=%016llx rejected=%llx",
                static_cast<unsigned long long>(plan.programAddress), result.failure == nullptr,
                result.writes, result.failure ? result.failure : "none", result.dword,
@@ -76,6 +76,17 @@ static bool ExecuteProgram(const ComputeDispatchPlan& plan) {
         }
     }
     return !result.failure;
+}
+
+bool RunTitleSkinDispatch(const ComputeDispatchPlan& plan) {
+    static const char* const enabled = std::getenv("FL_G12_TITLE_ACTORS");
+    if (!enabled || enabled[0] != '1' || !IsTitleSkinDispatch(plan)) return false;
+    static thread_local unsigned logged[2]{};
+    auto& sampleCount = logged[plan.groups[0] >= 64];
+    const bool logResult = sampleCount < 12;
+    if (logResult) ++sampleCount;
+    ExecuteProgram(plan, logResult);
+    return true;
 }
 
 static bool CopyGdsCount(uint64_t address) {

@@ -38,6 +38,8 @@ private:
 bool UiComputeExecutionEnabled();
 bool UiComputeContinuousReplay();
 void RunUiComputeProgram(const ComputeDispatchPlan& plan);
+bool IsTitleSkinDispatch(const ComputeDispatchPlan& plan);
+bool RunTitleSkinDispatch(const ComputeDispatchPlan& plan);
 class VulkanDrawRenderer;
 bool RunTitleLightingProgram(const ComputeDispatchPlan& plan, VulkanDrawRenderer& renderer);
 void RunUiComputeQueuePacket(const Pm4Packet& packet);

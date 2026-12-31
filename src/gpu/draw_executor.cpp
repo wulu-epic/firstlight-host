@@ -60,7 +60,7 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
         if (const auto plan = computeDispatch_.Packet(packet)) {
             if (plan->programAddress == kTitleLightingCs) {
                 lightingDispatches_.push_back({plans_.size(), *plan});
-            } else if (traceTarget) {
+            } else if (!RunTitleSkinDispatch(*plan) && traceTarget) {
                 RunUiComputeProgram(*plan);
             }
         }

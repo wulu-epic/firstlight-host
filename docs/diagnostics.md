@@ -88,6 +88,9 @@ rendering of the new draws is still under investigation.
 The actor replay traces `[title-world-mesh]` and `[title-world-depth]`
 report the native index counts and attachment coverage. `[title-mesh]`
 reports clip-space bounds for actors in the scene plan diagnostic.
+With compute replay enabled, the title actor path runs the native skin
+dispatches `16dabb300` and `16da8a800` while parsing the flip packets.
+`[g12-compute-exec]` reports the stores from sampled dispatches.
 The cube-backed actor materials sample all six native 8x8 HDR faces.
 At guest `17d9c00`, the host keeps distinct chain targets for the 960x540
 RGBA16F pass, the 1920x1080 RGBA16F pass, and the 1920x1080 BGRA8 writer.

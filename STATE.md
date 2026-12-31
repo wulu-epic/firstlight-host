@@ -142,8 +142,8 @@ Scene color geometry:
    gets on-screen vertex bounds for both. G12-665 restores UI in actor
    mode by separating HDR and BGRA at 17d9c00. G12-666 submits both
    actors' Vulkan materials. G12-671's exact lighting reveals a crouched
-   silhouette and G12-675 shows a second outline. G12-676/678 trace
-   Delsin's zero clip W to empty position streams. Find their writer.
-   `ebb000` is the stencil buffer paired with depth `eb2000`.
+   silhouette and G12-675 shows a second outline. G12-682 fills
+   Delsin's position streams and projects his 71,364-index draw.
+   The wedge persists. Trace stencil `ebb000` and the HDR consumer.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.
