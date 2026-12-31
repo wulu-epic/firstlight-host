@@ -55,7 +55,7 @@ struct ComputeResult {
 
 struct VertexExports {
     std::array<uint32_t, 4> position{};
-    std::array<std::array<uint32_t, 4>, 8> parameters{};
+    std::array<std::array<uint32_t, 4>, 9> parameters{};
     uint16_t written = 0;
 };
 

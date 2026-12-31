@@ -5,8 +5,7 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 ## Current state
 
 - Scene fixes are in `fix/title-background`, based on `main` at `5c5e742`.
-- G12-594 verifies the logo, difficulty labels and CONFIRM/BACK. Post Enter
-  to the window for Cross. Up changes Normal to Easy.
+- G12-594 verifies the logo, labels and CONFIRM/BACK. Post Enter for Cross.
 - G12-636 retains the skyline and clears the hard sky seam by honoring
   cloud back-face culling. Luna confirms the foreground wedge and
   characters remain unresolved. The New Game underline remains absent.
@@ -142,8 +141,9 @@ Scene color geometry:
    process-only ratio repair keeps placement finite until it detaches.
    G12-662/663 confirm a finite position without debugger pauses. 22
    index buffers match heroine.xpps and eight match brent.xpps. G12-664
-   gets on-screen vertex bounds for both. G12-665 restores late UI
-   replay in actor mode by separating full-size HDR and BGRA at 17d9c00.
-   Set `FL_G12_TITLE_ACTORS=1`. Bind the first two actor materials.
+   gets on-screen vertex bounds for both. G12-665 restores UI in actor
+   mode by separating HDR and BGRA at 17d9c00. G12-666 submits both
+   actors' first Vulkan materials. G12-667 adds a Fetch mesh fragment.
+   Bind Delsin's HDR cube for the on-screen body. `FL_G12_TITLE_ACTORS=1`.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.

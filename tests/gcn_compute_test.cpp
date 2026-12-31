@@ -241,23 +241,25 @@ TEST(gcn_vertex_max_clamps_its_result_before_export) {
     CHECK_EQ(vertices[0].position[0], 0x3f800000u);
 }
 
-TEST(gcn_vertex_keeps_eight_parameters_for_indexed_meshes) {
+TEST(gcn_vertex_keeps_nine_parameters_for_indexed_meshes) {
     const uint32_t code[] = {
         0xf800000fu | (12u << 4), 0,  // position from v0
         0xf800000fu | (38u << 4), 0,  // PARAM6 from v0
         0xf800000fu | (39u << 4), 0,  // PARAM7 from v0
+        0xf800000fu | (40u << 4), 0,  // PARAM8 from v0
         0xbf810000,
     };
     Memory memory;
     std::array<fl::shaders::VertexExports, 1> vertices{};
     const auto result = fl::shaders::ExecuteGcnVertex(code, Plan().userData, 17, vertices, memory);
     CHECK(result.failure == nullptr);
-    CHECK_EQ(vertices[0].written, 0x181u);
+    CHECK_EQ(vertices[0].written, 0x381u);
     const uint32_t indices[] = {0};
-    const auto packed = fl::shaders::PackIndexedExports(vertices, indices, vertices[0].written, 8);
-    CHECK_EQ(packed.size(), 9u);
+    const auto packed = fl::shaders::PackIndexedExports(vertices, indices, vertices[0].written, 9);
+    CHECK_EQ(packed.size(), 10u);
     CHECK_EQ(packed[7][0], 17u);
     CHECK_EQ(packed[8][3], 17u);
+    CHECK_EQ(packed[9][3], 17u);
 }
 
 TEST(gcn_quad_expansion_keeps_the_provoking_corner_and_export_words) {

@@ -3,6 +3,8 @@
 
 #include "test_harness.h"
 
+#include <algorithm>
+
 TEST(gnm_image_descriptor_decodes_movie_surface_shape) {
     const uint32_t words[8] = {
         0x00123400, 0x00100000, 0x710dc77f, 0x94800204,
@@ -177,4 +179,50 @@ TEST(scene_inline_material_texture_substitutes_user_data) {
     CHECK_EQ(image->type, 9u);
     std::array<uint32_t, 16> zero{};
     CHECK(!fl::gpu::InlineMaterialTexture(zero, out));
+}
+
+TEST(scene_actor_material_binds_inline_image_and_two_constant_buffers) {
+    using namespace fl::gpu;
+    const std::array<uint32_t, 16> ud{
+        0x00123400, 0x02300000, 0x00ffc3ff, 0x96da0fac, 0x007fe000, 0, 0, 0,
+        0x490, 0x00fff000, 0x0af00000, 0, 0x12345600, 0, 0, 0};
+    std::array<uint32_t, 8> table{
+        0x23456700, 0x00100000, 4, 0x20077fac, 0x34567800, 0x00100001, 11, 0x20077fac};
+    const auto material = DecodeTitleActorMaterial(ud, table);
+    CHECK(material.has_value());
+    CHECK_EQ(material->images.size(), 1u);
+    CHECK_EQ(material->images[0].baseAddress, 0x12340000ull);
+    CHECK_EQ(material->scalars.size(), 3u);
+    CHECK_EQ(material->scalars[0].address, 0x12345600u);
+    CHECK_EQ(material->scalars[1].bytes, 64u);
+    CHECK_EQ(material->scalars[2].address, 0x134567800ull);
+    CHECK_EQ(material->scalars[2].bytes, 176u);
+    table[6] = 10;
+    CHECK(!DecodeTitleActorMaterial(ud, table));
+}
+
+TEST(scene_actor_body_material_binds_five_table_images) {
+    using namespace fl::gpu;
+    const std::array<uint32_t, 16> ud{
+        0x00123400, 0x02300000, 0x00ffc3ff, 0x96da0fac, 0x007fe000, 0, 0, 0,
+        0x490, 0x00fff000, 0x0af00000, 0, 0x12345600, 0, 0, 0};
+    std::array<uint32_t, 52> table{};
+    for (unsigned offset = 0; offset < 40; offset += 8) {
+        std::copy_n(ud.data(), 8, table.data() + offset);
+        table[offset] += offset + 1;
+    }
+    const uint32_t resources[] = {
+        0x480, 0x00fff000, 0x0af00000, 0,
+        0x23456700, 0x00100000, 15, 0x20077fac,
+        0x34567800, 0x00100001, 21, 0x20077fac,
+    };
+    std::copy_n(resources, std::size(resources), table.data() + 40);
+    const auto material = DecodeTitleActorBodyMaterial(ud, table, TitleActorMaterial::DelsinBody);
+    CHECK(material.has_value());
+    CHECK_EQ(material->images.size(), 6u);
+    CHECK_EQ(material->images[5].baseAddress, 0x12342100ull);
+    CHECK_EQ(material->samplers[1][0], 0x480u);
+    CHECK_EQ(material->scalars[1].bytes, 240u);
+    CHECK_EQ(material->scalars[2].bytes, 336u);
+    CHECK(!DecodeTitleActorBodyMaterial(ud, std::span(table).first(48), TitleActorMaterial::DelsinBody));
 }

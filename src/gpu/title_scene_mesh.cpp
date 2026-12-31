@@ -56,25 +56,6 @@ bool IsTitleIndexedLayerMesh(const DrawPlan& plan) {
         (plan.vertexCount == 240 || plan.vertexCount == 264);
 }
 
-std::optional<SceneMaterial> DecodeTitleIndexedLayer(const DrawPlan& plan, GuestComputeMemory& memory) {
-    const auto ud = std::span(plan.userDataPs);
-    const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
-    std::array<uint32_t, 24> table{};
-    if (!memory.Read(address, table)) return std::nullopt;
-    const auto entry = DecodeGnmImageDescriptor(ud.first<8>());
-    const auto layer0 = DecodeGnmImageDescriptor(std::span(table).first<8>());
-    const auto layer1 = DecodeGnmImageDescriptor(std::span(table).subspan<8, 8>());
-    const auto constants = DecodeGnmBufferDescriptor(std::span(table).last<4>());
-    if (!entry || !layer0 || !layer1 || !constants ||
-        constants->stride != 16 || constants->records != 13) return std::nullopt;
-    SceneMaterial material;
-    material.images = {*entry, *layer0, *layer1};
-    material.samplers.push_back({ud[8], ud[9], ud[10], ud[11]});
-    material.scalars.push_back({address, sizeof table});
-    material.scalars.push_back({constants->baseAddress, static_cast<size_t>(constants->ByteSize())});
-    return material;
-}
-
 std::optional<SceneMaterial> DecodeLayeredTitleMaterial(const DrawPlan& plan,
                                                        GuestComputeMemory& memory) {
     const auto ud = std::span(plan.userDataPs);
@@ -159,12 +140,15 @@ bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned e
     const bool detail = IsTitleDetailMesh(target);
     const bool multi = IsTitleMultiTextureMesh(target);
     const bool indexedLayer = IsTitleIndexedLayerMesh(target);
+    const auto actor = IdentifyTitleActorMaterial(target.vsProgramAddress, target.psProgramAddress, target.vertexCount);
     shaders::GcnSpirvIntr iface{};
     iface.samplerSet = 1;
     iface.images = layered ? std::span<const shaders::PsResourceBinding>(layeredImages) : images;
     iface.samplers = samplers;
     iface.scalarBuffers = layered ? std::span<const shaders::PsResourceBinding>(layeredScalars) : scalars;
-    if (projected) {
+    if (actor != TitleActorMaterial::None) {
+        BindTitleActorMaterial(actor, iface);
+    } else if (projected) {
         iface.images = projectedImages;
         iface.samplers = projectedSamplers;
         iface.scalarBuffers = projectedScalars;
@@ -217,8 +201,9 @@ bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned e
     route.loadPreviousColor = load;
     route.accumulateDepth = depth;
     if (!renderer.RenderChainPass(target, route, std::move(draw))) return false;
-    static bool measured[10][7]{};
-    const unsigned mesh = backdrop ? 9u : indexedLayer ? (target.vertexCount == 240 ? 7u : 8u) :
+    static bool measured[14][7]{};
+    const unsigned mesh = actor != TitleActorMaterial::None ? 9 + static_cast<unsigned>(actor) :
+        backdrop ? 9u : indexedLayer ? (target.vertexCount == 240 ? 7u : 8u) :
         multi ? 6 : detail ? 5 : baked ? 4 : projected ? 3 :
         layered ? (target.vertexCount == 1101 ? 1u : 2u) : 0u;
     if (!std::exchange(measured[mesh][depth ? 6 : exportIndex], true)) {
@@ -263,9 +248,12 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     const bool detail = IsTitleDetailMesh(plan);
     const bool multi = IsTitleMultiTextureMesh(plan);
     const bool indexedLayer = IsTitleIndexedLayerMesh(plan);
-    const uint32_t inputCount = baked ? 4 : indexedLayer ? 6 : 8;
+    const auto actorMaterial = IdentifyTitleActorMaterial(plan.vsProgramAddress, plan.psProgramAddress, plan.vertexCount);
+    const bool actor = actorMaterial != TitleActorMaterial::None;
+    const bool actorBody = IsTitleActorBody(actorMaterial);
+    const uint32_t inputCount = actor && !actorBody ? 3 : baked ? 4 : indexedLayer ? 6 : 8;
     const uint32_t inputMask = (1u << inputCount) - 1;
-    if ((!world && !backdrop && !projected && !baked && !detail && !multi && !indexedLayer && !IsLayeredTitleMesh(plan)) ||
+    if ((!world && !backdrop && !projected && !baked && !detail && !multi && !indexedLayer && !actor && !IsLayeredTitleMesh(plan)) ||
         plan.kind != DrawKind::Indexed || plan.indexType != 0 || plan.primitiveType != 4 ||
         plan.maxIndexCount < plan.vertexCount || plan.mrt1BasePage != 0x17a1f00 || plan.color1.info != 0x8830 ||
         plan.sceneColorPages[1] != 0x17b1e00 || plan.color3Info != 0x8828 ||
@@ -273,18 +261,26 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     constexpr uint32_t projectedInputs[] = {0, 1, 2, 0x403, 0x404, 0x425, 0x406, 7};
     for (unsigned i = 0; i < inputCount; ++i)
         if (plan.psInputControl[i] !=
-            (backdrop && i == 6 ? 0x406u : projected ? projectedInputs[i] : (baked || indexedLayer) && i == 3 ? 0x423u : i)) return false;
+            (actorBody ? TitleActorBodyInputs(actorMaterial)[i] : backdrop && i == 6 ? 0x406u :
+             projected ? projectedInputs[i] : (baked || indexedLayer) && i == 3 ? 0x423u : i)) return false;
     GuestComputeMemory memory;
     std::optional<SceneMaterial> decoded;
-    if (world) {
+    if (actor || indexedLayer) {
+        const auto ud = std::span(plan.userDataPs);
+        const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
+        std::array<uint32_t, 52> table{};
+        const size_t wordCount = actorBody ? (actorMaterial == TitleActorMaterial::FetchBody ? 48 : 52) : actor ? 8 : 24;
+        const auto words = std::span(table).first(wordCount);
+        if (!memory.Read(address, words)) return false;
+        decoded = actorBody ? DecodeTitleActorBodyMaterial(ud, words, actorMaterial) :
+            actor ? DecodeTitleActorMaterial(ud, words.first<8>()) : DecodeTitleIndexedLayer(ud, words.first<24>());
+    } else if (world) {
         const uint64_t tableAddress = plan.userDataPs[12] | (uint64_t{plan.userDataPs[13]} << 32);
         std::array<uint32_t, 96> table{};
         if (!memory.Read(tableAddress, table)) return false;
         decoded = DecodeLargeSceneMaterial(plan.userDataPs, table);
     } else if (backdrop) {
         decoded = DecodeTitleBackdropMaterial(plan, memory);
-    } else if (indexedLayer) {
-        decoded = DecodeTitleIndexedLayer(plan, memory);
     } else if (projected || baked || detail || multi) {
         const auto ud = std::span(plan.userDataPs);
         const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
@@ -307,7 +303,7 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     const auto indices = ReadTitleIndices(plan, memory);
     if (indices.empty()) return false;
     const auto vertexCount = *std::ranges::max_element(indices) + 1;
-    if (vertexCount > 8192) {
+    if (vertexCount > (actor ? kTitleActorVertexLimit : 8192u)) {
         static bool logged[2]{};
         if (!std::exchange(logged[world], true))
             FL_LOG("[title-world-mesh] ps=%llx rejected %u vertices",
@@ -328,7 +324,8 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
                    static_cast<unsigned long long>(plan.vsProgramAddress), result.dword, result.failure);
         return false;
     }
-    const uint32_t parameters = (baked || indexedLayer) ? 4 : projected ? 6 : (world || multi || backdrop) ? 8 : 7;
+    if (actorBody) RemapTitleActorExports(vertices, TitleActorBodyInputs(actorMaterial));
+    const uint32_t parameters = actor ? inputCount : (baked || indexedLayer) ? 4 : projected ? 6 : (world || multi || backdrop) ? 8 : 7;
     UiQuadDraw draw;
     draw.texels = shaders::PackIndexedExports(vertices, indices, (1u << (parameters + 1)) - 1, parameters);
     if (draw.texels.empty()) return false;
@@ -345,7 +342,7 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
         draw.sceneMaterial = std::move(material);
     }
     auto target = plan;
-    if (backdrop || (projected && hdrExport)) {
+    if (backdrop || ((projected || actorBody) && hdrExport)) {
         target.mrtBasePage = plan.color5BasePage;
         target.color0.info = plan.color5Info;
         target.blendControl = plan.blendControl5;

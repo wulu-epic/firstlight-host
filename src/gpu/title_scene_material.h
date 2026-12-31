@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+namespace fl::shaders { struct GcnSpirvIntr; }
+
 namespace fl::gpu {
 
 inline constexpr unsigned kSceneImageBindings = 12;
@@ -15,6 +17,16 @@ inline constexpr unsigned kSceneSamplerBindings = 5;
 inline constexpr unsigned kSceneScalarStart = kSceneSamplerStart + kSceneSamplerBindings;
 inline constexpr unsigned kSceneScalarBindings = 5;
 inline constexpr unsigned kSceneDepthBinding = kSceneScalarStart + kSceneScalarBindings;
+
+inline constexpr unsigned kTitleActorVertexLimit = 16384;
+
+enum class TitleActorMaterial { None, Delsin, Fetch, DelsinBody, FetchBody };
+TitleActorMaterial IdentifyTitleActorMaterial(uint64_t vs, uint64_t ps, uint32_t indexCount);
+void BindTitleActorMaterial(TitleActorMaterial actor, shaders::GcnSpirvIntr& iface);
+std::span<const uint32_t, 8> TitleActorBodyInputs(TitleActorMaterial actor);
+constexpr bool IsTitleActorBody(TitleActorMaterial actor) {
+    return actor == TitleActorMaterial::DelsinBody || actor == TitleActorMaterial::FetchBody;
+}
 
 struct SceneScalarSource {
     uint64_t address = 0;
@@ -46,6 +58,13 @@ bool CopyLinearSceneRows(std::span<uint8_t> dest, std::span<const uint8_t> sourc
 enum class TitleIndexedMaterial { Projected, Baked, Detail, MultiTexture };
 std::optional<SceneMaterial> DecodeIndexedTitleMaterial(
     std::span<const uint32_t, 16> ud, std::span<const uint32_t> table, TitleIndexedMaterial kind);
+std::optional<SceneMaterial> DecodeTitleActorMaterial(std::span<const uint32_t, 16> ud,
+                                                     std::span<const uint32_t, 8> table);
+std::optional<SceneMaterial> DecodeTitleActorBodyMaterial(std::span<const uint32_t, 16> ud,
+                                                         std::span<const uint32_t> table,
+                                                         TitleActorMaterial actor);
+std::optional<SceneMaterial> DecodeTitleIndexedLayer(std::span<const uint32_t, 16> ud,
+                                                     std::span<const uint32_t, 24> table);
 std::optional<SceneMaterial> DecodeLargeSceneMaterial(std::span<const uint32_t, 16> userData,
                                                      std::span<const uint32_t, 96> table);
 std::optional<SceneMaterial> DecodeTitleCompositor(std::span<const uint32_t, 16> userData,

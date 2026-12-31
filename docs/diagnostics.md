@@ -85,6 +85,9 @@ confirms the in-memory compatibility patch at guest `00a5424b`. The guard
 uses a neutral scale for unordered normalization ratios. The guest performs
 the placement, integration, and drawing through its regular paths. Host
 rendering of the new draws is still under investigation.
+The actor replay traces `[title-world-mesh]` and `[title-world-depth]`
+report the native index counts and attachment coverage. `[title-mesh]`
+reports clip-space bounds for actors in the scene plan diagnostic.
 At guest `17d9c00`, the host keeps distinct chain targets for the 960x540
 RGBA16F pass, the 1920x1080 RGBA16F pass, and the 1920x1080 BGRA8 writer.
 

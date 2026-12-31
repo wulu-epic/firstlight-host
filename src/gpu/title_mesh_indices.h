@@ -16,4 +16,18 @@ inline std::vector<uint32_t> ReadTitleIndices(const DrawPlan& plan, GuestCompute
     return indices;
 }
 
+inline void RemapTitleActorExports(std::span<shaders::VertexExports> vertices,
+                                  std::span<const uint32_t, 8> sources) {
+    for (auto& vertex : vertices) {
+        const auto parameters = vertex.parameters;
+        const uint16_t original = vertex.written;
+        vertex.written &= 1;
+        for (size_t attr = 0; attr < sources.size(); ++attr) {
+            const auto source = sources[attr];
+            vertex.parameters[attr] = parameters[source];
+            if (original & (1u << (source + 1))) vertex.written |= 1u << (attr + 1);
+        }
+    }
+}
+
 }  // namespace fl::gpu

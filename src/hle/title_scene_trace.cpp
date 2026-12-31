@@ -9,6 +9,7 @@
 #include "base/log.h"
 #include "gpu/gnm_image_descriptor.h"
 #include "gpu/title_mesh_indices.h"
+#include "gpu/title_scene_material.h"
 #include "gpu/ui_compute_guest.h"
 #include "gpu/vulkan_draw.h"
 #include "libgnm_shblob.h"
@@ -45,7 +46,9 @@ static void TraceIndexedSceneDraw(const gpu::DrawPlan& plan) {
     const auto indices = gpu::ReadTitleIndices(plan, memory);
     if (indices.empty()) return;
     const auto vertexCount = *std::ranges::max_element(indices) + 1;
-    if (vertexCount > 8192) return;
+    const bool actor = gpu::IdentifyTitleActorMaterial(plan.vsProgramAddress, plan.psProgramAddress, plan.vertexCount)
+        != gpu::TitleActorMaterial::None;
+    if (vertexCount > (actor ? gpu::kTitleActorVertexLimit : 8192u)) return;
     std::vector<shaders::VertexExports> vertices(vertexCount);
     const auto result = shaders::ExecuteGcnVertex(program, plan.userDataVs, 0, vertices, memory);
     if (result.failure) {
