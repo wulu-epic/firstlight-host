@@ -90,6 +90,10 @@ struct DrawPlan {
     uint32_t depthControl = 0;
     uint32_t depthRenderControl = 0;
     uint32_t depthClear = 0;
+    uint32_t stencilReadPage = 0;
+    uint32_t stencilWritePage = 0;
+    uint32_t stencilControl = 0;
+    uint32_t stencilReferenceMask = 0;
 };
 
 // A title-chain pass: a fullscreen fan/triangle writing a display-

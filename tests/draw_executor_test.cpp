@@ -7,6 +7,7 @@
 #include "gpu/compute_dispatch.h"
 #include "gpu/pm4_decode.h"
 #include "gpu/pm4_recorder.h"
+#include "gpu/title_stencil.h"
 
 #include <string_view>
 #include <vector>
@@ -201,6 +202,41 @@ TEST(draw_executor_draw_snapshots_the_state) {
     CHECK_EQ(d1.vertexCount, 3u);
     CHECK_EQ(d1.sampledSurfacePage, 0x00d14000u);
     CHECK_EQ(d1.mrtBasePage, 0x00ebd700u);
+}
+
+TEST(draw_executor_snapshots_stencil_state_per_draw) {
+    std::vector<uint32_t> cb;
+    SetContext(cb, 0x12, {0x2500, 0x2600, 0x2500, 0x2600});
+    SetContext(cb, 0x10b, {0x40, 0x33bfff00});
+    DrawIndexAuto(cb, 3);
+    SetContext(cb, 0x10b, {0, 0x901});
+    DrawIndexAuto(cb, 3);
+    Pm4Recorder recorder;
+    FrameExecutor executor;
+    Run(cb, executor, recorder);
+    CHECK_EQ(executor.plans().size(), 2u);
+    CHECK_EQ(executor.plans()[0].stencilReadPage, 0x2600u);
+    CHECK_EQ(executor.plans()[0].stencilWritePage, 0x2600u);
+    CHECK_EQ(executor.plans()[0].stencilControl, 0x40u);
+    CHECK_EQ(executor.plans()[0].stencilReferenceMask, 0x33bfff00u);
+    CHECK_EQ(executor.plans()[1].stencilControl, 0u);
+    CHECK_EQ(executor.plans()[1].stencilReferenceMask, 0x901u);
+}
+
+TEST(title_stencil_replacement_uses_the_operation_value_and_write_mask) {
+    DrawPlan plan;
+    plan.stencilReadPage = plan.stencilWritePage = fl::gpu::kTitleStencilPage;
+    plan.depthControl = 0x767;
+    plan.stencilControl = 0x40;
+    plan.stencilReferenceMask = 0x73bfff01;
+    const auto replacement = fl::gpu::TitleGBufferStencilReplacement(plan);
+    CHECK_TRUE(replacement.has_value());
+    CHECK_EQ(*replacement, uint8_t{0x33});
+    plan.stencilReferenceMask = 0x0808ff00;
+    CHECK_TRUE(!fl::gpu::TitleGBufferStencilReplacement(plan));
+    plan.stencilReferenceMask = 0x33bfff00;
+    plan.stencilControl = 0x30;
+    CHECK_TRUE(!fl::gpu::TitleGBufferStencilReplacement(plan));
 }
 
 TEST(draw_executor_set_context_op_writes_ctx_state_only) {

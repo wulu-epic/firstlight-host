@@ -8,12 +8,14 @@
 
 #include "base/log.h"
 #include "gpu/title_mesh_indices.h"
+#include "gpu/title_stencil.h"
 #include "gpu/vulkan_draw.h"
 #include "hle/libgnm_shblob.h"
 
 namespace fl::gpu {
 std::optional<SceneMaterial> DecodeTitleBackdropMaterial(const DrawPlan&, GuestComputeMemory&);
 void TraceTitleBackdropSample(VulkanDrawRenderer&, DrawPlan, const UiQuadDraw&, shaders::GcnSpirvIntr);
+void TraceTitleMeshExportCoverage(VulkanDrawRenderer&, const DrawPlan&, unsigned, bool);
 namespace {
 
 constexpr uint64_t kWorldVs = 0x15c665400;
@@ -84,7 +86,8 @@ std::optional<SceneMaterial> DecodeLayeredTitleMaterial(const DrawPlan& plan,
 }
 
 bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned exportIndex,
-                       const UiQuadDraw& vertices, bool load, bool depth = false) {
+                       const UiQuadDraw& vertices, bool load, bool depth = false,
+                       uint32_t stencilReplacement = UINT32_MAX) {
     constexpr shaders::PsResourceBinding images[] = {
         {0, 0, 0}, {24, 1, 0}, {16, 2, 0}, {0, 3, 1}, {16, 4, 1}, {0, 5, 3},
         {16, 6, 2}, {24, 7, 1}, {32, 8, 0}, {0, 9, 5}, {28, 10, 0}, {16, 11, 6},
@@ -183,6 +186,7 @@ bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned e
     iface.colorExportTarget = exportIndex;
     iface.unorm16Export = exportIndex == 1;
     iface.positionDepthAsColor = depth;
+    iface.stencilReplaceByte = stencilReplacement;
     if (!depth && vertices.sceneMaterial->screenDepthPage) iface.reversedDepthBinding = kSceneDepthBinding;
     iface.vgprCount = ((target.psRsrc1 & 63u) + 1u) * 4u;
     if (backdrop && exportIndex == 1) TraceTitleBackdropSample(renderer, target, vertices, iface);
@@ -201,43 +205,21 @@ bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned e
     route.loadPreviousColor = load;
     route.accumulateDepth = depth;
     if (!renderer.RenderChainPass(target, route, std::move(draw))) return false;
+    if (stencilReplacement != UINT32_MAX) return true;
     static bool measured[9 + static_cast<unsigned>(TitleActorMaterial::Count)][7]{};
     const unsigned mesh = actor != TitleActorMaterial::None ? 9 + static_cast<unsigned>(actor) :
         backdrop ? 9u : indexedLayer ? (target.vertexCount == 240 ? 7u : 8u) :
         multi ? 6 : detail ? 5 : baked ? 4 : projected ? 3 :
         layered ? (target.vertexCount == 1101 ? 1u : 2u) : 0u;
-    if (!std::exchange(measured[mesh][depth ? 6 : exportIndex], true)) {
-        const auto width = target.color0.width;
-        const auto height = target.color0.height;
-        if (depth) {
-            std::vector<float> depths(size_t{width} * height);
-            if (renderer.ChainReadback(target.mrtBasePage, depths.data(), depths.size() * sizeof(float),
-                                       width, height, true)) {
-                FL_LOG("[title-world-depth] indices=%u page=%x nonzero=%zu/%zu", target.vertexCount,
-                       target.mrtBasePage, std::ranges::count_if(depths, [](float z) { return z > 0; }),
-                       depths.size());
-            }
-            return true;
-        }
-        const unsigned bytesPerPixel = exportIndex == 1 || exportIndex == 4 || exportIndex == 5 ? 8 : 4;
-        std::vector<uint8_t> values(size_t{width} * height * bytesPerPixel);
-        if (renderer.ChainReadback(target.mrtBasePage, values.data(), values.size(), width, height)) {
-            size_t nonzero = 0;
-            for (size_t offset = 0; offset < values.size(); offset += bytesPerPixel) {
-                const auto rgb = std::span(values).subspan(offset, bytesPerPixel * 3 / 4);
-                nonzero += std::ranges::any_of(rgb, [](uint8_t value) { return value != 0; });
-            }
-            FL_LOG("[title-world-mesh] indices=%u export=%u page=%x rgb=%zu/%zu",
-                   target.vertexCount, exportIndex, target.mrtBasePage, nonzero, values.size() / bytesPerPixel);
-        }
-    }
+    if (!std::exchange(measured[mesh][depth ? 6 : exportIndex], true))
+        TraceTitleMeshExportCoverage(renderer, target, exportIndex, depth);
     return true;
 }
 
 }  // namespace
 
 bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
-                         std::array<bool, 5>& colorWritten, bool& loadDepth) {
+                         std::array<bool, 5>& colorWritten, bool& loadDepth, bool& loadStencil) {
     const bool world = plan.vsProgramAddress == kWorldVs && plan.psProgramAddress == kWorldPs &&
         plan.vertexCount == 30060;
     const bool hdrExport = plan.color5BasePage == 0x17c9d00 && plan.color5Info == 0x40f30 &&
@@ -393,6 +375,20 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     if (!actor && writesDepth) {
         draw.sceneMaterial = std::move(depthMaterial);
         renderDepth();
+    }
+    static const char* const actorMode = std::getenv("FL_G12_TITLE_ACTORS");
+    if (actorMode && actorMode[0] == '1' && writesDepth && loadDepth) {
+        if (const auto replacement = TitleGBufferStencilReplacement(plan)) {
+            auto stencilMaterial = std::make_shared<SceneMaterial>(*draw.sceneMaterial);
+            stencilMaterial->screenDepthPage = plan.depthReadPage;
+            draw.sceneMaterial = std::move(stencilMaterial);
+            auto stencil = plan;
+            stencil.mrtBasePage = plan.stencilWritePage;
+            stencil.color0.info = 0x8404;  // R8_UINT.
+            stencil.colorTargetMask = 1;
+            stencil.blendControl = 0;
+            loadStencil |= RenderWorldExport(renderer, stencil, 0, draw, loadStencil, false, *replacement);
+        }
     }
     return true;
 }

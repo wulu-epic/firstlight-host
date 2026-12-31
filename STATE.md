@@ -144,6 +144,6 @@ Scene color geometry:
    actors' Vulkan materials. G12-671's exact lighting reveals a crouched
    silhouette and G12-675 shows a second outline. G12-682 fills
    Delsin's position streams and projects his 71,364-index draw.
-   The wedge persists. Trace stencil `ebb000` and the HDR consumer.
+   G12-685 writes native stencil to `ebb000`. Both R8 masks remain zero.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.

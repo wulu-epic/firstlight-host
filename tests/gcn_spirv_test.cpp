@@ -1290,6 +1290,30 @@ TEST(gcn_spirv_ps_only_emits_the_selected_color_export) {
     CHECK(!TranslatePsToSpirv(insts, 3, iface, &module));
 }
 
+TEST(gcn_spirv_ps_exports_the_stencil_replacement_as_an_unsigned_byte) {
+    const uint32_t code[] = {0xf800180fu, 0, 0xbf810000u};
+    GcnInst insts[64];
+    CHECK_EQ(DecodeAll(code, 3, insts), 1u);
+    GcnSpirvIntr iface;
+    iface.stencilReplaceByte = 0x33;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, 1, iface, &module));
+    uint32_t unsignedType = 0, outputPointer = 0, output = 0, value = 0;
+    bool storesReplacement = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const auto opcode = module[i] & 0xffffu;
+        if (opcode == 21 && module[i + 2] == 32 && module[i + 3] == 0) unsignedType = module[i + 1];
+        if (opcode == 32 && unsignedType && module[i + 2] == 3 && module[i + 3] == unsignedType)
+            outputPointer = module[i + 1];
+        if (opcode == 59 && outputPointer && module[i + 1] == outputPointer) output = module[i + 2];
+        if (opcode == 43 && unsignedType && module[i + 1] == unsignedType && module[i + 3] == 0x33)
+            value = module[i + 2];
+        if (opcode == 62 && output && value && module[i + 1] == output && module[i + 2] == value)
+            storesReplacement = true;
+    }
+    CHECK(storesReplacement);
+}
+
 TEST(gcn_spirv_rejects_unknown_opcode) {
     // VOP3 350 (v_cvt_pk_u8_f32) is outside the PS subset.
     static const uint32_t code[] = {

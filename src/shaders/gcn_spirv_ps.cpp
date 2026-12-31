@@ -554,6 +554,10 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
     }
     case static_cast<uint32_t>(InstEncoding::EXP): {
         if (inst.expTarget != c.psColorExportTarget) return true;
+        if (c.psStencilReplaceByte != UINT32_MAX) {
+            c.w.OpStore(outVar, c.w.ConstU32(c.tU32, c.psStencilReplaceByte));
+            return true;
+        }
         const uint32_t zero = c.w.ConstF32(c.tF32, 0.0f);
         uint32_t built[4] = {zero, zero, zero, zero};
         if (c.psPositionDepth != 0) {
@@ -1009,7 +1013,11 @@ bool TranslatePsToSpirv(const GcnInst* insts, uint32_t count,
     if (iface.inspectDword != UINT32_MAX &&
         (std::ranges::any_of(iface.inspectRegisters, [&](uint32_t reg) { return reg >= c.vRegCount; }) ||
          (iface.inspectAlphaRegister != UINT32_MAX && iface.inspectAlphaRegister >= c.vRegCount))) return false;
-    const uint32_t outVar = c.RegOutV4(iface.outputLocation);
+    const bool stencilExport = iface.stencilReplaceByte != UINT32_MAX;
+    if (stencilExport && (iface.stencilReplaceByte > UINT8_MAX || iface.positionDepthAsColor ||
+                          iface.inspectDword != UINT32_MAX)) return false;
+    c.psStencilReplaceByte = iface.stencilReplaceByte;
+    const uint32_t outVar = stencilExport ? c.RegOutU32(iface.outputLocation) : c.RegOutV4(iface.outputLocation);
     const bool usesDepthTest = iface.reversedDepthBinding != UINT32_MAX;
     const uint32_t depthImage = usesDepthTest ? c.RegImage(iface.samplerSet, iface.reversedDepthBinding) : 0;
     uint32_t position = 0;

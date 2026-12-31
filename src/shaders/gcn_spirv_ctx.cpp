@@ -22,6 +22,12 @@ uint32_t GcnSpirvCtx::RegOutV4(uint32_t location, bool flat) {
     return id;
 }
 
+uint32_t GcnSpirvCtx::RegOutU32(uint32_t location) {
+    const uint32_t id = w.Id();
+    globals.push_back({id, kOutU32, location, 0});
+    return id;
+}
+
 uint32_t GcnSpirvCtx::RegPosV4() {
     // The vertex Position output: BuiltIn only (a Location on a
     // builtin is illegal and crashed the NVIDIA pipeline compiler).
@@ -120,7 +126,7 @@ void GcnSpirvCtx::BeginPrelude() {
     uint32_t ifc[24] = {};
     uint32_t n = 0;
     for (const Global& g : globals) {
-        if ((g.kind == kOutV4 || g.kind == kPosV4 || g.kind == kInV4 ||
+        if ((g.kind == kOutV4 || g.kind == kOutU32 || g.kind == kPosV4 || g.kind == kInV4 ||
              g.kind == kFragCoord || g.kind == kVertIdx) &&
             n < 24) {
             ifc[n++] = g.id;
@@ -150,6 +156,7 @@ void GcnSpirvCtx::BeginPrelude() {
     for (const Global& g : globals) {
         switch (g.kind) {
         case kOutV4: w.OpName(g.id, "out_v4"); break;
+        case kOutU32: w.OpName(g.id, "out_u32"); break;
         case kPosV4: w.OpName(g.id, "gl_Position"); break;
         case kInV4: w.OpName(g.id, "in_v4"); break;
         case kImage: w.OpName(g.id, "in_image"); break;
@@ -167,6 +174,7 @@ void GcnSpirvCtx::BeginPrelude() {
     for (const Global& g : globals) {
         switch (g.kind) {
         case kOutV4:
+        case kOutU32:
         case kInV4:
             w.OpDecorateLit(g.id, kDecLocation, g.a);
             if (g.b) w.OpDecorate(g.id, kDecFlat);
@@ -273,6 +281,9 @@ void GcnSpirvCtx::EmitGlobals() {
             // referenced IDs have not been defined"; measured
             // 2026-12-08 - the old switch let kPosV4 fall through).
             w.OpVariableAt(g.id, ptrV4Out, kStorageOutput);
+            break;
+        case kOutU32:
+            w.OpVariableAt(g.id, w.TypePointer(kStorageOutput, tU32), kStorageOutput);
             break;
         case kInV4:
         case kFragCoord:

@@ -13,6 +13,32 @@
 
 namespace fl::gpu {
 
+void TraceTitleMeshExportCoverage(VulkanDrawRenderer& renderer, const DrawPlan& target,
+                                  unsigned exportIndex, bool depth) {
+    const auto width = target.color0.width;
+    const auto height = target.color0.height;
+    if (depth) {
+        std::vector<float> depths(size_t{width} * height);
+        if (renderer.ChainReadback(target.mrtBasePage, depths.data(), depths.size() * sizeof(float),
+                                   width, height, true)) {
+            FL_LOG("[title-world-depth] indices=%u page=%x nonzero=%zu/%zu", target.vertexCount,
+                   target.mrtBasePage, std::ranges::count_if(depths, [](float z) { return z > 0; }),
+                   depths.size());
+        }
+        return;
+    }
+    const unsigned bytesPerPixel = exportIndex == 1 || exportIndex == 4 || exportIndex == 5 ? 8 : 4;
+    std::vector<uint8_t> values(size_t{width} * height * bytesPerPixel);
+    if (!renderer.ChainReadback(target.mrtBasePage, values.data(), values.size(), width, height)) return;
+    size_t nonzero = 0;
+    for (size_t offset = 0; offset < values.size(); offset += bytesPerPixel) {
+        const auto rgb = std::span(values).subspan(offset, bytesPerPixel * 3 / 4);
+        nonzero += std::ranges::any_of(rgb, [](uint8_t value) { return value != 0; });
+    }
+    FL_LOG("[title-world-mesh] indices=%u export=%u page=%x rgb=%zu/%zu",
+           target.vertexCount, exportIndex, target.mrtBasePage, nonzero, values.size() / bytesPerPixel);
+}
+
 std::optional<SceneMaterial> DecodeTitleBackdropMaterial(const DrawPlan& plan,
                                                         GuestComputeMemory& memory) {
     const auto ud = std::span(plan.userDataPs);

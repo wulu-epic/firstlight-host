@@ -36,6 +36,7 @@ struct GcnSpirvIntr {
     bool unorm16Export = false;
     bool dx10Clamp = false;
     bool positionDepthAsColor = false;
+    uint32_t stencilReplaceByte = UINT32_MAX;  // R8_UINT replay of a depth-pass stencil replacement
     uint32_t fragCoordXRegister = UINT32_MAX;  // XY inputs occupy adjacent VGPRs.
     // Read-only, single-sample GREATER_EQUAL test against a matching R32F depth image.
     uint32_t reversedDepthBinding = UINT32_MAX;

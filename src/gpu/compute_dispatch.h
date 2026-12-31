@@ -69,7 +69,7 @@ void TraceIndexedUi(const DrawPlan& plan);
 bool RenderTitleMrt1(VulkanDrawRenderer& renderer, const DrawPlan& plan, bool loadPreviousColor,
                      bool& depthWritten, bool& sceneColorWritten);
 bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
-                         std::array<bool, 5>& colorWritten, bool& loadDepth);
+                         std::array<bool, 5>& colorWritten, bool& loadDepth, bool& loadStencil);
 bool RenderTitleCompositor(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleDecal(VulkanDrawRenderer& renderer, const DrawPlan& plan);
 bool RenderTitleHdrGeometry(VulkanDrawRenderer& renderer, const DrawPlan& plan);

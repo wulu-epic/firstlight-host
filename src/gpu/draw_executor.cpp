@@ -313,8 +313,12 @@ void FrameExecutor::Packet(const Pm4Packet& packet) {
                 case 0x00b: state_.depthClear = v; break;
                 case 0x010: state_.depthInfo = v; break;
                 case 0x012: state_.depthReadPage = v; break;
+                case 0x013: state_.stencilReadPage = v; break;
                 case 0x014: state_.depthWritePage = v; break;
+                case 0x015: state_.stencilWritePage = v; break;
                 case 0x08e: state_.colorTargetMask = v; break;
+                case 0x10b: state_.stencilControl = v; break;
+                case 0x10c: state_.stencilReferenceMask = v; break;
                 case 0x204: state_.clipControl = v; break;
                 case 0x205: state_.rasterModeControl = v; break;
                 case 0x1b4: state_.psInputAddress = v; break;

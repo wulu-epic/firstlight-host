@@ -390,6 +390,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
     uint64_t lastTarget = 0;
     bool sawHdrFilter = false;
     bool drewTitleDepth = false;
+    bool drewTitleStencil = false;
     std::array<bool, 5> drewTitleColor{};
     bool drewTitleArt = false;
     bool publishedTitleLighting = false;
@@ -443,7 +444,7 @@ void ExecuteChainPasses(fl::gpu::VulkanDrawRenderer& renderer,
             continue;
         }
         if (rendered < kMaxPasses && (fl::gpu::RenderLargeTitleMesh(
-                renderer, plan, drewTitleColor, drewTitleDepth) || fl::gpu::RenderTitleMrt1(
+                renderer, plan, drewTitleColor, drewTitleDepth, drewTitleStencil) || fl::gpu::RenderTitleMrt1(
                 renderer, plan, drewTitleColor[1], drewTitleDepth, drewTitleColor[3]))) {
             drewTitleColor[1] = true;
             renderedTrace[rendered++] = {static_cast<unsigned>(fl::gpu::ChainPassClass::kAtlas),

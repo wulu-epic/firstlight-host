@@ -165,6 +165,7 @@ struct GcnSpirvCtx {
     uint32_t psColorExportTarget = 0;
     bool psUnorm16Export = false;
     uint32_t psPositionDepth = 0;
+    uint32_t psStencilReplaceByte = UINT32_MAX;
     uint32_t psDepthCompareWidth = 0;
     bool dx10Clamp = false;
     uint32_t psDepthCompareHeight = 0;
@@ -202,6 +203,7 @@ struct GcnSpirvCtx {
         kVcc,
         kVertIdx,
         kUserData,
+        kOutU32,
     };
     std::vector<Global> globals;
     uint32_t vVars[256] = {};
@@ -234,6 +236,7 @@ struct GcnSpirvCtx {
 
     // --- allocation phase ---
     uint32_t RegOutV4(uint32_t location, bool flat = false);
+    uint32_t RegOutU32(uint32_t location);
     uint32_t RegPosV4();  // the gl_Position output (BuiltIn-only)
     uint32_t RegInV4(uint32_t location, bool flat = false);
     uint32_t RegFragCoord();
