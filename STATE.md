@@ -6,9 +6,8 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 
 - Scene branch `fix/title-background` is based on `5c5e742`.
 - G12-594 verifies the logo, labels and CONFIRM/BACK. Post Enter for Cross.
-- G12-636 retains the skyline and clears the hard sky seam by honoring
-  cloud back-face culling. Luna confirms the foreground wedge and
-  characters remain unresolved. The New Game underline remains absent.
+- G12-636 clears the sky seam with cloud back-face culling. The wedge,
+  identifiable characters, and New Game underline remain open.
 ## Active investigation - title scene (Path A)
 
 G12-528 run22 confirms streaming, the completion callback and loader states
@@ -107,8 +106,7 @@ Scene color geometry:
   C2 in the gather's untouched channels. All geometry HDR stores still
   have zero RGB. G12-576 supplies two missing depth constants and
   revives R8 outputs. G12-579 drains pending readers before overwriting
-  shared constants. Lighting writes real RGB on 153,719 difficulty
-  pixels. The presented ledge is still almost black.
+  shared constants. Lighting writes RGB on 153,719 difficulty pixels.
 
 ## Next actions
 
@@ -144,7 +142,8 @@ Scene color geometry:
    gets on-screen vertex bounds for both. G12-665 restores UI in actor
    mode by separating HDR and BGRA at 17d9c00. G12-666 submits both
    actors' Vulkan materials. G12-671's exact lighting reveals a crouched
-   silhouette. G12-675 honors actor culling and depth order. Figures are
-   still incomplete. Trace the `1880000` and `ebb000` producers next.
+   silhouette and G12-675 shows a second outline. G12-676/678 trace
+   Delsin's zero clip W to empty position streams. Find their writer.
+   `ebb000` is the stencil buffer paired with depth `eb2000`.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.
