@@ -85,6 +85,44 @@ TEST(gcn_spirv_ps_round_to_nearest_even_emits_glsl_roundeven) {
     CHECK(roundEven);
 }
 
+TEST(gcn_spirv_ps_keeps_cube_projection_and_samples_the_selected_face) {
+    constexpr uint32_t xyz = 256u | 257u << 9 | 258u << 18;
+    const uint32_t code[] = {
+        0xd0000000u | (324u << 17) | 3u, xyz, // v_cubeid_f32
+        0xd0000000u | (325u << 17) | 4u, xyz, // v_cubesc_f32
+        0xd0000000u | (326u << 17) | 5u, xyz, // v_cubetc_f32
+        0xd0000000u | (327u << 17) | 6u, xyz, // v_cubema_f32
+        0xd3540106, 0x00000106,               // v_rcp_f32 v6, |v6|
+        0xf0800100, 0x00400700,               // image_sample from s0, sampler s8
+    };
+    GcnInst insts[8]{};
+    const auto n = DecodeAll(code, std::size(code), insts);
+    GcnSpirvIntr iface{};
+    constexpr fl::shaders::PsResourceBinding images[] = {{.sgpr = 0, .binding = 0, .cubeFaces = true}};
+    constexpr fl::shaders::PsResourceBinding samplers[] = {{8, 1}};
+    iface.images = images;
+    iface.samplers = samplers;
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(insts, n, iface, &module));
+    CHECK(HasOpWord(module, 190)); // OpFOrdGreaterThanEqual for the major axis
+    CHECK(HasOpWord(module, 136)); // OpFDiv for the projected reciprocal
+    CHECK(HasOpWord(module, 87));  // OpImageSampleImplicitLod
+}
+
+TEST(gcn_spirv_ps_cosine_converts_turns_and_checks_the_native_domain) {
+    const uint32_t code[] = {0x7e006d00}; // v_cos_f32 v0, v0
+    const auto inst = DecodeInstruction(code, 1);
+    std::vector<uint32_t> module;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    bool cosine = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16)
+        cosine |= (module[i] & 0xffffu) == 12 && (module[i] >> 16) == 6 && module[i + 4] == 14;
+    CHECK(cosine);
+    CHECK(HasOpWord(module, 133)); // OpFMul converts turns to radians
+    CHECK(HasOpWord(module, 188)); // OpFOrdLessThanEqual bounds the input
+    CHECK(HasOpWord(module, 169)); // OpSelect returns one outside the domain
+}
+
 TEST(gcn_spirv_ps_log_uses_the_absolute_source_modifier) {
     const uint32_t code[] = {0xd34e010e, 0x0000010e}; // v_log_f32 v14, |v14|
     const auto inst = DecodeInstruction(code, 2);
@@ -1487,6 +1525,16 @@ TEST(gcn_spirv_ps_reciprocal_divides_one_by_source) {
     inst.encoding = fl::shaders::InstEncoding::VOP3;
     inst.opcode = 426;
     inst.hex = 1ull << 8;
+    CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
+    uint32_t absolute = 0;
+    bool dividesByAbsolute = false;
+    for (size_t i = 5; i < module.size(); i += module[i] >> 16) {
+        const uint32_t op = module[i] & 0xffffu;
+        if (op == 12 && (module[i] >> 16) == 6 && module[i + 4] == 4) absolute = module[i + 2];
+        if (op == 136) dividesByAbsolute = absolute && module[i + 4] == absolute;
+    }
+    CHECK(dividesByAbsolute);
+    inst.hex = 1ull << 59;
     CHECK(!TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));
     inst.hex = 1ull << 61;
     CHECK(TranslatePsToSpirv(&inst, 1, GcnSpirvIntr{}, &module));

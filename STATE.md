@@ -4,7 +4,7 @@ Read this at wake-up, then see `PROGRESS.md` (G12-528, Path A).
 
 ## Current state
 
-- Scene fixes are in `fix/title-background`, based on `main` at `5c5e742`.
+- Scene branch `fix/title-background` is based on `5c5e742`.
 - G12-594 verifies the logo, labels and CONFIRM/BACK. Post Enter for Cross.
 - G12-636 retains the skyline and clears the hard sky seam by honoring
   cloud back-face culling. Luna confirms the foreground wedge and
@@ -117,9 +117,9 @@ Scene color geometry:
    makes the taps and accumulator finite with diagnostic fused MADs
    and MACs, but V0 is still zero. G12-643's combined probe shows both
    final MAD destinations unwritten in the lanes active after the
-   d422 EXEC restore. G12-646 repeats the NaNs with optimization
-   disabled. G12-648 removes them with two explicit rounding stages
-   and still gets zero R8. Inspect lane masks before export.
+   d422 EXEC restore. G12-646 repeats NaNs with optimization disabled.
+   G12-648 removes them and still gets zero R8. G12-668's full-mask
+   trial brightens the ledge but leaves a dark core. Trace the final export.
 2. G12-629..633 restore the skyline via MRT5 to `17c9d00`. G12-634
    brackets the cloud passes on one difficulty frame. The
    wedge precedes all three draws, and the upper-right seam first
@@ -143,7 +143,8 @@ Scene color geometry:
    index buffers match heroine.xpps and eight match brent.xpps. G12-664
    gets on-screen vertex bounds for both. G12-665 restores UI in actor
    mode by separating HDR and BGRA at 17d9c00. G12-666 submits both
-   actors' first Vulkan materials. G12-667 adds a Fetch mesh fragment.
-   Bind Delsin's HDR cube for the on-screen body. `FL_G12_TITLE_ACTORS=1`.
+   actors' Vulkan materials. G12-671's exact lighting reveals a crouched
+   silhouette. G12-675 honors actor culling and depth order. Figures are
+   still incomplete. Trace the `1880000` and `ebb000` producers next.
 
 See `docs/diagnostics.md` and `F:/firstlight-title-validation/logs`.

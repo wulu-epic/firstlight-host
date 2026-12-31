@@ -226,3 +226,11 @@ TEST(scene_actor_body_material_binds_five_table_images) {
     CHECK_EQ(material->scalars[2].bytes, 336u);
     CHECK(!DecodeTitleActorBodyMaterial(ud, std::span(table).first(48), TitleActorMaterial::DelsinBody));
 }
+
+TEST(scene_actor_raster_facing_preserves_the_guest_cull_mode) {
+    using fl::gpu::TitleMeshRasterFacing;
+    CHECK_EQ(TitleMeshRasterFacing(0x15b1c3800ull, 0x15b1f2400ull, 13440, 0x242), 2u);
+    CHECK_EQ(TitleMeshRasterFacing(0x158bf2d00ull, 0x158c0e400ull, 12672, 0x245), 5u);
+    CHECK_EQ(TitleMeshRasterFacing(0x15b1c3800ull, 0x15b1f2400ull, 3, 0x242), 0u);
+    CHECK_EQ(TitleMeshRasterFacing(0, 0x15c68b700ull, 120, 0x242), 2u);
+}

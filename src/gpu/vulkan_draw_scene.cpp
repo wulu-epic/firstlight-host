@@ -106,6 +106,7 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
         ProduceVkFormat(image.dataFormat, image.numberFormat);
     auto levels = SceneBcMips(image);
     const bool lookup = format == VK_FORMAT_R16G16B16A16_SFLOAT && image.width == 8 && image.height == 2 && image.tileMode == 13;
+    const bool cube = IsTitleActorHdrCube(image);
     const bool tiny = format == VK_FORMAT_B8G8R8A8_UNORM && image.width == 1 && image.height == 1;
     const bool byteMask = format == VK_FORMAT_R8_UINT && image.width == 1920 && image.height == 1080 && image.tileMode == 14;
     // The compositor's byte mask also appears LINEAR (tile 0, G12-543:
@@ -114,6 +115,7 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
     const bool linearMask = format == VK_FORMAT_R8_UINT && image.width == 1920 &&
         image.height == 1080 && image.tileMode == 0;
     if (lookup) levels.push_back({8, 2, 0, 512, 128});
+    if (cube) levels.push_back({8, 48, 0, 3072, 3072});
     if (tiny) levels.push_back({1, 1, 0, 4, 4});
     if (byteMask) levels.push_back({1920, 1080, 0, size_t{image.pitch} * 1088, 1920 * 1080});
     if (linearMask) levels.push_back({1920, 1080, 0, size_t{image.pitch} * image.height, 1920 * 1080});
@@ -158,7 +160,8 @@ bool VulkanDrawRenderer::EnsureSceneTexture(SceneTexture& slot, const GnmImageDe
         stageOffset += mip.linearBytes;
     }
     const uint32_t count = static_cast<uint32_t>(levels.size());
-    if (!AllocImage(image.width, image.height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    const uint32_t height = cube ? 6 * image.height : image.height;
+    if (!AllocImage(image.width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     &slot.image, &slot.memory, 0, count)) return false;
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = slot.image;

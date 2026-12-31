@@ -201,7 +201,7 @@ bool RenderWorldExport(VulkanDrawRenderer& renderer, DrawPlan target, unsigned e
     route.loadPreviousColor = load;
     route.accumulateDepth = depth;
     if (!renderer.RenderChainPass(target, route, std::move(draw))) return false;
-    static bool measured[14][7]{};
+    static bool measured[9 + static_cast<unsigned>(TitleActorMaterial::Count)][7]{};
     const unsigned mesh = actor != TitleActorMaterial::None ? 9 + static_cast<unsigned>(actor) :
         backdrop ? 9u : indexedLayer ? (target.vertexCount == 240 ? 7u : 8u) :
         multi ? 6 : detail ? 5 : baked ? 4 : projected ? 3 :
@@ -251,7 +251,8 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     const auto actorMaterial = IdentifyTitleActorMaterial(plan.vsProgramAddress, plan.psProgramAddress, plan.vertexCount);
     const bool actor = actorMaterial != TitleActorMaterial::None;
     const bool actorBody = IsTitleActorBody(actorMaterial);
-    const uint32_t inputCount = actor && !actorBody ? 3 : baked ? 4 : indexedLayer ? 6 : 8;
+    const uint32_t inputCount = IsTitleActorDetail(actorMaterial) ? 7 :
+        actor && !actorBody ? 3 : baked ? 4 : indexedLayer ? 6 : 8;
     const uint32_t inputMask = (1u << inputCount) - 1;
     if ((!world && !backdrop && !projected && !baked && !detail && !multi && !indexedLayer && !actor && !IsLayeredTitleMesh(plan)) ||
         plan.kind != DrawKind::Indexed || plan.indexType != 0 || plan.primitiveType != 4 ||
@@ -268,8 +269,8 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     if (actor || indexedLayer) {
         const auto ud = std::span(plan.userDataPs);
         const uint64_t address = ud[12] | (uint64_t{ud[13]} << 32);
-        std::array<uint32_t, 52> table{};
-        const size_t wordCount = actorBody ? (actorMaterial == TitleActorMaterial::FetchBody ? 48 : 52) : actor ? 8 : 24;
+        std::array<uint32_t, 84> table{};
+        const size_t wordCount = actorBody ? TitleActorBodyTableWords(actorMaterial) : actor ? 8 : 24;
         const auto words = std::span(table).first(wordCount);
         if (!memory.Read(address, words)) return false;
         decoded = actorBody ? DecodeTitleActorBodyMaterial(ud, words, actorMaterial) :
@@ -327,14 +328,31 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
     if (actorBody) RemapTitleActorExports(vertices, TitleActorBodyInputs(actorMaterial));
     const uint32_t parameters = actor ? inputCount : (baked || indexedLayer) ? 4 : projected ? 6 : (world || multi || backdrop) ? 8 : 7;
     UiQuadDraw draw;
-    draw.texels = shaders::PackIndexedExports(vertices, indices, (1u << (parameters + 1)) - 1, parameters);
-    if (draw.texels.empty()) return false;
+    const uint16_t required = (1u << (parameters + 1)) - 1;
+    draw.texels = shaders::PackIndexedExports(vertices, indices, required, parameters);
+    if (draw.texels.empty()) {
+        static bool logged[static_cast<unsigned>(TitleActorMaterial::Count)]{};
+        if (actor && !std::exchange(logged[static_cast<unsigned>(actorMaterial)], true))
+            FL_LOG("[title-world-mesh] ps=%llx missing vertex parameters required=%x first=%x",
+                   static_cast<unsigned long long>(plan.psProgramAddress), required, vertices[indices.front()].written);
+        return false;
+    }
     shaders::QuadExportVertexModule(backdrop ? 1u << 6 : (baked || indexedLayer) ? 1u << 3 : projected ? 0x38u : 0,
                                    &draw.vertexModule, parameters);
     draw.sceneMaterial = std::make_shared<SceneMaterial>(std::move(*decoded));
     const bool writesDepth = plan.depthReadPage == 0xeb2000 && plan.depthWritePage == 0xeb2000 &&
         plan.depthInfo == 0xa0000003u && plan.depthControl == 0x767 &&
         plan.depthRenderControl == 0 && plan.depthClear == 0;
+    const auto renderDepth = [&] {
+        auto depthTarget = plan;
+        depthTarget.mrtBasePage = plan.depthWritePage;
+        depthTarget.color0.info = 0x710;
+        depthTarget.colorTargetMask = 1;
+        depthTarget.blendControl = 0x40000161;  // MAX for reversed depth.
+        loadDepth |= RenderWorldExport(renderer, depthTarget, 0, draw, loadDepth, true);
+    };
+    // Establish the nearest actor surface before replaying its color exports.
+    if (actor && writesDepth) renderDepth();
     auto depthMaterial = draw.sceneMaterial;
     if (writesDepth && loadDepth) {
         auto material = std::make_shared<SceneMaterial>(*draw.sceneMaterial);
@@ -372,13 +390,9 @@ bool RenderLargeTitleMesh(VulkanDrawRenderer& renderer, const DrawPlan& plan,
         (plan.colorTargetMask & 0xfu) == 7) {
         RenderWorldExport(renderer, plan, 0, draw, true);
     }
-    if (writesDepth) {
+    if (!actor && writesDepth) {
         draw.sceneMaterial = std::move(depthMaterial);
-        target.mrtBasePage = plan.depthWritePage;
-        target.color0.info = 0x710;
-        target.colorTargetMask = 1;
-        target.blendControl = 0x40000161;  // MAX for reversed depth.
-        loadDepth |= RenderWorldExport(renderer, target, 0, draw, loadDepth, true);
+        renderDepth();
     }
     return true;
 }

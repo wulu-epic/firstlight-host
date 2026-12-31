@@ -70,6 +70,7 @@ add_library(fl_host STATIC
   src/shaders/gcn_names.cpp
   src/shaders/spirv_writer.cpp
   src/shaders/gcn_spirv_ctx.cpp
+  src/shaders/gcn_spirv_cube.cpp
   src/shaders/gcn_spirv_values.cpp
   src/shaders/gcn_spirv_cvt.cpp
   src/shaders/gcn_spirv_flow.cpp
@@ -153,6 +154,7 @@ add_library(fl_host STATIC
   src/gpu/title_mrt1.cpp
   src/gpu/title_depth.cpp
   src/gpu/title_scene_material.cpp
+  src/gpu/title_actor_material.cpp
   src/gpu/title_scene_lighting.cpp
   src/gpu/title_scene_mesh.cpp
   src/gpu/title_hdr_geometry.cpp

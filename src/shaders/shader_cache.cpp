@@ -166,6 +166,7 @@ bool TranslateCached(const GcnInst* isa, uint32_t count, bool isPs,
             ifaceHash = Mix(ifaceHash, image.unsignedImage ? 1u : 0u);
             ifaceHash = Mix(ifaceHash, image.oneDimensional ? 1u : 0u);
             ifaceHash = Mix(ifaceHash, image.volumeImage ? 1u : 0u);
+            if (image.cubeFaces) ifaceHash = Mix(ifaceHash, 1u);
         }
         ifaceHash = Mix(ifaceHash, static_cast<uint32_t>(psIface->samplers.size()));
         for (const auto& sampler : psIface->samplers) {

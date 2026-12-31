@@ -99,6 +99,7 @@ constexpr uint32_t kGlslFAbs = 4;
 constexpr uint32_t kGlslFloor = 8;
 constexpr uint32_t kGlslFract = 10;
 constexpr uint32_t kGlslSin = 13;
+constexpr uint32_t kGlslCos = 14;
 constexpr uint32_t kGlslExp2 = 29;
 constexpr uint32_t kGlslLog2 = 30;
 constexpr uint32_t kGlslFma = 50;
@@ -324,6 +325,8 @@ struct GcnSpirvCtx {
     // NoContraction on both arithmetic results prevents SPIR-V contraction
     // and reassociation from changing those two operations.
     uint32_t EmitSeparateMulAddF32(uint32_t a, uint32_t b, uint32_t addend);
+    bool EmitCubeCoordinate(const GcnInst& inst);
+    uint32_t EmitCubeFaceUv(uint32_t u, uint32_t v, uint32_t face);
     // The shared value-op emission (VOP1/VOP2/VOPC after any VOP3
     // canonicalization the stage applies). Returns false when the
     // (encoding, opcode) is outside the supported subset.

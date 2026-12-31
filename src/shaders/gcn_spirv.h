@@ -25,6 +25,7 @@ struct PsResourceBinding {
     uint32_t instructionDword = UINT32_MAX;  // optional SMRD site, else all sites
     bool oneDimensional = false;  // one-row host view with a fixed V coordinate
     bool volumeImage = false;
+    bool cubeFaces = false;  // six 8x8 faces in one vertically stacked host image
 };
 
 struct GcnSpirvIntr {

@@ -20,12 +20,35 @@ inline constexpr unsigned kSceneDepthBinding = kSceneScalarStart + kSceneScalarB
 
 inline constexpr unsigned kTitleActorVertexLimit = 16384;
 
-enum class TitleActorMaterial { None, Delsin, Fetch, DelsinBody, FetchBody };
+enum class TitleActorMaterial {
+    None, Delsin, Fetch, DelsinBody, FetchBody, DelsinCube, DelsinCubeCloth, FetchCloth, DelsinDetail, FetchDetail,
+    FetchCube, FetchCubeCloth,
+    Count,
+};
 TitleActorMaterial IdentifyTitleActorMaterial(uint64_t vs, uint64_t ps, uint32_t indexCount);
+uint32_t TitleMeshRasterFacing(uint64_t vs, uint64_t ps, uint32_t indexCount, uint32_t rasterMode);
 void BindTitleActorMaterial(TitleActorMaterial actor, shaders::GcnSpirvIntr& iface);
 std::span<const uint32_t, 8> TitleActorBodyInputs(TitleActorMaterial actor);
 constexpr bool IsTitleActorBody(TitleActorMaterial actor) {
-    return actor == TitleActorMaterial::DelsinBody || actor == TitleActorMaterial::FetchBody;
+    return actor >= TitleActorMaterial::DelsinBody;
+}
+constexpr bool IsTitleActorCube(TitleActorMaterial actor) {
+    return actor == TitleActorMaterial::DelsinCube || actor == TitleActorMaterial::DelsinCubeCloth ||
+        actor == TitleActorMaterial::FetchCube || actor == TitleActorMaterial::FetchCubeCloth;
+}
+constexpr bool IsTitleActorDetail(TitleActorMaterial actor) {
+    return actor == TitleActorMaterial::DelsinDetail || actor == TitleActorMaterial::FetchDetail;
+}
+constexpr size_t TitleActorBodyTableWords(TitleActorMaterial actor) {
+    if (actor == TitleActorMaterial::FetchCloth) return 20;
+    if (IsTitleActorDetail(actor)) return actor == TitleActorMaterial::FetchDetail ? 28u : 32u;
+    if (actor == TitleActorMaterial::FetchCube || actor == TitleActorMaterial::FetchCubeCloth) return 76;
+    return IsTitleActorCube(actor) ? 84u : actor == TitleActorMaterial::FetchBody ? 48u : 52u;
+}
+constexpr bool IsTitleActorHdrCube(const GnmImageDescriptor& image) {
+    return image.type == 11 && image.tileMode == 8 && image.width == 8 && image.height == 8 &&
+        image.depth == 1 && image.pitch == 8 && image.dataFormat == 12 && image.numberFormat == 7 &&
+        image.baseLevel == 0 && image.lastLevel == 0;
 }
 
 struct SceneScalarSource {

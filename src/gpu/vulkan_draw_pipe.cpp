@@ -81,9 +81,8 @@ bool VulkanDrawRenderer::BuildPipeline(uint64_t vsAddr, uint64_t psAddr,
   const uint64_t variant = prepared
       ? fl::shaders::ShaderHash(job_.quad.pixelModule.data(), job_.quad.pixelModule.size())
       : static_cast<uint64_t>(managedCompare);
-  // The native cloud geometry carries PA_SU_SC_MODE_CNTL.
-  const uint32_t rasterFacing = prepared && psAddr == 0x15c68b700ull
-      ? job_.plan.rasterModeControl & 7u : 0;
+  const uint32_t rasterFacing = prepared ? TitleMeshRasterFacing(vsAddr, psAddr,
+      job_.plan.vertexCount, job_.plan.rasterModeControl) : 0;
   const auto key = DrawPipelineKey(
       vsAddr, psAddr, static_cast<uint64_t>(kind), *topology,
       job_.plan.colorExportTarget, blendControl, variant,

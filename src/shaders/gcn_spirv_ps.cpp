@@ -24,6 +24,7 @@ constexpr uint32_t kResourceGroupCount = 32;
 constexpr uint8_t kUnsignedPsImage = 1;
 constexpr uint8_t kOneDimensionalPsImage = 2;
 constexpr uint8_t kVolumePsImage = 4;
+constexpr uint8_t kCubeFacesPsImage = 8;
 
 bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
                         const GcnSpirvIntr& iface,
@@ -90,9 +91,12 @@ bool DeclarePsResources(GcnSpirvCtx& c, const GcnInst* insts, uint32_t count,
         if (imageBinding->oneDimensional && inst.opcode != 32 && inst.opcode != 39) return false;
         if (imageBinding->volumeImage &&
             (imageBinding->oneDimensional || (inst.opcode != 32 && inst.opcode != 39))) return false;
+        if (imageBinding->cubeFaces && (imageBinding->volumeImage || imageBinding->oneDimensional ||
+            imageBinding->unsignedImage || (inst.opcode != 32 && inst.opcode != 39))) return false;
         (*imageFlags)[i] = (imageBinding->unsignedImage ? kUnsignedPsImage : 0) |
             (imageBinding->oneDimensional ? kOneDimensionalPsImage : 0) |
-            (imageBinding->volumeImage ? kVolumePsImage : 0);
+            (imageBinding->volumeImage ? kVolumePsImage : 0) |
+            (imageBinding->cubeFaces ? kCubeFacesPsImage : 0);
         const size_t bindingIndex = static_cast<size_t>(imageBinding - iface.images.begin());
         if (declaredImages[bindingIndex] == 0) {
             for (size_t j = 0; j < declaredImages.size(); ++j) {
@@ -247,6 +251,8 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
         return true;
     case static_cast<uint32_t>(InstEncoding::VOP3):
     case static_cast<uint32_t>(InstEncoding::VOP3P):
+        if (enc == static_cast<uint32_t>(InstEncoding::VOP3) && op >= 324 && op <= 327)
+            return c.EmitCubeCoordinate(inst);
         if (enc == static_cast<uint32_t>(InstEncoding::VOP3) && op == 197) {
             const uint32_t dst = inst.dst[0].code;
             if (Vop3HasModifiers(inst) || dst >= 104 || (dst & 1u) != 0 ||
@@ -473,12 +479,13 @@ bool EmitPsOne(GcnSpirvCtx& c, const GcnInst& inst,
             const uint32_t si =
                 c.w.EmitOp(volume ? c.tSampImg3D : c.tSampImg, kOpSampledImage, siOps, 2);
             const bool oneDimensional = (imageFlags & kOneDimensionalPsImage) != 0;
-            const uint32_t coordinateCount = volume ? 3u : 2u;
+            const bool cubeFaces = (imageFlags & kCubeFacesPsImage) != 0;
+            const uint32_t coordinateCount = volume || cubeFaces ? 3u : 2u;
             if (addr + (oneDimensional ? 1u : coordinateCount) > c.vRegCount) return false;
             const uint32_t u0 = c.VLoad(addr);
             const uint32_t u1 = oneDimensional ? c.w.ConstF32(c.tF32, 0.5f) : c.VLoad(addr + 1);
             const uint32_t uvOps[] = {u0, u1, volume ? c.VLoad(addr + 2) : 0};
-            const uint32_t uv =
+            const uint32_t uv = cubeFaces ? c.EmitCubeFaceUv(u0, u1, c.VLoad(addr + 2)) :
                 c.w.EmitOp(volume ? c.tV3 : c.tV2, kOpCompositeConstruct, uvOps, coordinateCount);
             if (op == 71) {
                 const uint32_t dmask = (inst.hex >> 8) & 0xfu;

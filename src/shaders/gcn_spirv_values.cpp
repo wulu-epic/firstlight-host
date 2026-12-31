@@ -665,20 +665,30 @@ bool GcnSpirvCtx::EmitValueOp(const GcnInst& inst, uint32_t enc,
         return false;
     case static_cast<uint32_t>(InstEncoding::VOP1):
         switch (op) {
-        case 53: {  // v_sin_f32 takes turns; GLSL Sin takes radians
+        case 53: case 54: {  // GCN trigonometry takes turns, GLSL takes radians.
+            if (op == 54 && inst.encoding == InstEncoding::VOP3 && Vop3HasModifiers(inst)) return false;
             const uint32_t turns = SrcF32(inst, 0, &ok);
             if (!ok) return false;
             const uint32_t args[] = {turns, w.ConstF32(tF32, 6.2831853071795864769f)};
             const uint32_t radians = w.EmitOp(tF32, kOpFMul, args, 2);
-            VStore(inst.dst[0].code, ExtInst1(tF32, kGlslSin, radians));
+            uint32_t result = ExtInst1(tF32, op == 53 ? kGlslSin : kGlslCos, radians);
+            if (op == 54) {
+                const uint32_t domain[] = {ExtInst1(tF32, kGlslFAbs, turns), w.ConstF32(tF32, 256.f)};
+                const uint32_t valid = w.EmitOp(tBool, kOpFOrdLessThanEqual, domain, 2);
+                const uint32_t select[] = {valid, result, w.ConstF32(tF32, 1.f)};
+                result = w.EmitOp(tF32, kOpSelect, select, 3);
+            }
+            VStore(inst.dst[0].code, result);
             return true;
         }
         case 42: {  // v_rcp_f32: reciprocal
             uint32_t value = SrcF32(inst, 0, &ok);
             if (!ok) return false;
             if (inst.encoding == InstEncoding::VOP3) {
+                constexpr uint64_t abs = 1ull << 8;
                 constexpr uint64_t neg = 1ull << 61;
-                if ((inst.hex & kVop3ModifierMask & ~neg) != 0) return false;
+                if ((inst.hex & kVop3ModifierMask & ~(abs | neg)) != 0) return false;
+                if (inst.hex & abs) value = ExtInst1(tF32, kGlslFAbs, value);
                 if (inst.hex & neg) value = w.EmitOp(tF32, kOpFNegate, &value, 1);
             }
             const uint32_t args[] = {w.ConstF32(tF32, 1.0f), value};
