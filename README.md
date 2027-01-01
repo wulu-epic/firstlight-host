@@ -108,18 +108,18 @@ own draw calls through translated shaders. The remaining visual gap against PS4 
 title's 3D background scene and menu furniture; the investigation is open and tracked in
 [STATE.md](STATE.md).
 
-The two screenshots below are genuine captures of a live run of this repository's `flboot`
+The screenshots below are genuine captures of a live run of this repository's `flboot`
 against a user-supplied dump - the window title shows the port's own frame metrics.
 
+<p align="center">
+  <img src="assets/readme/screenshots/difficulty-menu.webp" alt="The interactive difficulty menu rendered by the port: the Seattle skyline and cloud deck behind the neon title logo, NEW GAME / EASY / NORMAL / EXPERT labels, CONFIRM/BACK hints, and the foreground ledge" width="86%"/>
+  <br/>
+  <sub>The interactive difficulty menu: streaming, HDR sky and cloud renders, menu text and input all run through the engine's own translated shaders. The frame is shown as captured, including current transition artifacts and the missing foreground ledge characters (actor lighting in progress).</sub>
+</p>
 <p align="center">
   <img src="assets/readme/screenshots/title-logo.png" alt="The inFAMOUS First Light neon title logo, rendered by the port through the engine's own translated GCN shaders" width="86%"/>
   <br/>
   <sub>The title logo composited by the engine's own shader chain, translated GCN to SPIR-V and presented through Vulkan.</sub>
-</p>
-<p align="center">
-  <img src="assets/readme/screenshots/title-logo-live.png" alt="A second live frame of the neon title logo with the runtime's rolling fps and frame metrics" width="86%"/>
-  <br/>
-  <sub>A later frame from the same session; the runtime's rolling fps / frame-time / frame-count metrics run in the window title.</sub>
 </p>
 
 > [!NOTE]
